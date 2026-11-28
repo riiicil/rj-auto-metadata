@@ -28,6 +28,12 @@ dev = [
   "pytest-asyncio>=0.24",
   "ruff>=0.8",
 ]
+# Temporary deps for Phase 0 legacy src/ characterization tests; remove in Sub-Phase 6.1.
+legacy-baseline = [
+  "openai>=1.0",
+  "portalocker>=3.1",
+  "requests>=2.32",
+]
 build = [
   "pyinstaller>=6.0",
 ]

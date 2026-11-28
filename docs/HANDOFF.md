@@ -6,11 +6,11 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 0 Complete (Git Hygiene, Governance & Characterization Baseline — Merged `--no-ff` to `dev`)
-- **Active Branch**: `dev` (ready to branch `task/backend-core-foundation` for Phase 1)
-- **Latest Commit**: Phase 0 (`0.1`..`0.3`) merged into `dev` via `--no-ff`
-- **Working Tree**: Clean on `dev`
-- **Build / Test State**: `pytest tests/backend/unit/ -v` (`86 passed`), `pytest tests/api/ -v` (`13 passed`), `git ls-files -i -c --exclude-standard` empty, zero native emoji verified
+- **Current Milestone**: Phase 1 In Progress (Phase 0 Tooling Remediation Complete)
+- **Active Branch**: `task/backend-core-foundation` (branched from `dev` `238450d`)
+- **Latest Commit**: *(this commit)* `fix(repo): align test:backend with .venv and add legacy-baseline extra`
+- **Working Tree**: Clean on Phase 0 remediation commit
+- **Build / Test State**: `.\.venv\Scripts\pytest tests/backend/ tests/api/ -q` (`99 passed`), `git ls-files -i -c --exclude-standard` empty, zero native emoji verified
 
 ---
 

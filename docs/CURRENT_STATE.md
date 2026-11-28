@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
 *Last Updated: 2026-11-28*  
-*Active Branch: `dev` (`task/repo-cleanup-governance` merged `--no-ff`)*  
-*Current Milestone: Phase 0 Complete (Git Hygiene, Governance & Characterization Baseline — Ready for Phase 1)*
+*Active Branch: `task/backend-core-foundation`*  
+*Current Milestone: Phase 1 Started (Phase 0 Tooling Remediation Complete)*
 
 ---
 
@@ -24,6 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration | Integration branch with Phase 0 (`task/repo-cleanup-governance`) merged `--no-ff` |
+| `task/backend-core-foundation` | Active | Phase 1: Backend Core, Security, Persistence & On-Demand Tools |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 *(Note: 14 merged historical `task/*` branches and local `pr-4`/`pr-5` remain awaiting owner pruning; remote pushes await owner instruction.)*
@@ -68,8 +69,10 @@
 - **Sub-Phase 0.2 (`d670b7c`)**: `14` governance/spec files verified (`0` broken relative links, `0` native emoji).
 - **Sub-Phase 0.3 *(amended + merged into `dev`)***: `pytest tests/backend/unit/ -v` (`86 passed`) and `pytest tests/api/ -v` (`13 passed`); `git ls-files -i -c --exclude-standard` empty; zero native emoji & valid links across all docs and tests (`BROKEN_LINKS: []`, `EMOJI_HITS: []`).
 
+- **Phase 0 Tooling Remediation *(this commit)***: Provisioned `.venv` via `uv`, aligned `package.json` `test:backend` with `.\\.venv\\Scripts\\pytest`, added `legacy-baseline` optional extra in `backend/pyproject.toml`; `.\.venv\Scripts\pytest tests/backend/ tests/api/ -q` (`99 passed`).
+
 ---
 
 ## 7. Immediate Next Step
 
-- Branch `task/backend-core-foundation` from `dev` and execute **Phase 1, Sub-Phase 1.1**: `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger`.
+- Execute **Phase 1, Sub-Phase 1.1**: `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger`.
