@@ -1,0 +1,372 @@
+"""Unit tests for Sub-Phase 3.1: single-pass media prep, resvg-py, Ghostscript, and video frames."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from app.services import media_prep_service
+from app.services.media_prep_service import (
+    DEFAULT_VISION_JPEG_QUALITY,
+    DEFAULT_VISION_MAX_EDGE_PX,
+    MediaPrepError,
+    build_ghostscript_args,
+    classify_media_type,
+    cleanup_stale_temp_dirs,
+    compute_sample_timestamps,
+    job_temp_dir,
+    prepare_media,
+    rasterize_eps_ai_to_vision_jpg,
+    rasterize_svg_to_vision_jpg,
+    strip_external_svg_references,
+)
+
+
+def _write_solid_png(path: Path, size: tuple[int, int] = (2048, 1024), color=(20, 160, 150)) -> None:
+    img = Image.new("RGB", size, color=color)
+    try:
+        img.save(path, format="PNG")
+    finally:
+        img.close()
+
+
+def test_classify_media_type_and_job_temp_dir_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert classify_media_type("photo.JPG") == "image"
+    assert classify_media_type("render.png") == "image"
+    assert classify_media_type("icon.svg") == "vector"
+    assert classify_media_type("logo.EPS") == "vector"
+    assert classify_media_type("artwork.ai") == "vector"
+    assert classify_media_type("clip.mp4") == "video"
+    assert classify_media_type("clip.mkv") == "video"
+    assert classify_media_type("notes.txt") == "unsupported"
+
+    base_tmp = tmp_path / "temp_root"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "app_data"))
+
+    # Normal exit removes per-job scratch directory
+    captured_dir: Path | None = None
+    with job_temp_dir("Batch Job #1", base_temp_dir=base_tmp) as scratch:
+        captured_dir = scratch
+        assert scratch.is_dir()
+        (scratch / "temp.jpg").write_bytes(b"abc")
+    assert captured_dir is not None and not captured_dir.exists()
+
+    # Exception exit still removes per-job scratch directory
+    err_dir: Path | None = None
+    with pytest.raises(RuntimeError, match="boom"), job_temp_dir("Job Fail", base_temp_dir=base_tmp) as scratch:
+        err_dir = scratch
+        (scratch / "leak.png").write_bytes(b"xyz")
+        raise RuntimeError("boom")
+    assert err_dir is not None and not err_dir.exists()
+
+    # Stale temp cleanup clears leftover dirs
+    stale = base_tmp / "stale_orphan_123"
+    stale.mkdir(parents=True)
+    (stale / "leftover.jpg").write_bytes(b"123")
+    assert cleanup_stale_temp_dirs(base_temp_dir=base_tmp) == 1
+    assert not stale.exists()
+
+
+@pytest.mark.asyncio
+async def test_prepare_jpg_and_rgba_png_single_pass_1024_q82(tmp_path: Path) -> None:
+    src_jpg = tmp_path / "large.jpg"
+    large_img = Image.new("RGB", (2048, 1024), color=(10, 120, 140))
+    large_img.save(src_jpg, format="JPEG", quality=95)
+    large_img.close()
+
+    src_png = tmp_path / "transparent.png"
+    rgba_img = Image.new("RGBA", (1600, 800), color=(0, 0, 0, 0))
+    for x in range(100, 300):
+        for y in range(100, 300):
+            rgba_img.putpixel((x, y), (7, 145, 131, 255))
+    rgba_img.save(src_png, format="PNG")
+    rgba_img.close()
+
+    work = tmp_path / "work"
+    res_jpg = await prepare_media(src_jpg, work)
+    assert res_jpg.media_type == "image"
+    assert res_jpg.is_png is False
+    assert res_jpg.is_vector is False
+    assert len(res_jpg.vision_paths) == 1
+    with Image.open(res_jpg.vision_paths[0]) as out_jpg:
+        assert out_jpg.format == "JPEG"
+        assert out_jpg.mode == "RGB"
+        assert out_jpg.size == (DEFAULT_VISION_MAX_EDGE_PX, 512)
+        assert DEFAULT_VISION_JPEG_QUALITY == 82
+
+    res_png = await prepare_media(src_png, work)
+    assert res_png.is_png is True
+    with Image.open(res_png.vision_paths[0]) as out_png:
+        assert out_png.format == "JPEG"
+        assert out_png.size == (DEFAULT_VISION_MAX_EDGE_PX, 512)
+        # Transparent corner composited onto white background
+        r, g, b = out_png.getpixel((5, 5))
+        assert r >= 250 and g >= 250 and b >= 250
+
+
+@pytest.mark.asyncio
+async def test_prepare_svg_with_resvg_blocks_external_uris_and_dtd(tmp_path: Path) -> None:
+    svg_content = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE svg [ <!ENTITY xxe "pwn"> ]>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'width="1600" height="800" viewBox="0 0 1600 800">\n'
+        '  <defs><linearGradient id="g1"><stop offset="0" stop-color="#079183"/></linearGradient></defs>\n'
+        '  <rect width="1600" height="800" fill="url(#g1)"/>\n'
+        '  <image href="http://169.254.169.254/latest/meta-data/" width="100" height="100"/>\n'
+        '  <image xlink:href="file:///etc/passwd" width="100" height="100"/>\n'
+        '  <image href="relative/secret.png" width="50" height="50"/>\n'
+        '  <rect x="20" y="20" width="200" height="200" style="background:url(https://evil.example/bg.png)"/>\n'
+        "</svg>\n"
+    )
+    cleaned_svg, blocked = strip_external_svg_references(svg_content)
+    assert "169.254.169.254" not in cleaned_svg
+    assert "file:///etc/passwd" not in cleaned_svg
+    assert "relative/secret.png" not in cleaned_svg
+    assert "evil.example" not in cleaned_svg
+    assert "<!DOCTYPE" not in cleaned_svg
+    assert "url(#g1)" in cleaned_svg
+    assert len(blocked) >= 4
+
+    svg_file = tmp_path / "vector_test.svg"
+    svg_file.write_text(svg_content, encoding="utf-8")
+
+    out_path, blocked_runtime = rasterize_svg_to_vision_jpg(svg_file, tmp_path / "svg_out.jpg")
+    assert out_path.is_file()
+    assert len(blocked_runtime) >= 4
+    with Image.open(out_path) as rendered:
+        assert rendered.format == "JPEG"
+        assert rendered.size == (1024, 512)
+
+    prep = await prepare_media(svg_file, tmp_path / "work_svg")
+    assert prep.is_vector is True
+    assert len(prep.vision_paths) == 1
+    assert prep.vision_paths[0].is_file()
+
+
+@pytest.mark.asyncio
+async def test_prepare_eps_and_ai_ghostscript_args_cleanup_and_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    evil_eps = tmp_path / "-leading-dash.eps"
+    evil_eps.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n")
+    ai_file = tmp_path / "artwork.ai"
+    ai_file.write_bytes(b"%PDF-1.5\n")
+
+    raw_png = tmp_path / "raw.png"
+    gs_args_eps = build_ghostscript_args("C:/gs/gswin64c.exe", evil_eps, raw_png)
+    assert "-dSAFER" in gs_args_eps
+    assert "-dBATCH" in gs_args_eps
+    assert "-dNOPAUSE" in gs_args_eps
+    assert "-dEPSCrop" in gs_args_eps
+    assert gs_args_eps[-2] == "--"
+    assert gs_args_eps[-1] == str(evil_eps.resolve())
+
+    gs_args_ai = build_ghostscript_args("C:/gs/gswin64c.exe", ai_file, raw_png)
+    assert "-dUseCropBox" in gs_args_ai
+    assert gs_args_ai[-2] == "--"
+
+    recorded_cmds: list[list[str]] = []
+
+    class FakeProc:
+        def __init__(self, cmd: list[str], *, hang: bool = False) -> None:
+            self.pid = 43210
+            self.returncode: int | None = None
+            self._cmd = cmd
+            self._hang = hang
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            if self._hang:
+                await asyncio.sleep(10)
+            for arg in self._cmd:
+                if arg.startswith("-sOutputFile="):
+                    out_file = Path(arg.split("=", 1)[1])
+                    _write_solid_png(out_file, size=(2000, 1000))
+            self.returncode = 0
+            return b"", b""
+
+        async def wait(self) -> int:
+            self.returncode = -1
+            return -1
+
+        def kill(self) -> None:
+            self.returncode = -1
+
+        def terminate(self) -> None:
+            self.returncode = -1
+
+    hang_mode = {"active": False}
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        if cmd_list[0].lower() == "taskkill":
+            return SimpleNamespace(returncode=0, wait=lambda: asyncio.sleep(0))
+        recorded_cmds.append(cmd_list)
+        return FakeProc(cmd_list, hang=hang_mode["active"])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    work = tmp_path / "work_eps"
+    prep = await prepare_media(
+        evil_eps,
+        work,
+        ghostscript_path="C:/gs/gswin64c.exe",
+    )
+    assert prep.is_vector is True
+    assert len(prep.vision_paths) == 1
+    with Image.open(prep.vision_paths[0]) as out_img:
+        assert out_img.format == "JPEG"
+        assert out_img.size == (1024, 512)
+    # No intermediate Ghostscript raw PNG left behind
+    assert list(work.glob("*_gs_raw.png")) == []
+    assert "-dSAFER" in recorded_cmds[0]
+    assert "--" in recorded_cmds[0]
+
+    # Timeout cleans up and terminates process tree
+    terminated_pids: list[int] = []
+
+    async def spy_terminate(proc) -> None:
+        terminated_pids.append(proc.pid)
+        proc.kill()
+
+    monkeypatch.setattr(media_prep_service, "terminate_process_tree", spy_terminate)
+    hang_mode["active"] = True
+    with pytest.raises(MediaPrepError) as exc_to:
+        await rasterize_eps_ai_to_vision_jpg(
+            evil_eps,
+            work / "timeout.jpg",
+            work_dir=work,
+            ghostscript_path="C:/gs/gswin64c.exe",
+            timeout_seconds=0.1,
+        )
+    assert exc_to.value.code == "GHOSTSCRIPT_TIMEOUT"
+    assert terminated_pids == [43210]
+
+    # Pre-set cancel event aborts immediately
+    cancel = asyncio.Event()
+    cancel.set()
+    with pytest.raises(MediaPrepError) as exc_cancel:
+        await rasterize_eps_ai_to_vision_jpg(
+            ai_file,
+            work / "cancel.jpg",
+            work_dir=work,
+            ghostscript_path="C:/gs/gswin64c.exe",
+            cancel_event=cancel,
+        )
+    assert exc_cancel.value.code == "MEDIA_PREP_CANCELLED"
+
+    # Missing Ghostscript executable raises GHOSTSCRIPT_NOT_FOUND
+    monkeypatch.setattr(media_prep_service, "get_tool_path", lambda _t: None)
+    with pytest.raises(MediaPrepError) as exc_missing:
+        await rasterize_eps_ai_to_vision_jpg(ai_file, work / "missing.jpg", work_dir=work)
+    assert exc_missing.value.code == "GHOSTSCRIPT_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_prepare_video_frames_ffmpeg_and_opencv_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert compute_sample_timestamps(10.0, 3) == [2.0, 5.0, 8.0]
+    assert compute_sample_timestamps(0.0, 3) == [0.0]
+
+    video_file = tmp_path / "sample_clip.mp4"
+    video_file.write_bytes(b"fake-mp4-data")
+
+    ffmpeg_calls: list[list[str]] = []
+
+    class FakeMediaProc:
+        def __init__(self, cmd: list[str]) -> None:
+            self.pid = 54321
+            self.returncode = 0
+            self._cmd = cmd
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            exe = Path(self._cmd[0]).name.lower()
+            if "ffprobe" in exe:
+                return b"10.0\n", b""
+            out_png = Path(self._cmd[-1])
+            _write_solid_png(out_png, size=(1920, 1080), color=(30, 80, 120))
+            return b"", b""
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        ffmpeg_calls.append(cmd_list)
+        return FakeMediaProc(cmd_list)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    work = tmp_path / "work_video"
+    prep = await prepare_media(
+        video_file,
+        work,
+        ffmpeg_path="C:/tools/ffmpeg/bin/ffmpeg.exe",
+        ffprobe_path="C:/tools/ffmpeg/bin/ffprobe.exe",
+    )
+    assert prep.media_type == "video"
+    assert prep.is_video is True
+    assert len(prep.vision_paths) == 3
+    for frame_path in prep.vision_paths:
+        with Image.open(frame_path) as img:
+            assert img.format == "JPEG"
+            assert img.size == (1024, 576)
+    assert list(work.glob("*_frame_*.png")) == []
+
+    # Verify timestamps passed to ffmpeg match 20%, 50%, 80% of 10.0s
+    ss_values = [cmd[cmd.index("-ss") + 1] for cmd in ffmpeg_calls if "-ss" in cmd]
+    assert ss_values == ["2.000", "5.000", "8.000"]
+
+    # Missing both FFmpeg and OpenCV fails fast with VIDEO_BACKEND_MISSING
+    monkeypatch.setattr(media_prep_service, "get_tool_path", lambda _t: None)
+    monkeypatch.setitem(sys.modules, "cv2", None)
+    with pytest.raises(MediaPrepError) as exc_no_backend:
+        await prepare_media(video_file, tmp_path / "work_nobackend")
+    assert exc_no_backend.value.code == "VIDEO_BACKEND_MISSING"
+
+    # Optional OpenCV fallback works when FFmpeg is absent (no numpy needed in test env)
+    fake_cv2 = ModuleType("cv2")
+    fake_cv2.CAP_PROP_FRAME_COUNT = 7
+    fake_cv2.CAP_PROP_POS_FRAMES = 1
+    fake_cv2.COLOR_BGR2RGB = 4
+
+    class FakeCap:
+        def isOpened(self) -> bool:
+            return True
+
+        def get(self, _prop: int) -> float:
+            return 100.0
+
+        def set(self, _prop: int, _val: float) -> bool:
+            return True
+
+        def read(self):
+            return True, object()
+
+        def release(self) -> None:
+            return None
+
+    fake_cv2.VideoCapture = lambda _path: FakeCap()  # type: ignore[attr-defined]
+    fake_cv2.cvtColor = lambda arr, _code: arr  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    monkeypatch.setattr(
+        Image,
+        "fromarray",
+        lambda _arr: Image.new("RGB", (32, 16), color=(10, 20, 30)),
+    )
+
+    cv_prep = await prepare_media(video_file, tmp_path / "work_cv")
+    assert len(cv_prep.vision_paths) == 3
+    shutil.rmtree(work, ignore_errors=True)

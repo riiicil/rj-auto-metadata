@@ -69,6 +69,16 @@ def _normalize_legacy_value(key: str, value: Any) -> Any:
         alias = _LEGACY_PRIORITY_ALIASES.get(str(value or "").strip().lower())
         return alias if alias is not None else _SKIP_LEGACY_VALUE
 
+    if key == "embedding":
+        if isinstance(value, bool):
+            return "Enable" if value else "Disable"
+        text = str(value or "").strip().lower()
+        if text in ("enable", "enabled", "true", "1"):
+            return "Enable"
+        if text in ("disable", "disabled", "false", "0"):
+            return "Disable"
+        return _SKIP_LEGACY_VALUE
+
     bounds = _LEGACY_INT_BOUNDS.get(key)
     if bounds is None:
         return value

@@ -11,7 +11,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 0** | `task/repo-cleanup-governance` | Git hygiene, governance suite, `DESIGN.md`, ADRs, platform specs & golden-master baseline tests | `[COMPLETE]` |
 | **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[COMPLETE]` |
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
-| **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[PLANNED]` |
+| **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[PLANNED]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, Raycast dark shell, Workspace/Results/Settings pages & `node --test` suites | `[PLANNED]` |
 | **Phase 6** | `task/packaging-release-v4` | `dev`/`app`/`build` PowerShell scripts, PyInstaller + `electron-builder`, legacy removal, `THIRD_PARTY_LICENSES.md` & v4.0.0 release | `[PLANNED]` |
@@ -69,19 +69,19 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export (`task/media-metadata-pipeline`) `[PLANNED]`
+### Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export (`task/media-metadata-pipeline`) `[COMPLETE]`
 
-#### Sub-Phase 3.1 — `feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames` `[PLANNED]`
-- [ ] Implement `services/media_prep_service.py`: raise vision preview from `300px/q20` to `1024px/q82` single-pass (no double compression), replace `CairoSVG + svglib + GTK3` with `resvg-py` (no external URI fetches), enforce `-dSAFER`, `--`, and bounded timeout on Ghostscript `.eps`/`.ai` rasterization, implement multi-frame video sampling via FFmpeg (or OpenCV fallback), and use per-job scoped `temp_dir` with `try/finally` cleanup.
-- [ ] Gate: `pytest` with tiny synthetic `.jpg`, `.png`, `.svg`, `.eps`, `.mp4` fixtures verifies output dimensions/quality, `-dSAFER`/`--` args, SVG external-URL blocking, and temp cleanup + inline docs updated & committed.
+#### Sub-Phase 3.1 — `feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames` `[COMPLETE]`
+- [x] Implement `services/media_prep_service.py`: raise vision preview from `300px/q20` to `1024px/q82` single-pass (no double compression), replace `CairoSVG + svglib + GTK3` with `resvg-py` (no external URI fetches), enforce `-dSAFER`, `--`, and bounded timeout on Ghostscript `.eps`/`.ai` rasterization, implement multi-frame video sampling via FFmpeg (or OpenCV fallback), and use per-job scoped `temp_dir` with `try/finally` cleanup.
+- [x] Gate: `pytest` with tiny synthetic `.jpg`, `.png`, `.svg`, `.eps`, `.mp4` fixtures verifies output dimensions/quality, `-dSAFER`/`--` args, SVG external-URL blocking, and temp cleanup + inline docs updated & committed.
 
-#### Sub-Phase 3.2 — `feat(metadata): rebuild declarative ExifTool embedder with bounded worker` `[PLANNED]`
-- [ ] Implement `services/exif_service.py` with declarative `EMBED_PROFILES` matrix (`.jpg/.jpeg` XMP+IPTC, `.png` optional XMP or CSV-only per setting, `.ai` XMP, `.eps` PostScript/XMP without JPEG EXIF tags, `.mp4/.mov` QuickTime/XMP, `.svg/.mkv/.avi/.flv/.wmv` explicit `skipped_unsupported`), persistent `-stay_open True -@ -` worker (or bounded `asyncio` subprocess with `--` + timeout + process-tree kill), and zero `sqlalchemy`/`gemini_api` imports.
-- [ ] Gate: `pytest` verifies exact ExifTool arg lists per extension, unsupported-format skip without spawning process, timeout/cancel kill, and IPTC char caps + inline docs updated & committed.
+#### Sub-Phase 3.2 — `feat(metadata): rebuild declarative ExifTool embedder with bounded worker` `[COMPLETE]`
+- [x] Implement `services/exif_service.py` with declarative `EMBED_PROFILES` matrix (`.jpg/.jpeg` XMP+IPTC, `.png` optional XMP or CSV-only per setting, `.ai` XMP, `.eps` PostScript/XMP without JPEG EXIF tags, `.mp4/.mov` QuickTime/XMP, `.svg/.mkv/.avi/.flv/.wmv` explicit `skipped_unsupported`), persistent `-stay_open True -@ -` worker (or bounded `asyncio` subprocess with `--` + timeout + process-tree kill), and zero `sqlalchemy`/`gemini_api` imports.
+- [x] Gate: `pytest` verifies exact ExifTool arg lists per extension, unsupported-format skip without spawning process, timeout/cancel kill, and IPTC char caps + inline docs updated & committed.
 
-#### Sub-Phase 3.3 — `feat(export): rebuild 6-platform CSV exporter and AI-first category resolver` `[PLANNED]`
-- [ ] Port Adobe Stock (`1..21` CSV IDs) and Shutterstock (image/video allowlists) into `services/category_service.py` using AI-predicted category first with weighted-keyword fallback; build `services/csv_service.py` using `csv.writer` for all 6 platforms (`Adobe Stock`, `Shutterstock`, `123RF`, `Vecteezy`, `Depositphotos`, `Miri Canvas`), surfaced write/lock errors, atomic write/export from SQLite `job_items`, and CSV `Title` decoupled from filesystem rename.
-- [ ] Gate: `pytest` verifies all 6 platform CSV headers, quoting, limits, vector `illustration="yes"`, AI-first category fallback, and surfaced `PermissionError` + inline docs updated & committed.
+#### Sub-Phase 3.3 — `feat(export): rebuild 6-platform CSV exporter and AI-first category resolver` `[COMPLETE]`
+- [x] Port Adobe Stock (`1..21` CSV IDs) and Shutterstock (image/video allowlists) into `services/category_service.py` using AI-predicted category first with weighted-keyword fallback; build `services/csv_service.py` using `csv.writer` for all 6 platforms (`Adobe Stock`, `Shutterstock`, `123RF`, `Vecteezy`, `Depositphotos`, `Miri Canvas`), surfaced write/lock errors, atomic write/export from SQLite `job_items`, and CSV `Title` decoupled from filesystem rename.
+- [x] Gate: `pytest` verifies all 6 platform CSV headers, quoting, limits, vector `illustration="yes"`, AI-first category fallback, and surfaced `PermissionError` + inline docs updated & committed.
 
 ---
 

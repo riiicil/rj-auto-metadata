@@ -431,3 +431,39 @@ def test_live_download_enforces_dns_resolution_guard(
     )
     with pytest.raises(ValueError, match="Blocked"):
         dependency_service.download_tool("exiftool", spec=spec, transport=None)
+
+
+def test_staging_install_failure_cleans_up_temp_staging_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    zip_bytes = _build_zip_bytes({"exiftool.exe": b"exif-bytes"})
+    expected_sha = hashlib.sha256(zip_bytes).hexdigest()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=zip_bytes, request=request)
+    )
+
+    def fail_copytree(*_args, **_kwargs):
+        raise OSError("Simulated copy failure")
+
+    # Test with exiftool_files dir present or replace failure via Path.replace
+    real_replace = Path.replace
+
+    def fail_replace(self: Path, target: Path) -> Path:
+        if ".staging_install_" in self.name:
+            raise OSError("Simulated replace lock error")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(shutil, "copytree", fail_copytree)
+    spec = dependency_service.ToolDownloadSpec(
+        tool="exiftool",
+        url="https://downloads.example.com/exiftool.zip",
+        expected_sha256=expected_sha,
+    )
+    with pytest.raises(OSError, match="Simulated replace lock error"):
+        dependency_service.download_tool("exiftool", spec=spec, transport=transport)
+
+    tools_dir = tmp_path / "tools"
+    leftovers = [p for p in tools_dir.iterdir() if p.name.startswith(".staging_install_")]
+    assert leftovers == []

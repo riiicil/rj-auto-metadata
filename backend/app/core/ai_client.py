@@ -571,7 +571,13 @@ def adapt_payload_for_400(
         changed = True
         adaptations.append("Swapped max_tokens to max_completion_tokens")
 
-    if "response_format" in lower_err and "response_format" in payload:
+    if (
+        any(
+            tok in lower_err
+            for tok in ("response_format", "json_object", "json mode", "structured output")
+        )
+        and "response_format" in payload
+    ):
         payload.pop("response_format", None)
         changed = True
         adaptations.append("Removed unsupported response_format")
@@ -736,6 +742,19 @@ async def _async_sleep_with_cancel(
         return
 
 
+def _origin_tuple(url: str) -> tuple[str, str]:
+    parsed = urlsplit(url)
+    return (parsed.scheme.lower(), parsed.netloc.lower())
+
+
+def _strip_auth_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {
+        k: v
+        for k, v in headers.items()
+        if k.lower() not in ("authorization", "x-goog-api-key")
+    }
+
+
 async def _send_with_safe_redirects(
     client: httpx.AsyncClient,
     method: str,
@@ -748,6 +767,7 @@ async def _send_with_safe_redirects(
     current_url = url
     current_method = method.upper()
     current_body = json_body
+    active_headers = dict(headers)
 
     for _ in range(_MAX_REDIRECTS + 1):
         try:
@@ -758,7 +778,7 @@ async def _send_with_safe_redirects(
         resp = await client.request(
             current_method,
             current_url,
-            headers=headers,
+            headers=active_headers,
             json=current_body if current_method != "GET" else None,
         )
         try:
@@ -767,6 +787,8 @@ async def _send_with_safe_redirects(
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
         if next_url:
+            if _origin_tuple(current_url) != _origin_tuple(next_url):
+                active_headers = _strip_auth_headers(active_headers)
             if resp.status_code in (301, 302, 303) and current_method == "POST":
                 current_method = "GET"
                 current_body = None

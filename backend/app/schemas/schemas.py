@@ -73,6 +73,7 @@ class AppSettingsSchema(BaseModel):
     embedding: Literal["Enable", "Disable"] = "Enable"
     embed_png_xmp: bool = False
     move_processed_originals: bool = False
+    country_123rf: str = Field(default="ID", max_length=10)
 
     # Provider and model selection (empty model fails fast; zero hardcoded fallback models)
     provider: str = "Gemini"
@@ -117,6 +118,12 @@ class AppSettingsSchema(BaseModel):
         if value is None:
             return ""
         return str(value).strip()
+
+    @field_validator("country_123rf", mode="before")
+    @classmethod
+    def _clean_country_123rf(cls, value: Any) -> str:
+        cleaned = str(value or "").strip().upper()
+        return cleaned or "ID"
 
     @field_validator("api_keys_by_provider", "models_by_provider", mode="before")
     @classmethod

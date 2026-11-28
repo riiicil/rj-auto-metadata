@@ -346,6 +346,21 @@ def test_opt_in_legacy_config_importer(
             alias_settings = alias_resp.json()["settings"]
             assert alias_settings["priority"] == expected_priority
             assert alias_settings["delay"] == 0
+
+        # Legacy embedding booleans/lowercase strings normalize cleanly
+        for raw_emb, expected_emb in (
+            (False, "Disable"),
+            ("enable", "Enable"),
+            ("disable", "Disable"),
+            (True, "Enable"),
+        ):
+            alias_file.write_text(json.dumps({"embedding": raw_emb}), encoding="utf-8")
+            emb_resp = client.post(
+                "/api/settings/import-legacy",
+                json={"source_path": str(alias_file), "overwrite": True},
+            )
+            assert emb_resp.status_code == 200
+            assert emb_resp.json()["settings"]["embedding"] == expected_emb
     finally:
         reset_engine()
 
