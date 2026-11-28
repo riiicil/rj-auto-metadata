@@ -529,3 +529,91 @@ async def test_graceful_vs_force_stop_and_partial_retry(
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_honors_provider_and_model_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            provider="OpenAI",
+            model="test-openai-model",
+            api_key="sk-openai-initial-1111",
+            extra={
+                "auto_retry": False,
+                "workers": 1,
+                "selected_model_by_provider": {
+                    "OpenAI": "test-openai-model",
+                    "Groq": "test-groq-model",
+                },
+                "api_keys_by_provider": {
+                    "OpenAI": [encrypt_secret_for_storage("sk-openai-initial-1111")],
+                    "Groq": [encrypt_secret_for_storage("gsk-groq-override-2222")],
+                },
+            },
+        )
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_override"
+        out_dir = tmp_path / "out_override"
+        _create_sample_jpg(in_dir / "retry_override.jpg")
+
+        observed_calls: list[dict[str, Any]] = []
+        fail_first = {"flag": True}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            observed_calls.append(
+                {
+                    "url": str(request.url),
+                    "auth": request.headers.get("authorization"),
+                    "model": body.get("model"),
+                }
+            )
+            if fail_first["flag"]:
+                fail_first["flag"] = False
+                return httpx.Response(
+                    401,
+                    json={"error": {"message": "bad openai key"}},
+                    request=request,
+                )
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Recovered Via Groq Override"),
+                request=request,
+            )
+
+        queue = QueueService(
+            transport=httpx.MockTransport(handler),
+            max_auto_retries=0,
+        )
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        first_done = await queue.run_job(job.id)
+        assert first_done.status == JobStatus.FAILED
+        assert observed_calls[0]["model"] == "test-openai-model"
+        assert "api.openai.com" in observed_calls[0]["url"]
+
+        # Retry with provider override only (no explicit model): resolves selected_model_by_provider["Groq"]
+        retried = await queue.retry_failed_items(
+            job.id,
+            settings_override={"provider": "Groq"},
+            wait=True,
+        )
+        assert retried.status == JobStatus.COMPLETED
+        assert retried.provider == "Groq"
+        assert retried.model == "test-groq-model"
+        assert observed_calls[1]["model"] == "test-groq-model"
+        assert "api.groq.com" in observed_calls[1]["url"]
+        assert observed_calls[1]["auth"] == "Bearer gsk-groq-override-2222"
+    finally:
+        reset_engine()
+        reset_settings_cache()

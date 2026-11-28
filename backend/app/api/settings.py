@@ -12,7 +12,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
+from app.core.errors import AiClientError
 from app.core.logger import emit_system_log
+from app.core.provider_presets import get_provider_preset
 from app.core.security import (
     SECRET_FIELD_KEYS,
     decrypt_settings_secrets,
@@ -128,6 +130,28 @@ def _validate_base_urls_in_payload(payload: dict[str, Any]) -> None:
         validate_ai_base_url(custom_url)
 
 
+def _resolve_synced_provider_model(
+    provider_name: str,
+    selected_map: Any,
+) -> str:
+    if not isinstance(selected_map, dict):
+        return ""
+    candidates: list[str] = [str(provider_name or "").strip()]
+    try:
+        preset = get_provider_preset(str(provider_name or ""))
+        candidates.extend([preset.name, preset.id])
+    except AiClientError:
+        pass
+    for cand in candidates:
+        if cand and str(selected_map.get(cand) or "").strip():
+            return str(selected_map.get(cand) or "").strip()
+    lower_cands = {c.lower() for c in candidates if c}
+    for key, val in selected_map.items():
+        if str(key or "").strip().lower() in lower_cands and str(val or "").strip():
+            return str(val or "").strip()
+    return ""
+
+
 def _persist_validated_settings(
     db: Session,
     updates: dict[str, Any],
@@ -146,6 +170,17 @@ def _persist_validated_settings(
             prepared[key] = unmask_preserved_secrets(value, current_decrypted[key])
         else:
             prepared[key] = value
+
+    if "provider" in prepared and "model" not in prepared:
+        prev_provider = str(current_decrypted.get("provider") or "").strip().lower()
+        new_provider = str(prepared.get("provider") or "").strip()
+        if new_provider.lower() != prev_provider:
+            active_selected_map = (
+                prepared.get("selected_model_by_provider")
+                if isinstance(prepared.get("selected_model_by_provider"), dict)
+                else current_decrypted.get("selected_model_by_provider")
+            )
+            prepared["model"] = _resolve_synced_provider_model(new_provider, active_selected_map)
 
     candidate = dict(current_decrypted)
     candidate.update(prepared)

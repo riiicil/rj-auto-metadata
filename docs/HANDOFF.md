@@ -6,29 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 4 Complete (`task/queue-orchestrator-ws`)
-- **Active Branch**: `task/queue-orchestrator-ws` (branched from `dev` `dcb0d22`)
-- **Latest Commit**: *(this commit)* `feat(api): wire jobs, assets, folder validation, and WebSocket stream`
-- **Working Tree**: Clean on Sub-Phase 4.2 commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`217 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Current Milestone**: Phase 0-4 Audit Verification Complete (`task/electron-vanilla-ui`)
+- **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`)
+- **Latest Commit**: *(this commit)* `fix(backend): honor retry overrides and sync provider model switch`
+- **Working Tree**: Clean on Phase 0-4 verification fixes commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`218 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 4 (`task/queue-orchestrator-ws`) is complete across both Sub-Phase `4.1` and Sub-Phase `4.2`:
-- **`backend/app/schemas/schemas.py`**: Added Phase 4 Pydantic contracts (`ValidateFoldersRequest/Response`, `MediaFileEntry`, `FolderInventoryOut`, `CreateJobRequest`, `StopJobRequest`, `RetryJobRequest`, `JobCountsOut`, `JobOut`, `JobListResponse`, `JobItemOut`, `JobItemPatchRequest`, `JobDetailResponse`, `AssetListResponse`, `ExportJobRequest`, `PlatformCsvOutcomeOut`, `ExportJobResponse`, `ExportPlatformInfoOut`, `ExportPlatformsResponse`, `ExportFileStatusOut`, `ExportFilesStatusResponse`).
-- **`backend/app/api/folders.py` & `backend/app/api/system.py`**: Implemented shared `validate_folders_preflight()` and wired both `POST /api/folders/validate` and `POST /api/system/validate-folders` (writability probe, media inventory counts, same-directory warning, dependency readiness warnings).
-- **`backend/app/api/jobs.py` & `backend/app/api/exports.py`**: Implemented `POST/GET/DELETE /api/jobs`, `GET /api/jobs/{job_id}`, `GET/PATCH /api/jobs/{job_id}/items...`, `POST /api/jobs/{job_id}/{stop,retry-failed}`, `GET /api/assets`, `PATCH /api/assets/{item_id}` (sanitizing edited metadata + re-computing Adobe/Shutterstock categories cleanly), and `GET /api/exports/platforms`, `GET /api/exports/{job_id}`, `POST /api/exports/{job_id}`.
-- **`backend/app/api/health.py` & `backend/app/main.py`**: Added `?job_id=` filtering to `/ws/jobs`, added `/ws/jobs/{job_id}` matching both integer `job_id` events and string `job_uid` log events, and wired all Phase 4 routers.
+Branched `task/electron-vanilla-ui` off `dev` (`74549d0`) and completed full code verification of Phases 0-4 prior to starting Phase 5:
+- **`backend/app/services/queue_service.py`**: Fixed `_load_effective_config()` override precedence so `job.provider`/`job.model` apply before `settings_override` (resetting `merged["model"]` when provider changes without an explicit model override), and updated `run_job()` to persist overridden `provider`/`model` onto the `Job` row.
+- **`backend/app/api/settings.py`**: Added `_resolve_synced_provider_model()` inside `_persist_validated_settings()` so partial `PUT /api/settings` provider switches sync `model` from `selected_model_by_provider` instead of leaking a stale model from the prior provider.
+- **`docs/ROADMAP.md`**: Updated Phase 4 header status from `[IN_PROGRESS]` to `[COMPLETE]`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Owner Review Before Merge**: Await explicit owner confirmation before merging `task/queue-orchestrator-ws` into `dev` via `git merge --no-ff` or pushing to `origin`.
-2. **Phase 5 (`task/electron-esm-ui`)**: After owner-approved merge of Phase 4 into `dev`, branch `task/electron-esm-ui` off `dev` and start **Sub-Phase 5.1** (hardened Electron shell + `safeStorage` + `app://rjam/` + Playwright MCP availability/dev verification).
-3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
+1. **Sub-Phase 5.1 (`electron/`)**: Scaffold `electron/package.json`, `electron/tsconfig.json`, `electron/src/{main,preload}.ts`, and `resources/icons/` (`sandbox: true`, `contextIsolation: true`, `app://rjam/`, `safeStorage`, `X-Bridge-Token`, `taskkill /T /F`), then verify `pnpm --filter @rj-auto-metadata/electron run typecheck`.
+2. **Sub-Phase 5.2-5.4 (`frontend/`, `tests/frontend/`)**: Build Raycast Dark Precision shell, Workspace/Results/Settings pages, and `node --test` suites in atomic commits.
+3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates in every commit; do not merge to `dev` or push without explicit owner instruction.
 
 ---
 
@@ -55,7 +54,8 @@ Phase 4 (`task/queue-orchestrator-ws`) is complete across both Sub-Phase `4.1` a
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 18 | 2026-11-28 | `task/queue-orchestrator-ws` | *(this commit)* | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports`, `system/validate-folders` routers, job-scoped `/ws/jobs` + `/ws/jobs/{job_id}`, and E2E integration suite (`217` passed) | Owner review & `--no-ff` merge -> `dev`, then Phase 5 (`Sub-Phase 5.1`) |
+| 19 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Phase 0-4 audit verification fixes: retry override precedence, provider-switch model sync, `ROADMAP.md` sync (`218` passed) | Sub-Phase `5.1`: Electron shell, `safeStorage` IPC, backend lifecycle |
+| 18 | 2026-11-28 | `task/queue-orchestrator-ws` -> `dev` | `777d1d3` | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports`, `system/validate-folders` routers, job-scoped `/ws/jobs` + `/ws/jobs/{job_id}`, and E2E integration suite (`217` passed); merged `-> dev` (`74549d0`) | Phase 5 (`task/electron-vanilla-ui`), Sub-Phase `5.1` |
 | 17 | 2026-11-28 | `task/queue-orchestrator-ws` | `9019545` | Sub-Phase `4.1`: `pipeline_service.py`, `queue_service.py`, `compute_job_rollup()`, non-destructive copy, 3-fail/fatal breaker, Graceful/Force Stop, partial retry (`214` passed) | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports` routers & `/ws/jobs` integration tests |
 | 16 | 2026-11-28 | `task/queue-orchestrator-ws` | `11a5d85` | Phase 0-3 audit fixes: startup `cleanup_stale_temp_dirs()`, `Job.cancelled_items` migration, ExifTool pipe/error guard, SVG error catch, `package.json` pytest config (`209` passed) | Sub-Phase `4.1`: QueueService, non-destructive pipeline, and circuit breaker |
 | 15 | 2026-11-28 | `task/media-metadata-pipeline` -> `dev` | `534dffd` | Sub-Phase `3.3`: AI-first category resolver (`category_service.py`) & 6-platform `csv.writer` exporter (`csv_service.py`) (`206` passed); merged `-> dev` (`dcb0d22`) | Phase 4 (`task/queue-orchestrator-ws`) |

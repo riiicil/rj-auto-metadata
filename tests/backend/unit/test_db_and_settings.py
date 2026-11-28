@@ -134,6 +134,31 @@ def test_settings_auth_ssrf_and_validation_bounds(
         assert bad_kw.status_code == 422
         bad_priority = client.put("/api/settings", json={"priority": "UltraMax"})
         assert bad_priority.status_code == 422
+
+        # Switching provider without passing `model` syncs from selected_model_by_provider (or clears)
+        seeded = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "model": "test-openai-model",
+                "selected_model_by_provider": {
+                    "OpenAI": "test-openai-model",
+                    "Groq": "test-groq-model",
+                },
+            },
+        )
+        assert seeded.status_code == 200
+        assert seeded.json()["settings"]["model"] == "test-openai-model"
+
+        switched_to_groq = client.put("/api/settings", json={"provider": "Groq"})
+        assert switched_to_groq.status_code == 200
+        assert switched_to_groq.json()["settings"]["provider"] == "Groq"
+        assert switched_to_groq.json()["settings"]["model"] == "test-groq-model"
+
+        switched_to_mistral = client.put("/api/settings", json={"provider": "Mistral"})
+        assert switched_to_mistral.status_code == 200
+        assert switched_to_mistral.json()["settings"]["provider"] == "Mistral"
+        assert switched_to_mistral.json()["settings"]["model"] == ""
     finally:
         reset_engine()
 

@@ -85,7 +85,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[IN_PROGRESS]`
+### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[COMPLETE]`
 
 #### Sub-Phase 4.1 — `feat(queue): implement Curator-style job queue, non-destructive pipeline, and circuit breaker` `[COMPLETE]`
 - [x] Implement `services/queue_service.py` + `services/pipeline_service.py` replacing `batch_processing.py` and `stop_flag.py`: typed `ItemStatus` enum (`pending`/`running`/`completed`/`failed`/`skipped`/`cancelled`), non-destructive copy default (opt-in `"Move/Delete originals"` only after verified file + DB + CSV commit), 3-consecutive-failure & fatal-auth circuit breaker, two-stage Graceful/Force Stop cancelling `asyncio` tasks + child processes cleanly, and partial retry of failed items.

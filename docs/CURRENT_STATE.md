@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
 *Last Updated: 2026-11-28*  
-*Active Branch: `task/queue-orchestrator-ws`*  
-*Current Milestone: Phase 4 Complete — Sub-Phase 4.2 Complete (Jobs, Assets, Exports, Folder Validation & WebSocket API)*
+*Active Branch: `task/electron-vanilla-ui`*  
+*Current Milestone: Phase 0-4 Audit Verification Complete (Ready for Phase 5, Sub-Phase 5.1)*
 
 ---
 
@@ -23,8 +23,8 @@
 | Branch | Status | Purpose |
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
-| `dev` | Active Integration (`dcb0d22`) | Integration branch with Phases 0, 1, 2, and 3 merged `--no-ff` |
-| `task/queue-orchestrator-ws` | Active | Phase 4: Queue Service, Orchestrator, Stop & WebSocket API |
+| `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
+| `task/electron-vanilla-ui` | Active | Phase 5: Electron Shell & Zero-Build Vanilla ESM Frontend (branched from `dev`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 *(Note: 14 merged historical `task/*` branches and local `pr-4`/`pr-5` remain awaiting owner pruning; remote pushes await owner instruction.)*
@@ -81,10 +81,11 @@
 - **Sub-Phase 3.3 (`534dffd`, merged `dcb0d22`)**: Implemented `category_service.py`, `csv_service.py`, `country_123rf` schema setting, and `tests/backend/unit/test_category_and_csv_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`206 passed`), Ruff `All checks passed`.
 - **Phase 0-3 Verification Fixes (`11a5d85`)**: Wired startup `cleanup_stale_temp_dirs()` in `main.py`, added `Job.cancelled_items` + additive SQLite migration + recovery recount, hardened `ExifToolWorker` broken-pipe & `resvg-py` runtime exceptions, and aligned `package.json` `test:backend` with `-c backend/pyproject.toml` (`209 passed`, Ruff `All checks passed`).
 - **Sub-Phase 4.1 (`9019545`)**: Implemented `compute_job_rollup()` (`models.py`), `pipeline_service.py`, `queue_service.py`, shutdown wiring in `main.py`, and `tests/backend/unit/test_queue_and_pipeline.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`214 passed`), Ruff `All checks passed`.
-- **Sub-Phase 4.2 *(this commit)***: Implemented Phase 4 schemas (`schemas.py`), routers (`folders.py`, `jobs.py`, `exports.py`, `system/validate-folders`), job-scoped `/ws/jobs` + `/ws/jobs/{job_id}` (`health.py`), app router wiring (`main.py`), and `tests/backend/integration/test_phase4_api_and_ws.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`217 passed`), Ruff `All checks passed`.
+- **Sub-Phase 4.2 (`777d1d3`, merged `74549d0`)**: Implemented Phase 4 schemas (`schemas.py`), routers (`folders.py`, `jobs.py`, `exports.py`, `system/validate-folders`), job-scoped `/ws/jobs` + `/ws/jobs/{job_id}` (`health.py`), app router wiring (`main.py`), and `tests/backend/integration/test_phase4_api_and_ws.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`217 passed`), Ruff `All checks passed`.
+- **Phase 0-4 Verification Fixes *(this commit)***: Fixed `QueueService._load_effective_config()` & `run_job()` so `retry-failed` overrides take precedence over stale `job.provider`/`job.model`, synced `model` from `selected_model_by_provider` on partial provider-switch `PUT /api/settings`, updated `docs/ROADMAP.md` Phase 4 status to `[COMPLETE]`, and added regression tests (`218 passed`, Ruff `All checks passed`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Await owner review and explicit confirmation before merging `task/queue-orchestrator-ws` into `dev` via `git merge --no-ff`, then begin **Phase 5, Sub-Phase 5.1** on `task/electron-esm-ui`.
+- Execute **Phase 5, Sub-Phase 5.1** on `task/electron-vanilla-ui` (hardened Electron shell, `safeStorage` IPC, `app://rjam/` protocol, and clean backend lifecycle teardown).

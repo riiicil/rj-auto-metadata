@@ -419,15 +419,24 @@ class QueueService:
                 continue
             merged[key] = val
 
-        if settings_override:
-            for key, val in settings_override.items():
-                if val is not None:
-                    merged[key] = val
-
         if job.provider:
             merged["provider"] = job.provider
         if job.model:
             merged["model"] = job.model
+
+        if settings_override:
+            prev_provider = str(merged.get("provider") or "").strip().lower()
+            override_provider = settings_override.get("provider")
+            provider_changed = (
+                override_provider is not None
+                and str(override_provider).strip().lower() != prev_provider
+            )
+            for key, val in settings_override.items():
+                if val is not None:
+                    merged[key] = val
+            if provider_changed and settings_override.get("model") is None:
+                merged["model"] = ""
+
         return build_pipeline_config(
             merged,
             input_dir=job.input_dir,
@@ -562,6 +571,10 @@ class QueueService:
             config = self._load_effective_config(job, settings_override=effective_override)
 
             job.status = JobStatus.RUNNING
+            if config.provider and job.provider != config.provider:
+                job.provider = config.provider
+            if job.model != config.model:
+                job.model = config.model
             job.started_at = job.started_at or utc_now()
             job.finished_at = None
             job.error_message = None
