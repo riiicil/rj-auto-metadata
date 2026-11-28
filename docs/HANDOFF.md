@@ -6,26 +6,25 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 3 Started (`task/media-metadata-pipeline` — Phase 0-2 Verification Hardening Complete)
+- **Current Milestone**: Phase 3 In Progress (`task/media-metadata-pipeline`, Sub-Phase 3.1 Complete)
 - **Active Branch**: `task/media-metadata-pipeline` (branched from `dev` `5551590`)
-- **Latest Commit**: *(this commit)* `fix(backend): harden redirect auth strip, 400 heal, and tool staging`
-- **Working Tree**: Clean on Phase 0-2 audit remediation commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`187 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `feat(media): add single-pass media prep with resvg-py and video frames`
+- **Working Tree**: Clean on Sub-Phase 3.1 commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`192 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 2 (`task/ai-gateway-sanitizer`) was merged `--no-ff` into `dev` (`5551590`). Before starting Phase 3 implementation on `task/media-metadata-pipeline`, a line-by-line audit of Phases 0-2 identified and fixed three hardening gaps:
-- **Cross-origin redirect auth stripping & broader 400 healing (`backend/app/core/ai_client.py`)**: `_send_with_safe_redirects()` now strips `Authorization` and `x-goog-api-key` when following a public redirect to a different `(scheme, netloc)` origin, and `adapt_payload_for_400()` now strips `response_format` for `"json_object"` / `"json mode"` / `"structured output"` errors.
-- **Tool staging cleanup & legacy `embedding` import (`backend/app/services/dependency_service.py`, `backend/app/api/settings.py`)**: Wrapped staging install copies/replacements in cleanup guards so `.staging_install_*` folders are never orphaned on error, and normalized legacy boolean/lowercase `embedding` values (`false` -> `"Disable"`, `"enable"` -> `"Enable"`) in `POST /api/settings/import-legacy`.
+Sub-Phase 3.1 is complete on `task/media-metadata-pipeline`:
+- **Single-Pass Media Prep (`backend/app/services/media_prep_service.py`)**: Implemented `prepare_image_for_vision()` (`1024px` max edge, JPEG quality `82`, EXIF transpose, RGBA white composite, atomic replace), `rasterize_svg_to_vision_jpg()` via `resvg-py` with `strip_external_svg_references()` blocking DTD/ENTITY, `@import`, external `href`/`xlink:href`, and external CSS `url(...)`, `rasterize_eps_ai_to_vision_jpg()` using `-dSAFER` + `--` + lossless `png16m` -> single-pass JPEG, `extract_video_frames()` via bounded FFmpeg (`20%/50%/80%`) with optional `cv2` fallback, `terminate_process_tree()`, and `job_temp_dir()` / `cleanup_stale_temp_dirs()`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 3.1 (`backend/app/services/media_prep_service.py`)**: Implement single-pass `1024px/q82` image prep, SSRF-safe `resvg-py` SVG rasterization, `-dSAFER` + `--` Ghostscript `.eps`/`.ai` rasterization, video frame sampling, and per-job scoped `temp_dir` cleanup.
-2. **Sub-Phase 3.2 & 3.3**: Implement declarative `exif_service.py` and `category_service.py` + `csv_service.py`.
+1. **Sub-Phase 3.2 (`backend/app/services/exif_service.py`)**: Implement declarative `EMBED_PROFILES` ExifTool embedder with `-@` argfiles / `-stay_open` worker, `--` guards, bounded timeout + process-tree termination, and `skipped_unsupported` early return.
+2. **Sub-Phase 3.3 (`backend/app/services/{category,csv}_service.py`)**: Implement AI-first category resolver and 6-platform `csv.writer` export service.
 3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
 
 ---
@@ -52,7 +51,8 @@ Phase 2 (`task/ai-gateway-sanitizer`) was merged `--no-ff` into `dev` (`5551590`
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 12 | 2026-11-28 | `task/media-metadata-pipeline` | *(this commit)* | Phase 0-2 audit fixes: cross-origin redirect header strip, `json_object` 400 heal, staging dir cleanup, legacy `embedding` import (`187` passed) | Sub-Phase `3.1`: single-pass media prep (`media_prep_service.py`) |
+| 13 | 2026-11-28 | `task/media-metadata-pipeline` | *(this commit)* | Sub-Phase `3.1`: single-pass `1024px/q82` media prep, `resvg-py` SVG SSRF guard, `-dSAFER` Ghostscript, video frames, scoped temp cleanup (`192` passed) | Sub-Phase `3.2`: declarative ExifTool embedder (`exif_service.py`) |
+| 12 | 2026-11-28 | `task/media-metadata-pipeline` | `7eac9f3` | Phase 0-2 audit fixes: cross-origin redirect header strip, `json_object` 400 heal, staging dir cleanup, legacy `embedding` import (`187` passed) | Sub-Phase `3.1`: single-pass media prep (`media_prep_service.py`) |
 | 11 | 2026-11-28 | `task/ai-gateway-sanitizer` -> `dev` | `5be72be` | Sub-Phase `2.2`: stateless `ai_prompt.py`, `sanitizer.py` (JSON normalizer/salvage, `smart_clamp`, Vecteezy/trademark filters, reserved filenames) (`186` passed); merged `-> dev` (`5551590`) | Phase 3 (`task/media-metadata-pipeline`), Sub-Phase `3.1` |
 | 10 | 2026-11-28 | `task/ai-gateway-sanitizer` | `073748a` | Phase 0-1 verification fixes (`56c8f2b`) + Sub-Phase `2.1`: universal async vision client, 4-tier filter, `Retry-After` rotator, `/api/providers/*` (`171` passed) | Sub-Phase `2.2`: prompt engine, sanitizer, JSON normalizer |
 | 09 | 2026-11-28 | `task/backend-core-foundation` -> `dev` | `07e41d1` | Added `tools_manifest.json` (`ExifTool 13.64`, `Ghostscript 10.08.0` `.exe`, `FFmpeg` `sha256_url`), silent GS Option A installer, legacy import clamping, and single-line commit policy (`149` passed); merged `-> dev` (`3795b83`) | Phase 2 (`task/ai-gateway-sanitizer`), Sub-Phase `2.1` |

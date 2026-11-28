@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-28*  
 *Active Branch: `task/media-metadata-pipeline`*  
-*Current Milestone: Phase 3 Started (Phase 0-2 Verification Hardening)*
+*Current Milestone: Phase 3 In Progress (Sub-Phase 3.1 Complete: Single-Pass Media Prep)*
 
 ---
 
@@ -11,7 +11,7 @@
 - **Phase 0 — Git Hygiene, Governance & Characterization Baseline**: `[COMPLETE]` (`Sub-Phase 0.1` `[COMPLETE]`, `Sub-Phase 0.2` `[COMPLETE]`, `Sub-Phase 0.3` `[COMPLETE]`)
 - **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[COMPLETE]` (`Sub-Phase 1.1` `[COMPLETE]`, `Sub-Phase 1.2` `[COMPLETE]`, `Sub-Phase 1.3` `[COMPLETE]`)
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
-- **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[IN_PROGRESS]` (`Sub-Phases 3.1`-`3.3` pending)
+- **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[IN_PROGRESS]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phases 3.2`-`3.3` pending)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[PLANNED]` (`Sub-Phases 4.1`-`4.2`)
 - **Phase 5 — Electron Shell & Zero-Build Vanilla ESM Frontend**: `[PLANNED]` (`Sub-Phases 5.1`-`5.4`)
 - **Phase 6 — Packaging, Licensing & v4.0.0 Release Readiness**: `[PLANNED]` (`Sub-Phases 6.1`-`6.2`)
@@ -39,7 +39,7 @@
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-28.md` (`ADR-001`..`ADR-008` resolved/accepted) | Full English zero-emoji governance suite + formal ADRs + platform CSV & ExifTool specs | `[COMPLETE]` |
 | **Baseline Characterization Tests** | `tests/backend/conftest.py` + `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py` (`86 passed`) + `tests/api/` (`13 passed`) | Offline golden-master `pytest` suite locking categories, 6 CSV schemas & sanitizers | `[COMPLETE]` |
 | **Legacy Runtime (`src/`, `main.py`)** | Retained untouched during Phase 0-5 for characterization testing (`v3.12.3`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[PLANNED]` |
-| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger,errors,provider_presets,ai_client,ai_prompt,sanitizer}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system}.py,services/{dependency_service,provider_service}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, crash recovery, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven tool discovery & SHA-256 verified installer, universal async OpenAI-compat vision client, 4-tier catalog filter, `Retry-After` key rotator, stateless prompt engine & sanitizer) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[IN_PROGRESS]` |
+| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger,errors,provider_presets,ai_client,ai_prompt,sanitizer}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system}.py,services/{dependency_service,provider_service,media_prep_service}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, crash recovery, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven tool discovery & SHA-256 verified installer, universal async OpenAI-compat vision client, 4-tier catalog filter, `Retry-After` key rotator, stateless prompt engine & sanitizer, single-pass `1024px/q82` media prep + `resvg-py` + Ghostscript `-dSAFER` + video frames) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[IN_PROGRESS]` |
 | **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | Not yet scaffolded | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[PLANNED]` |
 
 ---
@@ -57,7 +57,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- Phases `3`-`4` backend modules (`media_prep_service`, `exif_service`, `category_service`, `csv_service`, `queue_service`, `pipeline_service`, and `folders`/`jobs`/`exports` routers).
+- Phases `3.2`-`3.3` & `4` backend modules (`exif_service`, `category_service`, `csv_service`, `queue_service`, `pipeline_service`, and `folders`/`jobs`/`exports` routers).
 - `electron/`, `frontend/`, `tests/frontend/` (Phase `5`).
 - `scripts/{dev,app,build,check}.ps1`, `resources/icons/`, `THIRD_PARTY_LICENSES.md` (Phase `6`).
 
@@ -76,10 +76,11 @@
 - **Phase 0-1 Audit Fixes (`56c8f2b`)**: Hardened non-secret field preservation, legacy `priority` alias & empty numeric import handling, non-canonical IPv4 SSRF literals, live download DNS rebinding checks, and roadmap sync (`158 passed`).
 - **Sub-Phase 2.1 (`073748a`)**: Implemented `errors.py`, `provider_presets.py`, `ai_client.py`, `provider_service.py`, `api/providers.py`, and `tests/backend/unit/test_ai_client.py` (`171 passed`, Ruff `All checks passed`).
 - **Sub-Phase 2.2 (`5be72be`)**: Implemented `ai_prompt.py`, `sanitizer.py`, and `tests/backend/unit/test_ai_prompt_and_sanitizer.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`186 passed`), Ruff `All checks passed`.
-- **Phase 0-2 Verification Hardening *(this commit)***: Hardened cross-origin redirect header stripping and `json_object` HTTP 400 healing in `ai_client.py`, `.staging_install_*` cleanup on installer failure in `dependency_service.py`, and legacy `embedding` boolean/case normalization in `settings.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`187 passed`), Ruff `All checks passed`.
+- **Phase 0-2 Verification Hardening (`7eac9f3`)**: Hardened cross-origin redirect header stripping and `json_object` HTTP 400 healing in `ai_client.py`, `.staging_install_*` cleanup on installer failure in `dependency_service.py`, and legacy `embedding` boolean/case normalization in `settings.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`187 passed`), Ruff `All checks passed`.
+- **Sub-Phase 3.1 *(this commit)***: Implemented `backend/app/services/media_prep_service.py` and `tests/backend/unit/test_media_prep_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`192 passed`), Ruff `All checks passed`.
 
 ---
 
 ## 7. Immediate Next Step
 
-- Implement **Phase 3, Sub-Phase 3.1** on `task/media-metadata-pipeline`: `feat(media): add single-pass media prep with resvg-py and video frames`.
+- Implement **Phase 3, Sub-Phase 3.2** on `task/media-metadata-pipeline`: `feat(metadata): add declarative ExifTool embedder with bounded worker`.

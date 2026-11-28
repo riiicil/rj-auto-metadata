@@ -69,11 +69,11 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export (`task/media-metadata-pipeline`) `[PLANNED]`
+### Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export (`task/media-metadata-pipeline`) `[IN_PROGRESS]`
 
-#### Sub-Phase 3.1 — `feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames` `[PLANNED]`
-- [ ] Implement `services/media_prep_service.py`: raise vision preview from `300px/q20` to `1024px/q82` single-pass (no double compression), replace `CairoSVG + svglib + GTK3` with `resvg-py` (no external URI fetches), enforce `-dSAFER`, `--`, and bounded timeout on Ghostscript `.eps`/`.ai` rasterization, implement multi-frame video sampling via FFmpeg (or OpenCV fallback), and use per-job scoped `temp_dir` with `try/finally` cleanup.
-- [ ] Gate: `pytest` with tiny synthetic `.jpg`, `.png`, `.svg`, `.eps`, `.mp4` fixtures verifies output dimensions/quality, `-dSAFER`/`--` args, SVG external-URL blocking, and temp cleanup + inline docs updated & committed.
+#### Sub-Phase 3.1 — `feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames` `[COMPLETE]`
+- [x] Implement `services/media_prep_service.py`: raise vision preview from `300px/q20` to `1024px/q82` single-pass (no double compression), replace `CairoSVG + svglib + GTK3` with `resvg-py` (no external URI fetches), enforce `-dSAFER`, `--`, and bounded timeout on Ghostscript `.eps`/`.ai` rasterization, implement multi-frame video sampling via FFmpeg (or OpenCV fallback), and use per-job scoped `temp_dir` with `try/finally` cleanup.
+- [x] Gate: `pytest` with tiny synthetic `.jpg`, `.png`, `.svg`, `.eps`, `.mp4` fixtures verifies output dimensions/quality, `-dSAFER`/`--` args, SVG external-URL blocking, and temp cleanup + inline docs updated & committed.
 
 #### Sub-Phase 3.2 — `feat(metadata): rebuild declarative ExifTool embedder with bounded worker` `[PLANNED]`
 - [ ] Implement `services/exif_service.py` with declarative `EMBED_PROFILES` matrix (`.jpg/.jpeg` XMP+IPTC, `.png` optional XMP or CSV-only per setting, `.ai` XMP, `.eps` PostScript/XMP without JPEG EXIF tags, `.mp4/.mov` QuickTime/XMP, `.svg/.mkv/.avi/.flv/.wmv` explicit `skipped_unsupported`), persistent `-stay_open True -@ -` worker (or bounded `asyncio` subprocess with `--` + timeout + process-tree kill), and zero `sqlalchemy`/`gemini_api` imports.
