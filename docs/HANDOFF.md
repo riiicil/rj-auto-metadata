@@ -6,26 +6,27 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress — Sub-Phase 5.3 Complete (`task/electron-vanilla-ui`)
-- **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`)
-- **Latest Commit**: *(this commit)* `feat(ui): implement Workspace, Results, and Settings pages`
-- **Working Tree**: Clean on Sub-Phase 5.3 commit
-- **Build / Test State**: `node --check` passed on `14` JS files; live Electron + FastAPI CDP smoke check passed (`9` providers, `custom_base_url` preserved, folder preflight, `6` CSV rows, `0` console/CSP errors); `tsc` & backend `218 passed`
+- **Current Milestone**: Phase 5 Complete — Sub-Phases `5.1`-`5.4` `[COMPLETE]` on `task/electron-vanilla-ui`
+- **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`, awaiting owner merge approval)
+- **Latest Commit**: *(this commit)* `test(frontend): add node --test suites for UI, bridge, and preload`
+- **Working Tree**: Clean on Sub-Phase 5.4 commit
+- **Build / Test State**: `tsc --noEmit` & Electron `build` exit 0; `node --test tests/frontend/*.test.mjs` (`16 passed`); `pytest` (`218 passed`); Ruff (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.3` is complete on `task/electron-vanilla-ui`:
-- **`frontend/pages/workspace.js` & `frontend/app.js`**: Implemented Split Studio folder pickers/preflight validation, non-destructive execution toggles + opt-in warning banner, `Priority` presets (`Detailed`/`Balanced`/`Less`/`Custom`), independent title/desc bounds & keywords, live queue table + `ItemDetailModal`, circuit breaker alert, collapsible log drawer, docked `46px` `.hud-footer` (`Start Batch`, `Graceful Stop`, `Force Stop`, `Retry Failed`, `Open Output`), and synchronized bootstrap ordering so `connected` state activates after `refreshBootstrapData`.
-- **`frontend/pages/results.js` & `frontend/pages/settings.js`**: Implemented Results job selector, filters, SQLite metadata editing, and 6-platform CSV exporter with error/permission banners; implemented imperative Settings with all 9 provider presets, multi-key input + verify + model fetch, `Custom` URL preservation across switches, legacy v3 import, and live-polling on-demand tool downloader.
+Phase `5` (`5.1`-`5.4`) is complete on `task/electron-vanilla-ui`:
+- **`tests/frontend/_dom_shim.mjs` & `*.test.mjs`**: Added pure-Node offline test suites (`16` subtests across `4` test files) covering `validators.js`, `AppStore`, `ApiBridge`, `BridgeWsClient`, `CustomSelect`, `custom_controls.js`, `ItemDetailModal`, `AppRouter`, `Workspace`/`Results`/`Settings` page interactions, `preload.ts` / `main.ts` IPC channel parity & Electron security helpers (`resolveAppProtocolPath`, `isAllowedExternalUrl`, `isAllowedOpenPath`, `safeStorage`, `taskkill /T /F`), and static lint checks (zero native emojis, CSS `@layer` + zero nested comments + defined tokens, local fonts/assets, and zero hardcoded AI model IDs).
+- **Important Dev/Packaging Note**: IDE shells injecting `ELECTRON_RUN_AS_NODE=1` cause Electron CLI to run in Node mode; Phase 6 `scripts/dev.ps1` / `app.ps1` should clear `ELECTRON_RUN_AS_NODE` before spawning Electron.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.4 (`tests/frontend/`)**: Create `_dom_shim.mjs`, `state_and_bridge.test.mjs`, `preload_contract.test.mjs`, `pages_and_controls.test.mjs`, and `ui_contracts_and_lint.test.mjs`; run complete verification matrix (`tsc`, `build`, `node --test`, `pytest`, `ruff`).
-2. **Keep Inline Doc Discipline**: Mark Phase 5 `[COMPLETE]` in the Sub-Phase `5.4` commit; do not merge to `dev` or push without explicit owner instruction.
+1. **Merge & Branch on Owner Approval**: Merge `task/electron-vanilla-ui` into `dev` (`git merge --no-ff`) only after explicit owner confirmation, then branch `task/packaging-release-v4` from `dev`.
+2. **Phase 6 (`Sub-Phases 6.1`-`6.2`)**: Build PyInstaller `--onedir` + `electron-builder` scripts (`scripts/{dev,app,build,check}.ps1`, `app.bat`), remove legacy v3 runtime files, generate `THIRD_PARTY_LICENSES.md`, sync `4.0.0` manifests, and run packaged verification.
+3. **Keep Inline Doc Discipline**: Never push to `origin` or merge branches without explicit owner approval.
 
 ---
 
@@ -52,7 +53,8 @@ Sub-Phase `5.3` is complete on `task/electron-vanilla-ui`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 22 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.3`: complete `Workspace`, `Results`, and `Settings` pages + live Electron/FastAPI CDP smoke verification (`0` console/CSP errors) | Sub-Phase `5.4`: Offline `node --test` frontend & preload suites |
+| 23 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.4`: offline `node --test` suites (`16 passed`), Electron `tsc`/build clean, `pytest` (`218 passed`), Ruff clean; Phase 5 complete | Owner confirmation to `--no-ff` merge `-> dev`, then Phase 6 |
+| 22 | 2026-11-28 | `task/electron-vanilla-ui` | `1120a8d` | Sub-Phase `5.3`: complete `Workspace`, `Results`, and `Settings` pages + live Electron/FastAPI CDP smoke verification (`0` console/CSP errors) | Sub-Phase `5.4`: Offline `node --test` frontend & preload suites |
 | 21 | 2026-11-28 | `task/electron-vanilla-ui` | `607e5f0` | Sub-Phase `5.2`: Raycast dark shell (`index.html`, `@layer` CSS, bundled fonts), `CustomSelect`, controls, modal, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter` (`0` CSP/console errors) | Sub-Phase `5.3`: Implement Workspace, Results, and Settings pages |
 | 20 | 2026-11-28 | `task/electron-vanilla-ui` | `1fa3427` | Sub-Phase `5.1`: hardened Electron shell (`main.ts`, `preload.ts`), `safeStorage` IPC, `app://rjam/`, `taskkill /T /F`, `resources/icons/` (`tsc` exit 0) | Sub-Phase `5.2`: Raycast dark shell, bridge, WS client & components |
 | 19 | 2026-11-28 | `task/electron-vanilla-ui` | `5130d9c` | Phase 0-4 audit verification fixes: retry override precedence, provider-switch model sync, `ROADMAP.md` sync (`218` passed) | Sub-Phase `5.1`: Electron shell, `safeStorage` IPC, backend lifecycle |

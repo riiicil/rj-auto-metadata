@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-28*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 In Progress — Sub-Phase 5.3 Complete (Workspace, Results & Settings Pages)*
+*Current Milestone: Phase 5 Complete — Electron Shell, Vanilla ESM UI & Offline Frontend Tests (`Sub-Phases 5.1`-`5.4` `[COMPLETE]`)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell & Zero-Build Vanilla ESM Frontend**: `[IN_PROGRESS]` (`Sub-Phase 5.1` `[COMPLETE]`, `Sub-Phase 5.2` `[COMPLETE]`, `Sub-Phase 5.3` `[COMPLETE]`, `Sub-Phase 5.4` `[PLANNED]`)
+- **Phase 5 — Electron Shell & Zero-Build Vanilla ESM Frontend**: `[COMPLETE]` (`Sub-Phase 5.1` `[COMPLETE]`, `Sub-Phase 5.2` `[COMPLETE]`, `Sub-Phase 5.3` `[COMPLETE]`, `Sub-Phase 5.4` `[COMPLETE]`)
 - **Phase 6 — Packaging, Licensing & v4.0.0 Release Readiness**: `[PLANNED]` (`Sub-Phases 6.1`-`6.2`)
 
 ---
@@ -40,7 +40,7 @@
 | **Baseline Characterization Tests** | `tests/backend/conftest.py` + `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py` (`86 passed`) + `tests/api/` (`13 passed`) | Offline golden-master `pytest` suite locking categories, 6 CSV schemas & sanitizers | `[COMPLETE]` |
 | **Legacy Runtime (`src/`, `main.py`)** | Retained untouched during Phase 0-5 for characterization testing (`v3.12.3`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[PLANNED]` |
 | **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger,errors,provider_presets,ai_client,ai_prompt,sanitizer}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,exports}.py,services/{dependency_service,provider_service,media_prep_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, `compute_job_rollup()`, additive `cancelled_items` migration & crash recovery, startup stale temp cleanup, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven tool discovery & SHA-256 verified installer, universal async OpenAI-compat vision client, 4-tier catalog filter, `Retry-After` key rotator, stateless prompt engine & sanitizer, single-pass `1024px/q82` media prep, declarative ExifTool embedder & pipe-safe `-stay_open` worker, AI-first category resolver & 6-platform CSV exporter, Curator-style `QueueService` + non-destructive `PipelineService`, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry, folder/inventory validation, paginated jobs/assets CRUD, CSV export API, and job-scoped `/ws/jobs` + `/ws/jobs/{job_id}` WebSocket streams) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[COMPLETE]` |
-| **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | `electron/package.json`, `electron/tsconfig.json`, `electron/src/{main,preload}.ts`, `resources/icons/{app.ico,app.png}`, and complete `frontend/` SPA (`index.html`, `@layer` CSS, bundled fonts, shared components, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter`, `Workspace`, `Results`, and `Settings` pages) implemented & CDP-verified against live FastAPI backend; offline `node --test` suite next in `5.4` | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[IN_PROGRESS]` |
+| **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | `electron/package.json`, `electron/tsconfig.json`, `electron/src/{main,preload}.ts`, `resources/icons/{app.ico,app.png}`, complete `frontend/` SPA (`index.html`, `@layer` CSS, bundled fonts, shared components, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter`, `Workspace`, `Results`, `Settings`), and `tests/frontend/` (`16 passed` via `node --test`) complete | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[COMPLETE]` |
 
 ---
 
@@ -55,8 +55,7 @@
 
 ---
 
-- **What Does NOT Exist Yet (`Sub-Phase 5.4`, `Phase 6`)**:
-  - `tests/frontend/` (`Sub-Phase 5.4`).
+- **What Does NOT Exist Yet (`Phase 6`)**:
   - `scripts/{dev,app,build,check}.ps1`, `THIRD_PARTY_LICENSES.md` (`Phase 6`).
 
 ---
@@ -84,10 +83,11 @@
 - **Phase 0-4 Verification Fixes (`5130d9c`)**: Fixed `QueueService._load_effective_config()` & `run_job()` so `retry-failed` overrides take precedence over stale `job.provider`/`job.model`, synced `model` from `selected_model_by_provider` on partial provider-switch `PUT /api/settings`, updated `docs/ROADMAP.md` Phase 4 status to `[COMPLETE]`, and added regression tests (`218 passed`, Ruff `All checks passed`).
 - **Sub-Phase 5.1 (`1fa3427`)**: Scaffolded `electron/{package.json,tsconfig.json,src/{main,preload}.ts}` and `resources/icons/{app.ico,app.png}`, un-ignored `tsconfig.json` in `.gitignore`, installed workspace packages (`pnpm-lock.yaml`); `pnpm --filter @rj-auto-metadata/electron run typecheck` and `build` exited 0.
 - **Sub-Phase 5.2 (`607e5f0`)**: Scaffolded `frontend/` (`index.html`, `@layer` CSS `tokens/reset/layout/components/pages`, bundled local `Inter`/`JetBrains Mono`/`Plus Jakarta Sans` fonts + `logo_rj.png`, `icons.js`, `custom_select.js`, `custom_controls.js`, `toast.js`, `item_detail_modal.js`, `validators.js`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`, `app.js`, shell `pages/`); `node --check` passed on `14` JS files and Electron CDP smoke launch (`app://rjam/index.html`) passed with `0` console/CSP errors.
-- **Sub-Phase 5.3 *(this commit)***: Implemented full `frontend/pages/{workspace,results,settings}.js` (and synchronized bootstrap ordering in `frontend/app.js`); `node --check` passed on `14` JS files and live Electron + FastAPI CDP smoke check verified `9` providers, custom URL preservation across provider switch, `exiftool`/`ghostscript`/`ffmpeg` tool rows, PNG folder preflight inventory, `Priority` bounds toggle, `6` CSV platform rows, and `0` console/CSP errors.
+- **Sub-Phase 5.3 (`1120a8d`)**: Implemented full `frontend/pages/{workspace,results,settings}.js` (and synchronized bootstrap ordering in `frontend/app.js`); `node --check` passed on `14` JS files and live Electron + FastAPI CDP smoke check verified `9` providers, custom URL preservation across provider switch, `exiftool`/`ghostscript`/`ffmpeg` tool rows, PNG folder preflight inventory, `Priority` bounds toggle, `6` CSV platform rows, and `0` console/CSP errors.
+- **Sub-Phase 5.4 *(this commit)***: Added `tests/frontend/{_dom_shim,state_and_bridge.test,preload_contract.test,pages_and_controls.test,ui_contracts_and_lint.test}.mjs`; complete verification matrix passed (`tsc --noEmit` & Electron build exit 0, `node --test tests/frontend/*.test.mjs` `16 passed`, `pytest` `218 passed`, Ruff `All checks passed`, `git ls-files -i` empty).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Phase 5, Sub-Phase 5.4** on `task/electron-vanilla-ui`: add offline `node --test` suites in `tests/frontend/*.test.mjs` and run the complete Phase 5 verification matrix.
+- Await owner confirmation to merge `task/electron-vanilla-ui` into `dev` via `--no-ff`, then branch `task/packaging-release-v4` from `dev` for **Phase 6** (`Sub-Phase 6.1`: PyInstaller + `electron-builder` packaging & legacy deletion).

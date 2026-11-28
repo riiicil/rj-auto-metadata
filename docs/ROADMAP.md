@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell & Zero-Build Vanilla ESM Frontend (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
+### Phase 5: Electron Shell & Zero-Build Vanilla ESM Frontend (`task/electron-vanilla-ui`) `[COMPLETE]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -111,9 +111,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
 - [x] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings (provider switch preserves custom URL/model, stop works, tool status renders) + inline docs updated & committed.
 
-#### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[PLANNED]`
-- [ ] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.
-- [ ] Gate: `node --test tests/frontend/*.test.mjs` exits 0 with all assertions passing + inline docs updated & committed.
+#### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[COMPLETE]`
+- [x] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.
+- [x] Gate: `node --test tests/frontend/*.test.mjs` exits 0 with all assertions passing + inline docs updated & committed.
 
 ---
 
