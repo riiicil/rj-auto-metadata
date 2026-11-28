@@ -107,9 +107,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Scaffold zero-build Vanilla HTML/CSS/ESM `frontend/` (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled fonts, zero native emojis / Lucide SVGs, `CustomSelect`, `toast`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`) following `DESIGN.md`.
 - [x] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[PLANNED]`
-- [ ] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
-- [ ] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings (provider switch preserves custom URL/model, stop works, tool status renders) + inline docs updated & committed.
+#### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[COMPLETE]`
+- [x] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
+- [x] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings (provider switch preserves custom URL/model, stop works, tool status renders) + inline docs updated & committed.
 
 #### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[PLANNED]`
 - [ ] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.

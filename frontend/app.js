@@ -1,6 +1,6 @@
 import { apiBridge } from './services/api_bridge.js';
 import { BridgeWsClient } from './services/ws_client.js';
-import { isActiveJobStatus } from './services/validators.js';
+import { DEFAULT_SETTINGS, isActiveJobStatus } from './services/validators.js';
 import { showToast } from './components/toast.js';
 import { appStore } from './state.js';
 import { AppRouter } from './router.js';
@@ -98,9 +98,6 @@ export async function refreshBootstrapData(api, store) {
     api.listJobs({ limit: 50, offset: 0 }).catch(() => null)
   ]);
 
-  if (settingsRes) {
-    store.setSettings(settingsRes);
-  }
   const patch = {};
   if (providersRes?.providers) {
     patch.providers = providersRes.providers;
@@ -110,6 +107,9 @@ export async function refreshBootstrapData(api, store) {
   }
   if (dlStatusRes) {
     patch.downloadStatus = dlStatusRes;
+  }
+  if (settingsRes) {
+    patch.settings = { ...DEFAULT_SETTINGS, ...settingsRes };
   }
   if (jobsRes?.jobs) {
     patch.jobs = jobsRes.jobs;
@@ -180,9 +180,10 @@ export async function bootstrapApp() {
 
   const healthPayload = await waitForBridgeHealth(apiBridge);
   if (healthPayload) {
+    updateBridgePill('connecting', 'Loading');
+    await refreshBootstrapData(apiBridge, appStore);
     appStore.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
     updateBridgePill('connected', 'Connected');
-    await refreshBootstrapData(apiBridge, appStore);
     await wsClient.connect();
   } else {
     appStore.patch({ bridgeStatus: 'offline', bridgeMessage: 'Local backend offline' });

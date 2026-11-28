@@ -6,27 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress — Sub-Phase 5.2 Complete (`task/electron-vanilla-ui`)
+- **Current Milestone**: Phase 5 In Progress — Sub-Phase 5.3 Complete (`task/electron-vanilla-ui`)
 - **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`)
-- **Latest Commit**: *(this commit)* `feat(ui): build Raycast dark shell, bridge, WS client, and components`
-- **Working Tree**: Clean on Sub-Phase 5.2 commit
-- **Build / Test State**: `node --check` passed on `14` frontend JS files; Electron CDP shell smoke passed with `0` console/CSP errors; `tsc` & backend `218 passed`
+- **Latest Commit**: *(this commit)* `feat(ui): implement Workspace, Results, and Settings pages`
+- **Working Tree**: Clean on Sub-Phase 5.3 commit
+- **Build / Test State**: `node --check` passed on `14` JS files; live Electron + FastAPI CDP smoke check passed (`9` providers, `custom_base_url` preserved, folder preflight, `6` CSV rows, `0` console/CSP errors); `tsc` & backend `218 passed`
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.2` is complete on `task/electron-vanilla-ui`:
-- **`frontend/index.html`, `frontend/styles/*.css`, `frontend/assets/`**: Built Raycast Dark Precision shell (`36px` frameless titlebar, `48px` icon-only sidebar, `.hud-footer` `46px` geometry, `@layer` CSS with local bundled `Inter`/`JetBrains Mono`/`Plus Jakarta Sans` fonts and `logo_rj.png`, zero external URLs, zero native emojis).
-- **`frontend/components/*`, `frontend/services/*`, `frontend/{state,router,app}.js`**: Implemented inline SVG registry, `CustomSelect`, switches/segmented/steppers, toasts, shared `ItemDetailModal`, client bounds/URL/category validators, authenticated `ApiBridge` (`X-Bridge-Token`), reconnecting `BridgeWsClient`, reactive `AppStore`, hash `AppRouter`, and Electron bootstrap (`app.js`).
+Sub-Phase `5.3` is complete on `task/electron-vanilla-ui`:
+- **`frontend/pages/workspace.js` & `frontend/app.js`**: Implemented Split Studio folder pickers/preflight validation, non-destructive execution toggles + opt-in warning banner, `Priority` presets (`Detailed`/`Balanced`/`Less`/`Custom`), independent title/desc bounds & keywords, live queue table + `ItemDetailModal`, circuit breaker alert, collapsible log drawer, docked `46px` `.hud-footer` (`Start Batch`, `Graceful Stop`, `Force Stop`, `Retry Failed`, `Open Output`), and synchronized bootstrap ordering so `connected` state activates after `refreshBootstrapData`.
+- **`frontend/pages/results.js` & `frontend/pages/settings.js`**: Implemented Results job selector, filters, SQLite metadata editing, and 6-platform CSV exporter with error/permission banners; implemented imperative Settings with all 9 provider presets, multi-key input + verify + model fetch, `Custom` URL preservation across switches, legacy v3 import, and live-polling on-demand tool downloader.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.3 (`frontend/pages/{workspace,results,settings}.js`)**: Implement complete Workspace Split Studio, Results & CSV Export inspector, and imperative Settings page + Provider/Tool Downloader with interactive real-backend Electron smoke verification.
-2. **Sub-Phase 5.4 (`tests/frontend/`)**: Add offline `node --test` suites covering `state.js`, `api_bridge.js`, `ws_client.js`, UI components/pages, CSS/zero-emoji/no-hardcoded-model lint checks, and `preload.ts` contracts.
-3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates in every commit; do not merge to `dev` or push without explicit owner instruction.
+1. **Sub-Phase 5.4 (`tests/frontend/`)**: Create `_dom_shim.mjs`, `state_and_bridge.test.mjs`, `preload_contract.test.mjs`, `pages_and_controls.test.mjs`, and `ui_contracts_and_lint.test.mjs`; run complete verification matrix (`tsc`, `build`, `node --test`, `pytest`, `ruff`).
+2. **Keep Inline Doc Discipline**: Mark Phase 5 `[COMPLETE]` in the Sub-Phase `5.4` commit; do not merge to `dev` or push without explicit owner instruction.
 
 ---
 
@@ -53,7 +52,8 @@ Sub-Phase `5.2` is complete on `task/electron-vanilla-ui`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 21 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.2`: Raycast dark shell (`index.html`, `@layer` CSS, bundled fonts), `CustomSelect`, controls, modal, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter` (`0` CSP/console errors) | Sub-Phase `5.3`: Implement Workspace, Results, and Settings pages |
+| 22 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.3`: complete `Workspace`, `Results`, and `Settings` pages + live Electron/FastAPI CDP smoke verification (`0` console/CSP errors) | Sub-Phase `5.4`: Offline `node --test` frontend & preload suites |
+| 21 | 2026-11-28 | `task/electron-vanilla-ui` | `607e5f0` | Sub-Phase `5.2`: Raycast dark shell (`index.html`, `@layer` CSS, bundled fonts), `CustomSelect`, controls, modal, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter` (`0` CSP/console errors) | Sub-Phase `5.3`: Implement Workspace, Results, and Settings pages |
 | 20 | 2026-11-28 | `task/electron-vanilla-ui` | `1fa3427` | Sub-Phase `5.1`: hardened Electron shell (`main.ts`, `preload.ts`), `safeStorage` IPC, `app://rjam/`, `taskkill /T /F`, `resources/icons/` (`tsc` exit 0) | Sub-Phase `5.2`: Raycast dark shell, bridge, WS client & components |
 | 19 | 2026-11-28 | `task/electron-vanilla-ui` | `5130d9c` | Phase 0-4 audit verification fixes: retry override precedence, provider-switch model sync, `ROADMAP.md` sync (`218` passed) | Sub-Phase `5.1`: Electron shell, `safeStorage` IPC, backend lifecycle |
 | 18 | 2026-11-28 | `task/queue-orchestrator-ws` -> `dev` | `777d1d3` | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports`, `system/validate-folders` routers, job-scoped `/ws/jobs` + `/ws/jobs/{job_id}`, and E2E integration suite (`217` passed); merged `-> dev` (`74549d0`) | Phase 5 (`task/electron-vanilla-ui`), Sub-Phase `5.1` |
