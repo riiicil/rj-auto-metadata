@@ -6,26 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 Complete — Sub-Phases `5.1`-`5.4` `[COMPLETE]` on `task/electron-vanilla-ui`
-- **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`, awaiting owner merge approval)
-- **Latest Commit**: *(this commit)* `test(frontend): add node --test suites for UI, bridge, and preload`
-- **Working Tree**: Clean on Sub-Phase 5.4 commit
-- **Build / Test State**: `tsc --noEmit` & Electron `build` exit 0; `node --test tests/frontend/*.test.mjs` (`16 passed`); `pytest` (`218 passed`); Ruff (`All checks passed`)
+- **Current Milestone**: Phase 6 In Progress — Sub-Phase `6.1` `[COMPLETE]` on `task/electron-vanilla-ui`
+- **Active Branch**: `task/electron-vanilla-ui` (staying on branch per owner request for live UI/UX testing & revisions)
+- **Latest Commit**: *(this commit)* `build(release): add dev/app/build scripts and PyInstaller packaging`
+- **Working Tree**: Clean on Sub-Phase 6.1 commit
+- **Build / Test State**: `dev.ps1 -SmokeTest` (`[SMOKE_OK]`); `check.ps1` (`16` frontend, `119` backend pytest, Ruff clean); `build.ps1 -Clean` produced `dist/setup.exe`, Portable exe, `releases/v4.0.0-dev.0.zip` (`0` forbidden tools/secrets); packaged CDP smoke passed (`0` errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase `5` (`5.1`-`5.4`) is complete on `task/electron-vanilla-ui`:
-- **`tests/frontend/_dom_shim.mjs` & `*.test.mjs`**: Added pure-Node offline test suites (`16` subtests across `4` test files) covering `validators.js`, `AppStore`, `ApiBridge`, `BridgeWsClient`, `CustomSelect`, `custom_controls.js`, `ItemDetailModal`, `AppRouter`, `Workspace`/`Results`/`Settings` page interactions, `preload.ts` / `main.ts` IPC channel parity & Electron security helpers (`resolveAppProtocolPath`, `isAllowedExternalUrl`, `isAllowedOpenPath`, `safeStorage`, `taskkill /T /F`), and static lint checks (zero native emojis, CSS `@layer` + zero nested comments + defined tokens, local fonts/assets, and zero hardcoded AI model IDs).
-- **Important Dev/Packaging Note**: IDE shells injecting `ELECTRON_RUN_AS_NODE=1` cause Electron CLI to run in Node mode; Phase 6 `scripts/dev.ps1` / `app.ps1` should clear `ELECTRON_RUN_AS_NODE` before spawning Electron.
+Sub-Phase `6.1` is complete directly on `task/electron-vanilla-ui`:
+- **Legacy Cleanup (`src/`, `main.py`, `tests/api/`, `backend/pyproject.toml`)**: Removed superseded v3 runtime files and Phase 0 `src/`-coupled characterization baseline tests (`v3.12.3` remains archived on `legacy` `4c9d519`), uninstalled `openai`/`portalocker`/`requests`, installed `pyinstaller 6.22.3`, and imported `fastapi_app` directly in `backend/run.py` for frozen execution.
+- **Launch, Check & Release Build Pipeline (`scripts/`, `THIRD_PARTY_LICENSES.md`)**: Implemented `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}` (all clearing `ELECTRON_RUN_AS_NODE` cleanly) and auto-generated `THIRD_PARTY_LICENSES.md` from actual v4 Python + JS + font/icon licenses. `build.ps1 -Clean` bundled `rj-auto-metadata-backend.exe` (`--onedir`), packaged NSIS `dist/setup.exe` (`104.12 MB`), Portable exe (`95.95 MB`), and `releases/v4.0.0-dev.0.zip` (`104.13 MB`) with clean win-unpacked audit and verified live packaged boot via CDP.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Merge & Branch on Owner Approval**: Merge `task/electron-vanilla-ui` into `dev` (`git merge --no-ff`) only after explicit owner confirmation, then branch `task/packaging-release-v4` from `dev`.
-2. **Phase 6 (`Sub-Phases 6.1`-`6.2`)**: Build PyInstaller `--onedir` + `electron-builder` scripts (`scripts/{dev,app,build,check}.ps1`, `app.bat`), remove legacy v3 runtime files, generate `THIRD_PARTY_LICENSES.md`, sync `4.0.0` manifests, and run packaged verification.
+1. **Owner Interactive Testing & Revisions**: Owner tests the live app (`.\scripts\app.ps1`, `scripts\app.bat`, `.\scripts\dev.ps1`, or `dist\`) and requests any UI/UX or workflow adjustments directly on `task/electron-vanilla-ui`.
+2. **Sub-Phase `6.2` (`chore(release)`)**: After revisions settle, synchronize `4.0.0` across manifests/docs, refresh `README.md` / `CONTRIBUTING.md` / `CHANGELOG.md`, run the final verification matrix, and await owner approval before `--no-ff` merge to `dev` / release on `main`.
 3. **Keep Inline Doc Discipline**: Never push to `origin` or merge branches without explicit owner approval.
 
 ---
@@ -53,7 +53,8 @@ Phase `5` (`5.1`-`5.4`) is complete on `task/electron-vanilla-ui`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 23 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.4`: offline `node --test` suites (`16 passed`), Electron `tsc`/build clean, `pytest` (`218 passed`), Ruff clean; Phase 5 complete | Owner confirmation to `--no-ff` merge `-> dev`, then Phase 6 |
+| 24 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `6.1`: removed legacy `src/`/`main.py`/`tests/api/`, added `scripts/{dev,app,check,build}.ps1` & `THIRD_PARTY_LICENSES.md`, built PyInstaller + `electron-builder` installer/portable/ZIP & verified packaged CDP boot (`0` errors) | Owner live UI/UX testing & revisions, then Sub-Phase `6.2` |
+| 23 | 2026-11-28 | `task/electron-vanilla-ui` | `d21ad7f` | Sub-Phase `5.4`: offline `node --test` suites (`16 passed`), Electron `tsc`/build clean, `pytest` (`218 passed`), Ruff clean; Phase 5 complete | Owner confirmation to `--no-ff` merge `-> dev`, then Phase 6 |
 | 22 | 2026-11-28 | `task/electron-vanilla-ui` | `1120a8d` | Sub-Phase `5.3`: complete `Workspace`, `Results`, and `Settings` pages + live Electron/FastAPI CDP smoke verification (`0` console/CSP errors) | Sub-Phase `5.4`: Offline `node --test` frontend & preload suites |
 | 21 | 2026-11-28 | `task/electron-vanilla-ui` | `607e5f0` | Sub-Phase `5.2`: Raycast dark shell (`index.html`, `@layer` CSS, bundled fonts), `CustomSelect`, controls, modal, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter` (`0` CSP/console errors) | Sub-Phase `5.3`: Implement Workspace, Results, and Settings pages |
 | 20 | 2026-11-28 | `task/electron-vanilla-ui` | `1fa3427` | Sub-Phase `5.1`: hardened Electron shell (`main.ts`, `preload.ts`), `safeStorage` IPC, `app://rjam/`, `taskkill /T /F`, `resources/icons/` (`tsc` exit 0) | Sub-Phase `5.2`: Raycast dark shell, bridge, WS client & components |

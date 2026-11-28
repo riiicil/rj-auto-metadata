@@ -43,13 +43,13 @@ Format: `task/<kebab-case-description>`
 | **Phase 3** | `task/media-metadata-pipeline` | `task/phase3-media` |
 | **Phase 4** | `task/queue-orchestrator-ws` | `task/phase4-queue` |
 | **Phase 5** | `task/electron-vanilla-ui` | `task/phase5-ui` |
-| **Phase 6** | `task/packaging-release-v4` | `release/v4.0.0` |
+| **Phase TBD** | `task/packaging-release-v4` | `release/v4.0.0` |
 
 ---
 
 ## 3. Atomic Sub-Phase Commit Discipline & Conventional Commits
 
-Every Sub-Phase (`0.1` through `6.2`) equals **1 Atomic Commit** that bundles implementation code, automated tests, and updated governance documentation (`docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, `docs/ROADMAP.md`, and `docs/agent-logs/YYYY-MM-DD.md`) in the **same commit**. (Only governance-bootstrap Sub-Phase `0.2` produces a docs-only commit.)
+Every Sub-Phase (`0.1` through `TBD`) equals **1 Atomic Commit** that bundles implementation code, automated tests, and updated governance documentation (`docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, `docs/ROADMAP.md`, and `docs/agent-logs/YYYY-MM-DD.md`) in the **same commit**. (Only governance-bootstrap Sub-Phase `0.2` produces a docs-only commit.)
 
 ```text
 <type>(<scope>): <description>
@@ -68,6 +68,7 @@ When all Sub-Phases of a phase are complete and verified (and only after owner c
 ```powershell
 git checkout dev
 git merge --no-ff task/<branch-name> -m "merge: branch 'task/<branch-name>' into dev"
+git push origin dev
 git branch -d task/<branch-name>
 ```
 

@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-28*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 Complete — Electron Shell, Vanilla ESM UI & Offline Frontend Tests (`Sub-Phases 5.1`-`5.4` `[COMPLETE]`)*
+*Current Milestone: Phase 6 In Progress — Sub-Phase 6.1 Complete on `task/electron-vanilla-ui` (Scripts, Legacy Removal, PyInstaller & Installer Pipeline)*
 
 ---
 
@@ -14,7 +14,7 @@
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell & Zero-Build Vanilla ESM Frontend**: `[COMPLETE]` (`Sub-Phase 5.1` `[COMPLETE]`, `Sub-Phase 5.2` `[COMPLETE]`, `Sub-Phase 5.3` `[COMPLETE]`, `Sub-Phase 5.4` `[COMPLETE]`)
-- **Phase 6 — Packaging, Licensing & v4.0.0 Release Readiness**: `[PLANNED]` (`Sub-Phases 6.1`-`6.2`)
+- **Phase 6 — Packaging, Licensing & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`Sub-Phase 6.1` `[COMPLETE]` on `task/electron-vanilla-ui`, `Sub-Phase 6.2` `[PLANNED]`)
 
 ---
 
@@ -38,7 +38,8 @@
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; `sample_files/`, `licenses/`, and legacy analysis docs removed from v4 branch | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-28.md` (`ADR-001`..`ADR-008` resolved/accepted) | Full English zero-emoji governance suite + formal ADRs + platform CSV & ExifTool specs | `[COMPLETE]` |
 | **Baseline Characterization Tests** | `tests/backend/conftest.py` + `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py` (`86 passed`) + `tests/api/` (`13 passed`) | Offline golden-master `pytest` suite locking categories, 6 CSV schemas & sanitizers | `[COMPLETE]` |
-| **Legacy Runtime (`src/`, `main.py`)** | Retained untouched during Phase 0-5 for characterization testing (`v3.12.3`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[PLANNED]` |
+| **Legacy Runtime (`src/`, `main.py`)** | Superseded `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`, and `tests/backend/unit/test_*_baseline.py` deleted in `6.1` (preserved read-only on `legacy` `4c9d519`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP pipeline verified (`dist/win-unpacked/` CDP smoke passed `0` errors) | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger,errors,provider_presets,ai_client,ai_prompt,sanitizer}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,exports}.py,services/{dependency_service,provider_service,media_prep_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, `compute_job_rollup()`, additive `cancelled_items` migration & crash recovery, startup stale temp cleanup, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven tool discovery & SHA-256 verified installer, universal async OpenAI-compat vision client, 4-tier catalog filter, `Retry-After` key rotator, stateless prompt engine & sanitizer, single-pass `1024px/q82` media prep, declarative ExifTool embedder & pipe-safe `-stay_open` worker, AI-first category resolver & 6-platform CSV exporter, Curator-style `QueueService` + non-destructive `PipelineService`, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry, folder/inventory validation, paginated jobs/assets CRUD, CSV export API, and job-scoped `/ws/jobs` + `/ws/jobs/{job_id}` WebSocket streams) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[COMPLETE]` |
 | **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | `electron/package.json`, `electron/tsconfig.json`, `electron/src/{main,preload}.ts`, `resources/icons/{app.ico,app.png}`, complete `frontend/` SPA (`index.html`, `@layer` CSS, bundled fonts, shared components, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter`, `Workspace`, `Results`, `Settings`), and `tests/frontend/` (`16 passed` via `node --test`) complete | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[COMPLETE]` |
 
@@ -49,14 +50,14 @@
 - **Root Manifests & Git Config**: `.gitattributes`, `.gitignore`, `package.json`, `pnpm-workspace.yaml`, `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `LICENSE` (MIT, `ADR-007`), `README.md` (v3.12.3, refreshed in Phase 6.2), `CHANGELOG.md`, `CONTRIBUTING.md`.
 - **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md` (`ADR-001`..`ADR-008` accepted), `references/platform_csv_schemas.md`, `references/exiftool_format_matrix.md`, `agent-logs/2026-11-28.md`.
 - **Archived on `legacy` (`4c9d519`)**: `docs/ANALISYS_REFACTORING.md`, `docs/CODEBASE_ANALYSIS.md`, v3.12.3 `AGPL-3.0` snapshot.
-- **Backend Scaffold & Characterization Baseline (`backend/`, `tests/backend/`)**: `backend/pyproject.toml`, `tests/backend/conftest.py`, `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py`.
-- **Legacy v3.12.3 Code & Existing Smoke Tests**: `main.py`, `requirements.txt`, `src/*`, `tests/api/{test_custom_provider_smoke.py,test_ilabs_and_spaces.py}`, `assets/`.
-- **Gitignored Local Folders (Not Committed)**: `bahan/`, `scratch/`, `tools/`, `installers/`, `dist_nuitka/`, `setup.iss`, `v3.*/`, `v.3.12.1/`, `*.zip`, `src/config/firebase_config.py`.
+- **Backend, Desktop Shell & Test Suites**: `backend/`, `electron/`, `frontend/`, `tests/{backend,frontend}/`, `assets/` (pending `README.md` refresh in `6.2`), `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`.
+- **Gitignored Local Folders & Build Outputs (Not Committed)**: `bahan/`, `scratch/`, `tools/`, `installers/`, `dist_nuitka/`, `dist/`, `releases/`, `backend/{build,dist}/`, `setup.iss`, `v3.*/`, `v.3.12.1/`, `*.zip`.
 
 ---
 
-- **What Does NOT Exist Yet (`Phase 6`)**:
-  - `scripts/{dev,app,build,check}.ps1`, `THIRD_PARTY_LICENSES.md` (`Phase 6`).
+## 5. What Does NOT Exist Yet
+
+- `4.0.0` stable version sync across manifests & refreshed `README.md` / `CHANGELOG.md` / `CONTRIBUTING.md` (`Sub-Phase 6.2`).
 
 ---
 
@@ -84,10 +85,11 @@
 - **Sub-Phase 5.1 (`1fa3427`)**: Scaffolded `electron/{package.json,tsconfig.json,src/{main,preload}.ts}` and `resources/icons/{app.ico,app.png}`, un-ignored `tsconfig.json` in `.gitignore`, installed workspace packages (`pnpm-lock.yaml`); `pnpm --filter @rj-auto-metadata/electron run typecheck` and `build` exited 0.
 - **Sub-Phase 5.2 (`607e5f0`)**: Scaffolded `frontend/` (`index.html`, `@layer` CSS `tokens/reset/layout/components/pages`, bundled local `Inter`/`JetBrains Mono`/`Plus Jakarta Sans` fonts + `logo_rj.png`, `icons.js`, `custom_select.js`, `custom_controls.js`, `toast.js`, `item_detail_modal.js`, `validators.js`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`, `app.js`, shell `pages/`); `node --check` passed on `14` JS files and Electron CDP smoke launch (`app://rjam/index.html`) passed with `0` console/CSP errors.
 - **Sub-Phase 5.3 (`1120a8d`)**: Implemented full `frontend/pages/{workspace,results,settings}.js` (and synchronized bootstrap ordering in `frontend/app.js`); `node --check` passed on `14` JS files and live Electron + FastAPI CDP smoke check verified `9` providers, custom URL preservation across provider switch, `exiftool`/`ghostscript`/`ffmpeg` tool rows, PNG folder preflight inventory, `Priority` bounds toggle, `6` CSV platform rows, and `0` console/CSP errors.
-- **Sub-Phase 5.4 *(this commit)***: Added `tests/frontend/{_dom_shim,state_and_bridge.test,preload_contract.test,pages_and_controls.test,ui_contracts_and_lint.test}.mjs`; complete verification matrix passed (`tsc --noEmit` & Electron build exit 0, `node --test tests/frontend/*.test.mjs` `16 passed`, `pytest` `218 passed`, Ruff `All checks passed`, `git ls-files -i` empty).
+- **Sub-Phase 5.4 (`d21ad7f`)**: Added `tests/frontend/{_dom_shim,state_and_bridge.test,preload_contract.test,pages_and_controls.test,ui_contracts_and_lint.test}.mjs`; complete verification matrix passed (`tsc --noEmit` & Electron build exit 0, `node --test tests/frontend/*.test.mjs` `16 passed`, `pytest` `218 passed`, Ruff `All checks passed`, `git ls-files -i` empty).
+- **Sub-Phase 6.1 *(this commit)***: Deleted legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`, `tests/backend/unit/test_*_baseline.py` and `legacy-baseline` deps; updated `backend/run.py` for PyInstaller; created `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}` and `THIRD_PARTY_LICENSES.md`; verified `scripts/dev.ps1 -SmokeTest` (`[SMOKE_OK]`), `scripts/check.ps1` (`16` frontend + `119` backend + Ruff clean), full `scripts/build.ps1 -Clean` (`dist/setup.exe`, portable exe, `releases/v4.0.0-dev.0.zip`, `0` forbidden tools/secrets), and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test (`0` console/CSP errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Await owner confirmation to merge `task/electron-vanilla-ui` into `dev` via `--no-ff`, then branch `task/packaging-release-v4` from `dev` for **Phase 6** (`Sub-Phase 6.1`: PyInstaller + `electron-builder` packaging & legacy deletion).
+- Owner UI/UX & behavior testing using `.\scripts\app.ps1`, `scripts\app.bat`, `.\scripts\dev.ps1`, or packaged `dist\win-unpacked\RJ Auto Metadata.exe` on `task/electron-vanilla-ui`, followed by any requested revisions before **Sub-Phase 6.2** (`4.0.0` release sync & docs).

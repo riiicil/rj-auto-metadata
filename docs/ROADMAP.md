@@ -117,11 +117,11 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 6: Packaging, Licensing & v4.0.0 Release Readiness (`task/packaging-release-v4`) `[PLANNED]`
+### Phase 6: Packaging, Licensing & v4.0.0 Release Readiness (`task/packaging-release-v4`) `[IN_PROGRESS]`
 
-#### Sub-Phase 6.1 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[PLANNED]`
-- [ ] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
-- [ ] Gate: `scripts/build.ps1` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
+#### Sub-Phase 6.1 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[COMPLETE]`
+- [x] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
+- [x] Gate: `scripts/build.ps1` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
 
 #### Sub-Phase 6.2 — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[PLANNED]`
 - [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update all repo URLs to `https://github.com/riiicil/rj-auto-metadata`; regenerate accurate `README.md` and `CONTRIBUTING.md`; run complete verification suite (`pytest tests/backend/`, `node --test`, `tsc --noEmit`, packaged smoke test); prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
