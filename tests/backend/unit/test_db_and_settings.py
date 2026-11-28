@@ -462,3 +462,76 @@ def test_crash_recovery_marks_stale_running_jobs_and_items_interrupted(
         assert get_bridge_token() != ""
     finally:
         reset_engine()
+
+
+def test_job_cancelled_items_migration_and_lifespan_temp_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.core.config import reset_settings_cache
+    from app.main import app
+
+    data_dir = tmp_path / "rjam_migration_data"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    reset_settings_cache()
+    reset_engine()
+
+    try:
+        # Simulate pre-Phase-4 SQLite DB lacking `cancelled_items` on `jobs`
+        engine = get_engine()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                """
+                CREATE TABLE jobs (
+                    id INTEGER PRIMARY KEY,
+                    job_uid VARCHAR NOT NULL UNIQUE,
+                    label VARCHAR NOT NULL DEFAULT 'batch',
+                    input_dir VARCHAR NOT NULL DEFAULT '',
+                    output_dir VARCHAR NOT NULL DEFAULT '',
+                    provider VARCHAR NOT NULL DEFAULT 'Gemini',
+                    model VARCHAR NOT NULL DEFAULT '',
+                    status VARCHAR NOT NULL DEFAULT 'pending',
+                    total_items INTEGER NOT NULL DEFAULT 0,
+                    completed_items INTEGER NOT NULL DEFAULT 0,
+                    failed_items INTEGER NOT NULL DEFAULT 0,
+                    skipped_items INTEGER NOT NULL DEFAULT 0,
+                    settings_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    error_message TEXT,
+                    started_at DATETIME,
+                    finished_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+
+        stale_dir = data_dir / "temp" / "orphaned_job_temp"
+        stale_dir.mkdir(parents=True)
+        (stale_dir / "stale.jpg").write_bytes(b"stale")
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            resp = tc.get("/health")
+            assert resp.status_code == 200
+            assert resp.json()["db_ok"] is True
+
+        # Startup lifespan cleared stale temp directory and added cancelled_items column
+        assert not stale_dir.exists()
+        cols = {row[1] for row in engine.connect().exec_driver_sql("PRAGMA table_info(jobs)").fetchall()}
+        assert "cancelled_items" in cols
+
+        with Session(engine) as session:
+            job = Job(
+                job_uid="cancelled-count-job",
+                label="cancelled-check",
+                status=JobStatus.STOPPED,
+                total_items=2,
+                completed_items=1,
+                cancelled_items=1,
+            )
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            assert job.cancelled_items == 1
+    finally:
+        reset_engine()
+        reset_settings_cache()

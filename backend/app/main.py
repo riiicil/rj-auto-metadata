@@ -15,6 +15,7 @@ from app.core.config import ensure_app_dirs, get_settings
 from app.core.logger import emit_raw_debug_log, emit_system_log
 from app.core.security import BridgeAuthMiddleware
 from app.db.database import init_db, reset_engine
+from app.services.media_prep_service import cleanup_stale_temp_dirs
 
 
 class _RawDebugLogHandler(logging.Handler):
@@ -55,12 +56,13 @@ async def lifespan(_app: FastAPI):
     """Ensure runtime folders exist, initialize SQLite WAL DB, and emit lifecycle logs."""
     active = get_settings()
     ensure_app_dirs()
+    cleaned_temp = cleanup_stale_temp_dirs()
     recovery = init_db()
     health.register_shutdown_hook(_shutdown_runtime)
     emit_system_log(
         (
             f"RJ Auto Metadata backend started (v{active.app_version}) "
-            f"data_dir={active.app_data_dir} recovered={recovery}"
+            f"data_dir={active.app_data_dir} cleaned_temp={cleaned_temp} recovered={recovery}"
         ),
         level="INFO",
     )

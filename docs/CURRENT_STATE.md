@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
 *Last Updated: 2026-11-28*  
-*Active Branch: `task/media-metadata-pipeline`*  
-*Current Milestone: Phase 3 Complete (Media Prep, ExifTool Embedding, Categories & CSV Export)*
+*Active Branch: `task/queue-orchestrator-ws`*  
+*Current Milestone: Phase 0-3 Verification Hardening (Ready for Phase 4)*
 
 ---
 
@@ -23,8 +23,8 @@
 | Branch | Status | Purpose |
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
-| `dev` | Active Integration (`5551590`) | Integration branch with Phases 0, 1, and 2 merged `--no-ff` |
-| `task/media-metadata-pipeline` | Active | Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export |
+| `dev` | Active Integration (`dcb0d22`) | Integration branch with Phases 0, 1, 2, and 3 merged `--no-ff` |
+| `task/queue-orchestrator-ws` | Active | Phase 4: Queue Service, Orchestrator, Stop & WebSocket API |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 *(Note: 14 merged historical `task/*` branches and local `pr-4`/`pr-5` remain awaiting owner pruning; remote pushes await owner instruction.)*
@@ -79,10 +79,11 @@
 - **Phase 0-2 Verification Hardening (`7eac9f3`)**: Hardened cross-origin redirect header stripping and `json_object` HTTP 400 healing in `ai_client.py`, `.staging_install_*` cleanup on installer failure in `dependency_service.py`, and legacy `embedding` boolean/case normalization in `settings.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`187 passed`), Ruff `All checks passed`.
 - **Sub-Phase 3.1 (`7be3214`)**: Implemented `backend/app/services/media_prep_service.py` and `tests/backend/unit/test_media_prep_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`192 passed`), Ruff `All checks passed`.
 - **Sub-Phase 3.2 (`0b09e77`)**: Implemented `backend/app/services/exif_service.py` and `tests/backend/unit/test_exif_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`203 passed`), Ruff `All checks passed`.
-- **Sub-Phase 3.3 *(this commit)***: Implemented `category_service.py`, `csv_service.py`, `country_123rf` schema setting, and `tests/backend/unit/test_category_and_csv_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`206 passed`), Ruff `All checks passed`.
+- **Sub-Phase 3.3 (`534dffd`)**: Implemented `category_service.py`, `csv_service.py`, `country_123rf` schema setting, and `tests/backend/unit/test_category_and_csv_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`206 passed`), Ruff `All checks passed` (merged `--no-ff` into `dev` at `dcb0d22`).
+- **Phase 0-3 Verification Fixes *(this commit)***: Wired startup `cleanup_stale_temp_dirs()` in `main.py`, added `Job.cancelled_items` + additive SQLite migration + recovery recount, hardened `ExifToolWorker` broken-pipe & `resvg-py` runtime exceptions, and aligned `package.json` `test:backend` with `-c backend/pyproject.toml` (`209 passed`, Ruff `All checks passed`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Await owner confirmation to merge `task/media-metadata-pipeline` into `dev` (`--no-ff`), then start **Phase 4, Sub-Phase 4.1** (`task/queue-orchestrator-ws`): `feat(queue): implement Curator-style job queue, non-destructive pipeline, and circuit breaker`.
+- Implement **Phase 4, Sub-Phase 4.1** on `task/queue-orchestrator-ws`: `pipeline_service.py` and `queue_service.py` (non-destructive copy default, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry).

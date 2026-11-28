@@ -78,6 +78,7 @@ class Job(SQLModel, table=True):
     completed_items: int = Field(default=0)
     failed_items: int = Field(default=0)
     skipped_items: int = Field(default=0)
+    cancelled_items: int = Field(default=0)
     settings_snapshot_json: str = Field(
         default="{}",
         sa_column=Column(Text, nullable=False, default="{}"),

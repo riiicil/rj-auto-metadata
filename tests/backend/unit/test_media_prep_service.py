@@ -153,6 +153,21 @@ async def test_prepare_svg_with_resvg_blocks_external_uris_and_dtd(tmp_path: Pat
     assert prep.vision_paths[0].is_file()
 
 
+def test_rasterize_svg_wraps_runtime_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bad_svg = tmp_path / "corrupt.svg"
+    bad_svg.write_text("<svg></svg>", encoding="utf-8")
+
+    def boom(**_kwargs):
+        raise RuntimeError("resvg panic")
+
+    monkeypatch.setattr(media_prep_service.resvg_py, "svg_to_bytes", boom)
+    with pytest.raises(MediaPrepError) as exc_svg:
+        rasterize_svg_to_vision_jpg(bad_svg, tmp_path / "out.jpg")
+    assert exc_svg.value.code == "SVG_RASTER_FAILED"
+
+
 @pytest.mark.asyncio
 async def test_prepare_eps_and_ai_ghostscript_args_cleanup_and_cancel(
     monkeypatch: pytest.MonkeyPatch,

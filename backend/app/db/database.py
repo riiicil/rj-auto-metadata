@@ -143,6 +143,7 @@ def recover_interrupted_jobs(target_engine=None) -> dict[str, int]:
                     job.completed_items = sum(1 for it in items if it.status == ItemStatus.COMPLETED)
                     job.failed_items = sum(1 for it in items if it.status == ItemStatus.FAILED)
                     job.skipped_items = sum(1 for it in items if it.status == ItemStatus.SKIPPED)
+                    job.cancelled_items = sum(1 for it in items if it.status == ItemStatus.CANCELLED)
                 job.updated_at = now
                 session.add(job)
 
@@ -158,10 +159,22 @@ def recover_interrupted_jobs(target_engine=None) -> dict[str, int]:
     return {"jobs_recovered": recovered_jobs, "items_recovered": recovered_items}
 
 
+def _ensure_schema_columns(target_engine) -> None:
+    """Apply backwards-compatible additive SQLite columns on existing tables."""
+    with target_engine.begin() as conn:
+        rows = conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()
+        existing_cols = {row[1] for row in rows}
+        if existing_cols and "cancelled_items" not in existing_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE jobs ADD COLUMN cancelled_items INTEGER NOT NULL DEFAULT 0"
+            )
+
+
 def init_db(target_engine=None) -> dict[str, int]:
-    """Create all SQLModel tables and run startup crash recovery."""
+    """Create all SQLModel tables, migrate additive columns, and run crash recovery."""
     active_engine = target_engine or get_engine()
     SQLModel.metadata.create_all(active_engine)
+    _ensure_schema_columns(active_engine)
     return recover_interrupted_jobs(active_engine)
 
 

@@ -6,27 +6,27 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 3 Complete (`task/media-metadata-pipeline`, Ready for Owner Review & Merge to `dev`)
-- **Active Branch**: `task/media-metadata-pipeline` (branched from `dev` `5551590`)
-- **Latest Commit**: *(this commit)* `feat(export): add AI-first category resolver and 6-platform CSV service`
-- **Working Tree**: Clean on Sub-Phase 3.3 commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`206 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Current Milestone**: Phase 0-3 Verification Hardening (Ready for Phase 4)
+- **Active Branch**: `task/queue-orchestrator-ws` (branched from `dev` `dcb0d22`)
+- **Latest Commit**: *(this commit)* `fix(backend): harden temp cleanup, exif errors, and pytest config`
+- **Working Tree**: Clean on Phase 0-3 hardening commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`209 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 3 (`task/media-metadata-pipeline`) is complete across all three Sub-Phases (`3.1`, `3.2`, `3.3`), plus Phase 0-2 verification hardening (`7eac9f3`):
-- **Sub-Phase 3.1 (`7be3214`)**: `media_prep_service.py` (`1024px/q82` single-pass prep, SSRF-safe `resvg-py` SVG rasterization, `-dSAFER` + `--` Ghostscript `.eps`/`.ai` rasterization, FFmpeg/OpenCV video frame extraction, scoped `job_temp_dir` cleanup).
-- **Sub-Phase 3.2 (`0b09e77`)**: `exif_service.py` (`EMBED_PROFILES` matrix, pre-EXIF `inject_keywords`, `--` option guards, `-@` argfiles, persistent `-stay_open True -@ -` `ExifToolWorker`, bounded timeout/cancel termination, video fallback returning typed `ExifWriteResult`).
-- **Sub-Phase 3.3 *(this commit)***: `category_service.py` (AI-first Adobe Stock `1..21` / DOM `10001..10988` normalization and Shutterstock 26 Image / 19 Video allowlists with canonical `'The Arts'` and consistent `auto_category=False` handling + weighted keyword fallback) and `csv_service.py` (`csv.writer` across all 6 stock CSV schemas, configurable `country_123rf`, decoupled CSV `Title`, atomic writes from SQLite `job_items`, and surfaced `PermissionError` outcomes).
+Phase 3 (`dcb0d22`) is merged into `dev`, and `task/queue-orchestrator-ws` has been branched from `dev` with Phase 0-3 code-level verification fixes applied:
+- Wired `cleanup_stale_temp_dirs()` into FastAPI startup `lifespan()` (`backend/app/main.py`).
+- Hardened `ExifToolWorker.execute()` broken-pipe handling and `embed_metadata()` runtime error catching (`backend/app/services/exif_service.py`), plus broadened `rasterize_svg_to_vision_jpg()` exception catching (`backend/app/services/media_prep_service.py`).
+- Added `Job.cancelled_items` with additive SQLite `ALTER TABLE` migration and startup recovery recompute (`backend/app/db/models.py`, `backend/app/db/database.py`), and aligned `package.json` `test:backend` with `-c backend/pyproject.toml`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Merge Phase 3 (When Owner Confirms)**: Merge `task/media-metadata-pipeline` into `dev` via `git merge --no-ff` following `docs/GIT_POLICY.md`.
-2. **Start Phase 4 (`task/queue-orchestrator-ws`)**: Branch from `dev` and implement **Sub-Phase 4.1** (`QueueService`, `PipelineService`, `ItemStatus` transitions, non-destructive default copy, 3-failure circuit breaker, Graceful/Force Stop, partial retry).
+1. **Sub-Phase 4.1 (`task/queue-orchestrator-ws`)**: Implement `pipeline_service.py` and `queue_service.py` (`ItemStatus` enum, non-destructive default, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry).
+2. **Sub-Phase 4.2 (`task/queue-orchestrator-ws`)**: Wire `folders`, `jobs`, `assets`, `exports` routers and `/ws/jobs` stream with end-to-end mocked backend integration tests.
 3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
 
 ---
@@ -53,7 +53,8 @@ Phase 3 (`task/media-metadata-pipeline`) is complete across all three Sub-Phases
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 15 | 2026-11-28 | `task/media-metadata-pipeline` | *(this commit)* | Sub-Phase `3.3`: AI-first category resolver (`category_service.py`) & 6-platform `csv.writer` exporter (`csv_service.py`) (`206` passed) | Owner review & merge `-> dev`, then Phase 4 (`task/queue-orchestrator-ws`) |
+| 16 | 2026-11-28 | `task/queue-orchestrator-ws` | *(this commit)* | Phase 0-3 audit fixes: startup `cleanup_stale_temp_dirs()`, `Job.cancelled_items` migration, ExifTool pipe/error guard, SVG error catch, `package.json` pytest config (`209` passed) | Sub-Phase `4.1`: QueueService, non-destructive pipeline, and circuit breaker |
+| 15 | 2026-11-28 | `task/media-metadata-pipeline` -> `dev` | `534dffd` | Sub-Phase `3.3`: AI-first category resolver (`category_service.py`) & 6-platform `csv.writer` exporter (`csv_service.py`) (`206` passed); merged `-> dev` (`dcb0d22`) | Phase 4 (`task/queue-orchestrator-ws`) |
 | 14 | 2026-11-28 | `task/media-metadata-pipeline` | `0b09e77` | Sub-Phase `3.2`: declarative `EMBED_PROFILES` ExifTool embedder, `-@` argfiles, `-stay_open` worker, pre-EXIF injection (`203` passed) | Sub-Phase `3.3`: AI-first category resolver & 6-platform CSV exporter |
 | 13 | 2026-11-28 | `task/media-metadata-pipeline` | `7be3214` | Sub-Phase `3.1`: single-pass `1024px/q82` media prep, `resvg-py` SVG SSRF guard, `-dSAFER` Ghostscript, video frames, scoped temp cleanup (`192` passed) | Sub-Phase `3.2`: declarative ExifTool embedder (`exif_service.py`) |
 | 12 | 2026-11-28 | `task/media-metadata-pipeline` | `7eac9f3` | Phase 0-2 audit fixes: cross-origin redirect header strip, `json_object` 400 heal, staging dir cleanup, legacy `embedding` import (`187` passed) | Sub-Phase `3.1`: single-pass media prep (`media_prep_service.py`) |
