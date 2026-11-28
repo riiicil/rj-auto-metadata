@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health, system
+from app.api import health, providers, system
 from app.api import settings as settings_router
 from app.core.config import ensure_app_dirs, get_settings
 from app.core.logger import emit_raw_debug_log, emit_system_log
@@ -101,6 +101,7 @@ app.add_middleware(
 
 app.include_router(health.router)
 app.include_router(settings_router.router)
+app.include_router(providers.router)
 app.include_router(system.router)
 app.include_router(health.ws_router)
 
