@@ -1,0 +1,297 @@
+"""Unit tests for Sub-Phase 3.2: declarative ExifTool embedder and bounded worker."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.services import exif_service
+from app.services.exif_service import (
+    ExifMetadata,
+    ExifStatus,
+    ExifToolWorker,
+    ExifWriteResult,
+    build_exiftool_args,
+    embed_metadata,
+    get_embed_profile,
+)
+
+
+def test_exif_service_has_zero_legacy_or_sqlalchemy_coupling() -> None:
+    source = Path(exif_service.__file__).read_text(encoding="utf-8")
+    assert "sqlalchemy" not in source.lower()
+    assert "gemini_api" not in source.lower()
+    assert "src." not in source
+
+
+def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
+    long_title = "Sunrise: Alpine Mountain Peak Panorama " + ("View " * 15)
+    long_kw = "superlongkeyword_" + ("x" * 70)
+    meta = ExifMetadata(
+        title=long_title,
+        description="Calm morning lake reflecting snow-capped peaks.",
+        keywords=["mountain lake", long_kw, "Alpine", "alpine"],
+        keyword_count=30,
+        inject_keywords="Custom Priority, mountain lake",
+    )
+
+    # 1. JPG/JPEG -> XMP + IPTC with caps and pre-EXIF injected keywords first
+    jpg_path = tmp_path / "-evil-dash-photo.jpg"
+    jpg_args = build_exiftool_args(jpg_path, meta)
+    assert jpg_args[-2] == "--"
+    assert jpg_args[-1] == str(jpg_path.resolve())
+    assert "-XMP-dc:Title=" in jpg_args
+    assert "-IPTC:ObjectName=" in jpg_args
+    assert "-IPTC:Keywords=" in jpg_args
+
+    iptc_obj_names = [a for a in jpg_args if a.startswith("-IPTC:ObjectName=")]
+    assert len(iptc_obj_names) == 2
+    assert len(iptc_obj_names[1].split("=", 1)[1]) <= 64
+
+    xmp_subjects = [a.split("+=", 1)[1] for a in jpg_args if a.startswith("-XMP-dc:Subject+=")]
+    assert xmp_subjects[0] == "Custom Priority"
+    assert "mountain lake" in xmp_subjects
+    assert xmp_subjects.count("mountain lake") == 1
+    assert [k.lower() for k in xmp_subjects].count("alpine") == 1
+    for kw_arg in [a.split("+=", 1)[1] for a in jpg_args if a.startswith("-IPTC:Keywords+=")]:
+        assert len(kw_arg) <= 64
+
+    # 2. PNG -> opt-in XMP profile
+    png_profile = get_embed_profile(tmp_path / "icon.png")
+    assert png_profile.opt_in_png_xmp is True
+    png_args = build_exiftool_args(tmp_path / "icon.png", meta)
+    assert "-XMP-dc:Title=" in png_args
+    assert "-IPTC:ObjectName=" not in png_args
+
+    # 3. AI -> 11-tag clear + XMP-dc write
+    ai_args = build_exiftool_args(tmp_path / "vector.ai", meta)
+    for clr in ("-XMP:Title=", "-XMP:Description=", "-Title=", "-Keywords="):
+        assert clr in ai_args
+    assert any(a.startswith("-XMP-dc:Title=") and len(a) > len("-XMP-dc:Title=") for a in ai_args)
+
+    # 4. EPS -> PostScript + XMP + IPTC without Windows JPEG EXIF tags
+    eps_args = build_exiftool_args(tmp_path / "vector.eps", meta)
+    assert any(a.startswith("-PostScript:Title=") and len(a) > 18 for a in eps_args)
+    assert any(a.startswith("-IPTC:Headline=") and len(a) > 15 for a in eps_args)
+    eps_headline = next(a for a in eps_args if a.startswith("-IPTC:Headline=") and len(a) > 15)
+    assert len(eps_headline.split("=", 1)[1]) <= 64
+    assert not any("XPComment" in a or "UserComment" in a or "ImageDescription" in a for a in eps_args)
+
+    # 5. MP4/MOV -> QuickTime/XMP video tags honoring keyword_count > 49 (no hardcoded [:49])
+    many_tags = [f"vtag{i}" for i in range(50)]
+    vid_args = build_exiftool_args(
+        tmp_path / "clip.mp4",
+        ExifMetadata(title="Alpine clip", description="Drone view", keywords=many_tags, keyword_count=50),
+    )
+    kw_entry = next(a for a in vid_args if a.startswith("-Keywords=") and len(a) > 10)
+    assert len(kw_entry.split("=", 1)[1].split(",")) == 50
+    assert any(a.startswith("-QuickTime:Title=") and len(a) > 17 for a in vid_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ext", [".svg", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".3gp"])
+async def test_unsupported_formats_and_csv_only_png_skip_without_spawning(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ext: str,
+) -> None:
+    spawned = False
+
+    async def fail_spawn(*_args, **_kwargs):
+        nonlocal spawned
+        spawned = True
+        raise AssertionError("ExifTool subprocess should never be spawned for skipped formats")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
+    meta = ExifMetadata(title="Test", description="Desc", keywords=["one"])
+
+    res = await embed_metadata(tmp_path / f"asset{ext}", meta, exiftool_path="C:/tools/exiftool.exe")
+    assert res.ok is True
+    assert res.status == ExifStatus.SKIPPED_UNSUPPORTED
+    assert spawned is False
+
+    # PNG skips cleanly as csv_only when embed_png_xmp=False
+    res_png = await embed_metadata(
+        tmp_path / "asset.png",
+        meta,
+        embedding_enabled=True,
+        embed_png_xmp=False,
+        exiftool_path="C:/tools/exiftool.exe",
+    )
+    assert res_png.ok is True
+    assert res_png.status == ExifStatus.SKIPPED_CSV_ONLY
+    assert spawned is False
+
+    # Disabled embedding skips without spawning
+    res_disabled = await embed_metadata(
+        tmp_path / "asset.jpg",
+        meta,
+        embedding_enabled=False,
+        exiftool_path="C:/tools/exiftool.exe",
+    )
+    assert res_disabled.ok is True
+    assert res_disabled.status == ExifStatus.SKIPPED_DISABLED
+    assert spawned is False
+
+
+@pytest.mark.asyncio
+async def test_argfile_execution_timeout_cancel_and_video_minimal_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured_arg_lines: list[list[str]] = []
+
+    class FakeProc:
+        def __init__(self, rc: int, *, hang: bool = False) -> None:
+            self.pid = 7777
+            self.returncode: int | None = None
+            self._rc = rc
+            self._hang = hang
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            if self._hang:
+                await asyncio.sleep(10)
+            self.returncode = self._rc
+            return b"1 image files updated\n", (b"err" if self._rc else b"")
+
+        async def wait(self) -> int:
+            self.returncode = -1
+            return -1
+
+        def kill(self) -> None:
+            self.returncode = -1
+
+    mode = {"rc_seq": [0], "hang": False}
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        if cmd_list[0].lower() == "taskkill":
+            return SimpleNamespace(returncode=0, wait=lambda: asyncio.sleep(0))
+        arg_idx = cmd_list.index("-@") + 1
+        arg_text = Path(cmd_list[arg_idx]).read_text(encoding="utf-8")
+        captured_arg_lines.append(arg_text.splitlines())
+        rc = mode["rc_seq"].pop(0) if mode["rc_seq"] else 0
+        return FakeProc(rc, hang=mode["hang"])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    meta = ExifMetadata(title="Scenic Sunset", description="Coastal cliffs", keywords=["coast"])
+    ok_res = await embed_metadata(
+        tmp_path / "photo.jpg",
+        meta,
+        exiftool_path="C:/tools/exiftool.exe",
+    )
+    assert ok_res.ok is True
+    assert ok_res.status == ExifStatus.OK
+    assert captured_arg_lines[0][0] == "-overwrite_original"
+    assert captured_arg_lines[0][-2] == "--"
+
+    # Video primary fails -> minimal fallback succeeds and returns typed ExifWriteResult
+    mode["rc_seq"] = [1, 0]
+    fallback_ok = await embed_metadata(
+        tmp_path / "video.mp4",
+        meta,
+        exiftool_path="C:/tools/exiftool.exe",
+    )
+    assert isinstance(fallback_ok, ExifWriteResult)
+    assert fallback_ok.ok is True
+    assert fallback_ok.status == ExifStatus.OK
+
+    # Timeout terminates process tree cleanly on both primary and minimal video fallback
+    terminated: list[int] = []
+
+    async def spy_kill(proc) -> None:
+        terminated.append(proc.pid)
+        proc.kill()
+
+    monkeypatch.setattr(exif_service, "terminate_process_tree", spy_kill)
+    mode["hang"] = True
+    timeout_res = await embed_metadata(
+        tmp_path / "video.mp4",
+        meta,
+        exiftool_path="C:/tools/exiftool.exe",
+        timeout_seconds=0.06,
+    )
+    assert isinstance(timeout_res, ExifWriteResult)
+    assert timeout_res.ok is False
+    assert timeout_res.status == ExifStatus.TIMEOUT
+    assert len(terminated) == 2
+
+    # Cancel event returns ExifStatus.CANCELLED
+    cancel = asyncio.Event()
+    cancel.set()
+    cancel_res = await embed_metadata(
+        tmp_path / "photo.jpg",
+        meta,
+        exiftool_path="C:/tools/exiftool.exe",
+        cancel_event=cancel,
+    )
+    assert cancel_res.ok is False
+    assert cancel_res.status == ExifStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_persistent_stay_open_exiftool_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    written_chunks: list[str] = []
+    stdout_queue: asyncio.Queue[bytes] = asyncio.Queue()
+
+    class FakeStdin:
+        def write(self, data: bytes) -> None:
+            text = data.decode("utf-8")
+            written_chunks.append(text)
+            for line in text.splitlines():
+                if line.startswith("-execute"):
+                    seq = line[len("-execute") :]
+                    stdout_queue.put_nowait(b"    1 image files updated\n")
+                    stdout_queue.put_nowait(f"{{ready{seq}}}\n".encode())
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    class FakeStdout:
+        async def readline(self) -> bytes:
+            return await stdout_queue.get()
+
+    class FakeStayOpenProc:
+        def __init__(self) -> None:
+            self.pid = 8888
+            self.returncode: int | None = None
+            self.stdin = FakeStdin()
+            self.stdout = FakeStdout()
+
+        async def wait(self) -> int:
+            self.returncode = 0
+            return 0
+
+    spawn_calls: list[list[str]] = []
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        spawn_calls.append(list(cmd))
+        return FakeStayOpenProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    worker = ExifToolWorker(exiftool_path="C:/tools/exiftool.exe")
+    meta = ExifMetadata(title="Worker Test", description="Desc", keywords=["tag1"])
+
+    r1 = await embed_metadata(tmp_path / "a.jpg", meta, worker=worker)
+    r2 = await embed_metadata(tmp_path / "b.jpg", meta, worker=worker)
+    assert r1.ok is True and r1.status == ExifStatus.OK
+    assert r2.ok is True and r2.status == ExifStatus.OK
+    # Reused single persistent process across multiple files
+    assert len(spawn_calls) == 1
+    assert "-stay_open" in spawn_calls[0]
+    assert "-execute1" in written_chunks[0]
+    assert "-execute2" in written_chunks[1]
+
+    await worker.close()
+    assert any("-stay_open\nFalse" in chunk for chunk in written_chunks)
