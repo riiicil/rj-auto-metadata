@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' app:; script-src 'self' app:; style-src 'self' 'unsafe-inline' app:; img-src 'self' app: data: blob:; font-src 'self' app: data:; connect-src 'self' app: http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*; object-src 'none'; base-uri 'self';"
+    />
+    <title>RJ Auto Metadata</title>
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/reset.css" />
+    <link rel="stylesheet" href="styles/layout.css" />
+    <link rel="stylesheet" href="styles/components.css" />
+    <link rel="stylesheet" href="styles/pages.css" />
+  </head>
+  <body>
+    <div class="app-shell" id="appShell">
+      <header class="titlebar" id="titlebar">
+        <div class="titlebar-brand">
+          <img
+            class="titlebar-logo"
+            src="assets/logo_rj.png"
+            alt="RJ Auto Metadata"
+            width="18"
+            height="18"
+          />
+          <span class="titlebar-title">RJ Auto Metadata</span>
+          <span class="version-badge" id="appVersionTag">v4.0.0</span>
+        </div>
+
+        <div class="titlebar-center">
+          <span class="route-breadcrumb" id="routeBreadcrumb">Workspace</span>
+        </div>
+
+        <div class="titlebar-right">
+          <div
+            class="bridge-status-pill"
+            id="bridgeStatusPill"
+            data-state="connecting"
+            title="Local FastAPI backend bridge status"
+          >
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="bridge-status-text" id="bridgeStatusText">Connecting</span>
+          </div>
+
+          <div class="window-controls" aria-label="Window controls">
+            <button
+              type="button"
+              class="win-btn"
+              id="winMinimizeBtn"
+              title="Minimize"
+              aria-label="Minimize window"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M5 12h14" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-btn"
+              id="winMaximizeBtn"
+              title="Maximize or Restore"
+              aria-label="Maximize or restore window"
+            >
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-btn win-btn--close"
+              id="winCloseBtn"
+              title="Close"
+              aria-label="Close window"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="app-body">
+        <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+          <nav class="sidebar-nav">
+            <button
+              type="button"
+              class="nav-btn is-active"
+              id="navWorkspaceBtn"
+              data-route="workspace"
+              title="Workspace"
+              aria-label="Workspace"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="9" rx="1.5" />
+                <rect x="14" y="3" width="7" height="5" rx="1.5" />
+                <rect x="14" y="12" width="7" height="9" rx="1.5" />
+                <rect x="3" y="16" width="7" height="5" rx="1.5" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn"
+              id="navResultsBtn"
+              data-route="results"
+              title="Results & CSV Export"
+              aria-label="Results & CSV Export"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v18" />
+                <rect x="3" y="5" width="18" height="14" rx="2" />
+                <path d="M3 10h18" />
+                <path d="M3 15h18" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class="nav-btn"
+              id="navSettingsBtn"
+              data-route="settings"
+              title="Settings"
+              aria-label="Settings"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14" />
+                <line x1="4" y1="10" x2="4" y2="3" />
+                <line x1="12" y1="21" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12" y2="3" />
+                <line x1="20" y1="21" x2="20" y2="16" />
+                <line x1="20" y1="12" x2="20" y2="3" />
+                <line x1="2" y1="14" x2="6" y2="14" />
+                <line x1="10" y1="8" x2="14" y2="8" />
+                <line x1="18" y1="16" x2="22" y2="16" />
+              </svg>
+            </button>
+          </nav>
+
+          <div class="sidebar-footer">
+            <button
+              type="button"
+              class="nav-btn"
+              id="navOpenLogsBtn"
+              title="Open Daily Logs Folder"
+              aria-label="Open Daily Logs Folder"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+            </button>
+          </div>
+        </aside>
+
+        <main class="main-stage" id="mainStage">
+          <div class="view-root" id="appViewRoot"></div>
+        </main>
+      </div>
+    </div>
+
+    <div class="modal-root" id="modalRoot" hidden></div>
+    <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

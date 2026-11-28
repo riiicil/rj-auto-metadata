@@ -6,26 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress — Sub-Phase 5.1 Complete (`task/electron-vanilla-ui`)
+- **Current Milestone**: Phase 5 In Progress — Sub-Phase 5.2 Complete (`task/electron-vanilla-ui`)
 - **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`)
-- **Latest Commit**: *(this commit)* `feat(electron): scaffold secure Electron shell and safeStorage IPC`
-- **Working Tree**: Clean on Sub-Phase 5.1 commit
-- **Build / Test State**: `pnpm --filter @rj-auto-metadata/electron run typecheck` & `build` exited 0; backend `218 passed`, Ruff `All checks passed`
+- **Latest Commit**: *(this commit)* `feat(ui): build Raycast dark shell, bridge, WS client, and components`
+- **Working Tree**: Clean on Sub-Phase 5.2 commit
+- **Build / Test State**: `node --check` passed on `14` frontend JS files; Electron CDP shell smoke passed with `0` console/CSP errors; `tsc` & backend `218 passed`
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.1` is complete on `task/electron-vanilla-ui`:
-- **`electron/package.json`, `electron/tsconfig.json`, `resources/icons/{app.ico,app.png}`**: Configured `@rj-auto-metadata/electron` workspace package (`electron ^30.0.0`, `electron-builder ^26.18.0`, `typescript ^5.8.3`), strict CommonJS `tsconfig.json`, brand `.ico`/`.png` icons, and `extraResources` excluding external CLI binaries; un-ignored `electron/tsconfig.json` from `*config*.json` in `.gitignore`.
-- **`electron/src/main.ts` & `electron/src/preload.ts`**: Implemented hardened `BrowserWindow` (`sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, offline CSP, `app://rjam/` path-traversal jail), OS `safeStorage` key sealing (`safe_storage.bin` / `safe_storage-dev.bin`) + IPC, allowlisted `open-path` / `show-item-in-folder` / `read-text-file` / `read-image-data-url`, `http:`/`https:`-only `openExternal`, flat `window.rjMeta` bridge, FastAPI dev/prod spawn with dynamic port + `RJ_BRIDGE_TOKEN`/`RJ_APP_DATA_DIR`/`RJ_TOOLS_DIR` injection, and graceful `/api/system/shutdown` + `taskkill /T /F` teardown.
+Sub-Phase `5.2` is complete on `task/electron-vanilla-ui`:
+- **`frontend/index.html`, `frontend/styles/*.css`, `frontend/assets/`**: Built Raycast Dark Precision shell (`36px` frameless titlebar, `48px` icon-only sidebar, `.hud-footer` `46px` geometry, `@layer` CSS with local bundled `Inter`/`JetBrains Mono`/`Plus Jakarta Sans` fonts and `logo_rj.png`, zero external URLs, zero native emojis).
+- **`frontend/components/*`, `frontend/services/*`, `frontend/{state,router,app}.js`**: Implemented inline SVG registry, `CustomSelect`, switches/segmented/steppers, toasts, shared `ItemDetailModal`, client bounds/URL/category validators, authenticated `ApiBridge` (`X-Bridge-Token`), reconnecting `BridgeWsClient`, reactive `AppStore`, hash `AppRouter`, and Electron bootstrap (`app.js`).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.2 (`frontend/`)**: Build Raycast Dark Precision shell (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled `Inter`/`JetBrains Mono`/`Plus Jakarta Sans` fonts, `icons.js`, `custom_select.js`, `custom_controls.js`, `toast.js`, `item_detail_modal.js`, `validators.js`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`, `app.js`).
-2. **Sub-Phase 5.3-5.4 (`frontend/pages/`, `tests/frontend/`)**: Implement Workspace, Results, Settings pages, interactive Electron smoke test, and full `node --test` suites.
+1. **Sub-Phase 5.3 (`frontend/pages/{workspace,results,settings}.js`)**: Implement complete Workspace Split Studio, Results & CSV Export inspector, and imperative Settings page + Provider/Tool Downloader with interactive real-backend Electron smoke verification.
+2. **Sub-Phase 5.4 (`tests/frontend/`)**: Add offline `node --test` suites covering `state.js`, `api_bridge.js`, `ws_client.js`, UI components/pages, CSS/zero-emoji/no-hardcoded-model lint checks, and `preload.ts` contracts.
 3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates in every commit; do not merge to `dev` or push without explicit owner instruction.
 
 ---
@@ -53,7 +53,8 @@ Sub-Phase `5.1` is complete on `task/electron-vanilla-ui`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 20 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.1`: hardened Electron shell (`main.ts`, `preload.ts`), `safeStorage` IPC, `app://rjam/`, `taskkill /T /F`, `resources/icons/` (`tsc` exit 0) | Sub-Phase `5.2`: Raycast dark shell, bridge, WS client & components |
+| 21 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.2`: Raycast dark shell (`index.html`, `@layer` CSS, bundled fonts), `CustomSelect`, controls, modal, `ApiBridge`, `BridgeWsClient`, `AppStore`, `AppRouter` (`0` CSP/console errors) | Sub-Phase `5.3`: Implement Workspace, Results, and Settings pages |
+| 20 | 2026-11-28 | `task/electron-vanilla-ui` | `1fa3427` | Sub-Phase `5.1`: hardened Electron shell (`main.ts`, `preload.ts`), `safeStorage` IPC, `app://rjam/`, `taskkill /T /F`, `resources/icons/` (`tsc` exit 0) | Sub-Phase `5.2`: Raycast dark shell, bridge, WS client & components |
 | 19 | 2026-11-28 | `task/electron-vanilla-ui` | `5130d9c` | Phase 0-4 audit verification fixes: retry override precedence, provider-switch model sync, `ROADMAP.md` sync (`218` passed) | Sub-Phase `5.1`: Electron shell, `safeStorage` IPC, backend lifecycle |
 | 18 | 2026-11-28 | `task/queue-orchestrator-ws` -> `dev` | `777d1d3` | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports`, `system/validate-folders` routers, job-scoped `/ws/jobs` + `/ws/jobs/{job_id}`, and E2E integration suite (`217` passed); merged `-> dev` (`74549d0`) | Phase 5 (`task/electron-vanilla-ui`), Sub-Phase `5.1` |
 | 17 | 2026-11-28 | `task/queue-orchestrator-ws` | `9019545` | Sub-Phase `4.1`: `pipeline_service.py`, `queue_service.py`, `compute_job_rollup()`, non-destructive copy, 3-fail/fatal breaker, Graceful/Force Stop, partial retry (`214` passed) | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports` routers & `/ws/jobs` integration tests |

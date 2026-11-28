@@ -1,0 +1,310 @@
+import { renderIcon } from './icons.js';
+import { escapeHtml } from './custom_controls.js';
+
+function normalizeItem(raw) {
+  if (typeof raw === 'string') {
+    return { value: raw, label: raw, meta: '', disabled: false };
+  }
+  return {
+    value: String(raw?.value ?? ''),
+    label: String(raw?.label ?? raw?.value ?? ''),
+    meta: raw?.meta ? String(raw.meta) : '',
+    disabled: Boolean(raw?.disabled)
+  };
+}
+
+/**
+ * Keyboard-accessible dark precision dropdown with optional live filtering.
+ */
+export class CustomSelect {
+  constructor(container, options = {}) {
+    if (!container) {
+      throw new Error('CustomSelect requires a host container element');
+    }
+    this.container = container;
+    this.items = (options.items || []).map(normalizeItem);
+    this.value = options.value !== undefined ? String(options.value) : '';
+    this.placeholder = options.placeholder || 'Select an option';
+    this.emptyText = options.emptyText || 'No matching options';
+    this.searchable = Boolean(options.searchable);
+    this.disabled = Boolean(options.disabled);
+    this.ariaLabel = options.ariaLabel || this.placeholder;
+    this.onChange = typeof options.onChange === 'function' ? options.onChange : null;
+
+    this.isOpen = false;
+    this.searchQuery = '';
+    this.highlightIndex = -1;
+
+    this._onDocClick = (evt) => {
+      if (this.isOpen && !this.root.contains(evt.target)) {
+        this.close();
+      }
+    };
+
+    this._renderSkeleton();
+    this._syncTrigger();
+    this._renderOptions();
+    document.addEventListener('click', this._onDocClick);
+  }
+
+  _renderSkeleton() {
+    this.container.innerHTML = '';
+    this.root = document.createElement('div');
+    this.root.className = 'custom-select';
+
+    this.triggerBtn = document.createElement('button');
+    this.triggerBtn.type = 'button';
+    this.triggerBtn.className = 'custom-select-trigger';
+    this.triggerBtn.setAttribute('aria-haspopup', 'listbox');
+    this.triggerBtn.setAttribute('aria-expanded', 'false');
+    this.triggerBtn.setAttribute('aria-label', this.ariaLabel);
+    this.triggerBtn.disabled = this.disabled;
+
+    this.valueSpan = document.createElement('span');
+    this.valueSpan.className = 'custom-select-value';
+
+    const chevronSpan = document.createElement('span');
+    chevronSpan.innerHTML = renderIcon('chevronDown');
+
+    this.triggerBtn.appendChild(this.valueSpan);
+    this.triggerBtn.appendChild(chevronSpan);
+
+    this.menuEl = document.createElement('div');
+    this.menuEl.className = 'custom-select-menu';
+    this.menuEl.hidden = true;
+
+    if (this.searchable) {
+      const searchWrap = document.createElement('div');
+      searchWrap.className = 'custom-select-search';
+      this.searchInput = document.createElement('input');
+      this.searchInput.type = 'text';
+      this.searchInput.placeholder = 'Filter options...';
+      this.searchInput.setAttribute('aria-label', 'Filter options');
+      this.searchInput.addEventListener('input', () => {
+        this.searchQuery = this.searchInput.value.trim().toLowerCase();
+        this.highlightIndex = 0;
+        this._renderOptions();
+      });
+      this.searchInput.addEventListener('keydown', (evt) => this._handleKeyDown(evt));
+      searchWrap.appendChild(this.searchInput);
+      this.menuEl.appendChild(searchWrap);
+    } else {
+      this.searchInput = null;
+    }
+
+    this.listEl = document.createElement('div');
+    this.listEl.className = 'custom-select-list';
+    this.listEl.setAttribute('role', 'listbox');
+    this.menuEl.appendChild(this.listEl);
+
+    this.triggerBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      if (this.disabled) {
+        return;
+      }
+      if (this.isOpen) {
+        this.close();
+      } else {
+        this.open();
+      }
+    });
+    this.triggerBtn.addEventListener('keydown', (evt) => this._handleKeyDown(evt));
+
+    this.root.appendChild(this.triggerBtn);
+    this.root.appendChild(this.menuEl);
+    this.container.appendChild(this.root);
+  }
+
+  _getFilteredItems() {
+    if (!this.searchQuery) {
+      return this.items;
+    }
+    return this.items.filter((item) => {
+      const hay = `${item.label} ${item.value} ${item.meta}`.toLowerCase();
+      return hay.includes(this.searchQuery);
+    });
+  }
+
+  _syncTrigger() {
+    const selected = this.items.find((item) => item.value === this.value);
+    if (selected) {
+      this.valueSpan.textContent = selected.label;
+      this.valueSpan.classList.remove('is-placeholder');
+    } else if (this.value) {
+      this.valueSpan.textContent = this.value;
+      this.valueSpan.classList.remove('is-placeholder');
+    } else {
+      this.valueSpan.textContent = this.placeholder;
+      this.valueSpan.classList.add('is-placeholder');
+    }
+    this.triggerBtn.disabled = this.disabled;
+  }
+
+  _renderOptions() {
+    const filtered = this._getFilteredItems();
+    this.listEl.innerHTML = '';
+
+    if (filtered.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'custom-select-empty';
+      emptyEl.textContent = this.emptyText;
+      this.listEl.appendChild(emptyEl);
+      return;
+    }
+
+    filtered.forEach((item, index) => {
+      const optBtn = document.createElement('button');
+      optBtn.type = 'button';
+      optBtn.className = 'custom-select-option';
+      optBtn.setAttribute('role', 'option');
+      optBtn.dataset.value = item.value;
+      if (item.value === this.value) {
+        optBtn.classList.add('is-selected');
+        optBtn.setAttribute('aria-selected', 'true');
+      } else {
+        optBtn.setAttribute('aria-selected', 'false');
+      }
+      if (index === this.highlightIndex) {
+        optBtn.classList.add('is-highlighted');
+      }
+      optBtn.disabled = item.disabled;
+
+      const metaHtml = item.meta
+        ? `<span class="custom-select-option-meta">${escapeHtml(item.meta)}</span>`
+        : '';
+      optBtn.innerHTML = `<span>${escapeHtml(item.label)}</span>${metaHtml}`;
+
+      optBtn.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        if (!item.disabled) {
+          this.selectItem(item);
+        }
+      });
+
+      this.listEl.appendChild(optBtn);
+    });
+  }
+
+  _handleKeyDown(evt) {
+    const filtered = this._getFilteredItems();
+    if (evt.key === 'Escape') {
+      if (this.isOpen) {
+        evt.preventDefault();
+        this.close();
+        this.triggerBtn.focus?.();
+      }
+      return;
+    }
+    if (evt.key === 'ArrowDown') {
+      evt.preventDefault();
+      if (!this.isOpen) {
+        this.open();
+        return;
+      }
+      if (filtered.length > 0) {
+        this.highlightIndex = (this.highlightIndex + 1) % filtered.length;
+        this._renderOptions();
+      }
+      return;
+    }
+    if (evt.key === 'ArrowUp') {
+      evt.preventDefault();
+      if (!this.isOpen) {
+        this.open();
+        return;
+      }
+      if (filtered.length > 0) {
+        this.highlightIndex = (this.highlightIndex - 1 + filtered.length) % filtered.length;
+        this._renderOptions();
+      }
+      return;
+    }
+    if (evt.key === 'Enter' && this.isOpen && filtered.length > 0) {
+      evt.preventDefault();
+      const idx = this.highlightIndex >= 0 && this.highlightIndex < filtered.length
+        ? this.highlightIndex
+        : 0;
+      const picked = filtered[idx];
+      if (picked && !picked.disabled) {
+        this.selectItem(picked);
+      }
+    }
+  }
+
+  open() {
+    if (this.disabled) {
+      return;
+    }
+    this.isOpen = true;
+    this.root.classList.add('is-open');
+    this.menuEl.hidden = false;
+    this.triggerBtn.setAttribute('aria-expanded', 'true');
+    const selectedIdx = this._getFilteredItems().findIndex((item) => item.value === this.value);
+    this.highlightIndex = selectedIdx >= 0 ? selectedIdx : 0;
+    this._renderOptions();
+    if (this.searchInput) {
+      this.searchInput.value = '';
+      this.searchQuery = '';
+      this._renderOptions();
+      this.searchInput.focus?.();
+    }
+  }
+
+  close() {
+    this.isOpen = false;
+    this.root.classList.remove('is-open');
+    this.menuEl.hidden = true;
+    this.triggerBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  selectItem(item) {
+    const prev = this.value;
+    this.value = item.value;
+    this._syncTrigger();
+    this.close();
+    if (this.onChange && prev !== this.value) {
+      this.onChange(this.value, item);
+    } else if (this.onChange) {
+      this.onChange(this.value, item);
+    }
+  }
+
+  setItems(items, preserveValue = true) {
+    this.items = (items || []).map(normalizeItem);
+    if (!preserveValue && !this.items.some((item) => item.value === this.value)) {
+      this.value = '';
+    }
+    this._syncTrigger();
+    this._renderOptions();
+  }
+
+  setValue(nextValue, silent = true) {
+    this.value = nextValue !== undefined && nextValue !== null ? String(nextValue) : '';
+    this._syncTrigger();
+    this._renderOptions();
+    if (!silent && this.onChange) {
+      const item = this.items.find((entry) => entry.value === this.value) || null;
+      this.onChange(this.value, item);
+    }
+  }
+
+  getValue() {
+    return this.value;
+  }
+
+  setDisabled(flag) {
+    this.disabled = Boolean(flag);
+    this.triggerBtn.disabled = this.disabled;
+    if (this.disabled && this.isOpen) {
+      this.close();
+    }
+  }
+
+  destroy() {
+    document.removeEventListener('click', this._onDocClick);
+  }
+}
+
+export function mountCustomSelect(container, options = {}) {
+  return new CustomSelect(container, options);
+}

@@ -103,9 +103,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
 - [x] Gate: `pnpm --filter @rj-auto-metadata/electron exec tsc --noEmit` exits 0 + security IPC checklist verified + inline docs updated & committed.
 
-#### Sub-Phase 5.2 — `feat(ui): build Raycast dark shell, sidebar, API bridge, WS client, and shared components` `[PLANNED]`
-- [ ] Scaffold zero-build Vanilla HTML/CSS/ESM `frontend/` (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled fonts, zero native emojis / Lucide SVGs, `CustomSelect`, `toast`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`) following `DESIGN.md`.
-- [ ] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.2 — `feat(ui): build Raycast dark shell, sidebar, API bridge, WS client, and shared components` `[COMPLETE]`
+- [x] Scaffold zero-build Vanilla HTML/CSS/ESM `frontend/` (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled fonts, zero native emojis / Lucide SVGs, `CustomSelect`, `toast`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`) following `DESIGN.md`.
+- [x] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[PLANNED]`
 - [ ] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
