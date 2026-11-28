@@ -1,0 +1,550 @@
+"""Bridge authentication, API key masking/encryption, log redaction, and SSRF protection."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import hmac
+import ipaddress
+import logging
+import os
+import re
+import secrets
+import socket
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import parse_qs, urljoin, urlparse
+
+from starlette.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
+
+_EPHEMERAL_BRIDGE_TOKEN: str = secrets.token_hex(32)
+_ENC_V1_PREFIX = "enc:v1:"
+
+# Explicit local LLM ports allowed when targeting loopback hosts (e.g., Ollama, LM Studio).
+LOCAL_LLM_ALLOWED_PORTS = frozenset({11434, 1234})
+
+_CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_SECRET_FIELD_KEYS = frozenset({"api_key", "api_keys", "api_keys_by_provider"})
+
+_SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(Authorization\s*[:=]\s*Bearer\s+)[^\s,;\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._\-+/=]{8,}"), "Bearer [REDACTED]"),
+    (re.compile(r"(X-Bridge-Token\s*[:=]\s*)[^\s,;\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"([?&](?:api[_-]?key|token|key|secret|password)=)[^&\s\"']+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"((?:api[_-]?key|bridge[_-]?token|secret)\s*[:=]\s*['\"]?)[^\s,;\"']+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"\benc:v1:[A-Za-z0-9_\-=]{12,}"), "enc:v1:[REDACTED]"),
+    (re.compile(r"\bsk-(?:or-v1-|proj-)?[A-Za-z0-9_\-]{10,}"), "[REDACTED_KEY]"),
+    (re.compile(r"\bgsk_[A-Za-z0-9_\-]{10,}"), "[REDACTED_KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{16,}"), "[REDACTED_KEY]"),
+)
+
+
+def get_bridge_token() -> str:
+    """Return the active per-launch bridge token, falling back to a per-process secret."""
+    env_token = (os.environ.get("RJ_BRIDGE_TOKEN") or "").strip()
+    if env_token:
+        return env_token
+    return _EPHEMERAL_BRIDGE_TOKEN
+
+
+def is_protected_bridge_path(path: str) -> bool:
+    """Return True when the ASGI request path belongs to /api or /ws bridge routes."""
+    normalized = path or "/"
+    return (
+        normalized == "/api"
+        or normalized.startswith("/api/")
+        or normalized == "/ws"
+        or normalized.startswith("/ws/")
+    )
+
+
+class BridgeAuthMiddleware:
+    """Pure ASGI middleware enforcing X-Bridge-Token on HTTP and WebSocket /api/* and /ws/* routes."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if not is_protected_bridge_path(path):
+            await self.app(scope, receive, send)
+            return
+
+        # Allow CORS preflight requests to reach CORSMiddleware unchallenged.
+        if scope_type == "http" and scope.get("method", "").upper() == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1").strip()
+            for k, v in scope.get("headers", [])
+        }
+        provided = headers.get("x-bridge-token", "")
+
+        if scope_type == "websocket" and not provided:
+            qs = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+            token_list = qs.get("token", [])
+            if token_list:
+                provided = token_list[0].strip()
+
+        expected = get_bridge_token()
+
+        if scope_type == "http":
+            if not provided:
+                resp = JSONResponse({"detail": "Missing X-Bridge-Token header."}, status_code=401)
+                await resp(scope, receive, send)
+                return
+            if not hmac.compare_digest(provided, expected):
+                resp = JSONResponse({"detail": "Invalid X-Bridge-Token."}, status_code=403)
+                await resp(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+
+        # WebSocket rejection before handshake accept.
+        if not provided or not hmac.compare_digest(provided, expected):
+            await send(
+                {
+                    "type": "websocket.close",
+                    "code": 1008,
+                    "reason": "Unauthorized bridge token",
+                }
+            )
+            return
+
+        await self.app(scope, receive, send)
+
+
+def redact_secrets(text: Any) -> str:
+    """Redact API keys, bridge tokens, bearer headers, and enc:v1 blobs from log strings."""
+    if text is None:
+        return ""
+    output = str(text)
+    for pattern, replacement in _SECRET_REDACTION_PATTERNS:
+        output = pattern.sub(replacement, output)
+    env_token = (os.environ.get("RJ_BRIDGE_TOKEN") or "").strip()
+    if env_token and len(env_token) >= 8 and env_token in output:
+        output = output.replace(env_token, "[REDACTED]")
+    safe_key = (os.environ.get("RJ_SAFE_STORAGE_KEY") or "").strip()
+    if safe_key and len(safe_key) >= 8 and safe_key in output:
+        output = output.replace(safe_key, "[REDACTED]")
+    return output
+
+
+def mask_secret_value(secret: Any) -> Any:
+    """Mask an API key string, list, or provider dict without leaking plaintext or ciphertext."""
+    if secret is None:
+        return secret
+    if isinstance(secret, list):
+        return [mask_secret_value(item) for item in secret]
+    if isinstance(secret, dict):
+        return {k: mask_secret_value(v) for k, v in secret.items()}
+    if not isinstance(secret, str):
+        return secret
+
+    if "\n" in secret:
+        lines = [mask_secret_value(line) if line.strip() else "" for line in secret.splitlines()]
+        return "\n".join(lines)
+
+    if "," in secret:
+        masked_parts = [mask_secret_value(part.strip()) for part in secret.split(",") if part.strip()]
+        return ", ".join(masked_parts)
+
+    trimmed = secret.strip()
+    if not trimmed:
+        return ""
+    if trimmed.startswith(_ENC_V1_PREFIX):
+        return "****"
+    if trimmed.startswith("****") or ("..." in trimmed and len(trimmed) <= 16):
+        return trimmed
+    if len(trimmed) <= 8:
+        return "****"
+    return f"{trimmed[:4]}...{trimmed[-4:]}"
+
+
+def mask_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of settings with all API keys masked for safe UI reads."""
+    cloned = copy.deepcopy(settings_dict)
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in list(node.items()):
+                if k in _SECRET_FIELD_KEYS:
+                    node[k] = mask_secret_value(v)
+                else:
+                    _walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(cloned)
+    return cloned
+
+
+def _get_safe_storage_keys() -> tuple[bytes, bytes] | None:
+    raw = (os.environ.get("RJ_SAFE_STORAGE_KEY") or "").strip()
+    if not raw:
+        return None
+    enc_key = hashlib.sha256(b"rjam:storage:enc:" + raw.encode("utf-8")).digest()
+    mac_key = hashlib.sha256(b"rjam:storage:mac:" + raw.encode("utf-8")).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    pos = 0
+    counter = 0
+    while pos < len(data):
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        take = min(len(block), len(data) - pos)
+        for i in range(take):
+            out[pos + i] = data[pos + i] ^ block[i]
+        pos += take
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_secret_for_storage(value: Any) -> Any:
+    """Encrypt secret strings with HMAC-SHA256 when RJ_SAFE_STORAGE_KEY is set."""
+    if value is None:
+        return value
+    if isinstance(value, list):
+        return [encrypt_secret_for_storage(item) for item in value]
+    if isinstance(value, dict):
+        return {k: encrypt_secret_for_storage(v) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+
+    if not value.strip() or value.startswith(_ENC_V1_PREFIX):
+        return value
+
+    keys = _get_safe_storage_keys()
+    if keys is None:
+        return value
+
+    enc_key, mac_key = keys
+    nonce = os.urandom(16)
+    ciphertext = _xor_keystream(enc_key, nonce, value.encode("utf-8"))
+    tag = hmac.new(mac_key, b"enc:v1:" + nonce + ciphertext, hashlib.sha256).digest()
+    token = base64.urlsafe_b64encode(nonce + tag + ciphertext).decode("ascii")
+    return f"{_ENC_V1_PREFIX}{token}"
+
+
+def decrypt_secret_from_storage(value: Any) -> Any:
+    """Decrypt enc:v1: secret values sealed with RJ_SAFE_STORAGE_KEY.
+
+    Opaque enc:v1:... payloads written directly by Electron safeStorage when
+    RJ_SAFE_STORAGE_KEY is absent are returned unchanged for external decryption.
+    """
+    if value is None:
+        return value
+    if isinstance(value, list):
+        return [decrypt_secret_from_storage(item) for item in value]
+    if isinstance(value, dict):
+        return {k: decrypt_secret_from_storage(v) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+
+    if not value.startswith(_ENC_V1_PREFIX):
+        return value
+
+    keys = _get_safe_storage_keys()
+    if keys is None:
+        return value
+
+    enc_key, mac_key = keys
+    try:
+        blob = base64.urlsafe_b64decode(value[len(_ENC_V1_PREFIX) :].encode("ascii"))
+        if len(blob) < 48:
+            raise ValueError("Truncated encrypted secret payload.")
+        nonce = blob[:16]
+        tag = blob[16:48]
+        ciphertext = blob[48:]
+        expected_tag = hmac.new(mac_key, b"enc:v1:" + nonce + ciphertext, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expected_tag):
+            raise ValueError("Encrypted secret HMAC verification failed.")
+        plaintext = _xor_keystream(enc_key, nonce, ciphertext)
+        return plaintext.decode("utf-8")
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        logger.warning("Failed to decrypt stored secret value: %s", exc)
+        return ""
+
+
+def _transform_settings_secrets(
+    settings_dict: dict[str, Any], fn: Callable[[Any], Any]
+) -> dict[str, Any]:
+    cloned = copy.deepcopy(settings_dict)
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in list(node.items()):
+                if k in _SECRET_FIELD_KEYS:
+                    node[k] = fn(v)
+                else:
+                    _walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(cloned)
+    return cloned
+
+
+def encrypt_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of settings with API key fields encrypted for SQLite storage."""
+    return _transform_settings_secrets(settings_dict, encrypt_secret_for_storage)
+
+
+def decrypt_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of settings with backend-encrypted secrets decrypted."""
+    return _transform_settings_secrets(settings_dict, decrypt_secret_from_storage)
+
+
+def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
+    """Preserve stored secrets when a caller saves back unchanged masked placeholders."""
+    if isinstance(new_val, dict) and isinstance(existing_val, dict):
+        result: dict[str, Any] = {}
+        for k, v in new_val.items():
+            if k in existing_val:
+                result[k] = unmask_preserved_secrets(v, existing_val[k])
+            else:
+                result[k] = v
+        return result
+
+    if isinstance(new_val, list) and isinstance(existing_val, list):
+        old_items = [str(item) for item in existing_val if isinstance(item, str) and item.strip()]
+        masked_map = {
+            mask_secret_value(old): old
+            for old in old_items
+            if mask_secret_value(old) != "****"
+        }
+        resolved_list: list[Any] = []
+        for idx, item in enumerate(new_val):
+            if not isinstance(item, str):
+                resolved_list.append(item)
+                continue
+            stripped = item.strip()
+            if not stripped:
+                continue
+            if idx < len(old_items) and stripped == mask_secret_value(old_items[idx]):
+                resolved_list.append(old_items[idx])
+            elif stripped in masked_map:
+                resolved_list.append(masked_map[stripped])
+            else:
+                resolved_list.append(stripped)
+        return resolved_list
+
+    if isinstance(new_val, str) and isinstance(existing_val, str):
+        if "\n" in new_val or "," in new_val or "\n" in existing_val or "," in existing_val:
+            old_tokens: list[str] = [
+                tok.strip()
+                for tok in re.split(r"[\r\n,]+", existing_val)
+                if tok.strip()
+            ]
+            masked_to_raw = {
+                mask_secret_value(old): old
+                for old in old_tokens
+                if mask_secret_value(old) != "****"
+            }
+            token_idx = 0
+
+            def _resolve_token(stripped_tok: str) -> str:
+                nonlocal token_idx
+                if not stripped_tok:
+                    return ""
+                resolved = stripped_tok
+                if token_idx < len(old_tokens) and stripped_tok == mask_secret_value(old_tokens[token_idx]):
+                    resolved = old_tokens[token_idx]
+                elif stripped_tok in masked_to_raw:
+                    resolved = masked_to_raw[stripped_tok]
+                token_idx += 1
+                return resolved
+
+            merged_lines: list[str] = []
+            for line in new_val.splitlines():
+                if not line.strip():
+                    merged_lines.append(line)
+                elif "," in line:
+                    resolved_parts = [_resolve_token(part.strip()) for part in line.split(",") if part.strip()]
+                    merged_lines.append(", ".join(resolved_parts))
+                else:
+                    merged_lines.append(_resolve_token(line.strip()))
+            return "\n".join(merged_lines)
+
+        if new_val.strip() and new_val.strip() == mask_secret_value(existing_val):
+            return existing_val
+        return new_val
+
+    return new_val
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if getattr(ip_obj, "ipv4_mapped", None) is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    return bool(isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK)
+
+
+def is_blocked_hostname(hostname: str) -> bool:
+    """Return True when a hostname or IP literal targets loopback, link-local, metadata, or private ranges."""
+    host = (hostname or "").lower().strip().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if "%" in host:
+        host = host.split("%", 1)[0]
+
+    if not host:
+        return True
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "::", "metadata", "metadata.google.internal"):
+        return True
+    if host.endswith(".local") or host.endswith(".internal") or host.endswith(".localhost"):
+        return True
+
+    try:
+        ip = ipaddress.ip_address(host)
+        return _is_blocked_ip(ip)
+    except ValueError:
+        pass
+
+    return False
+
+
+def _validate_resolved_dns(hostname: str, port: int) -> None:
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Failed to resolve host '{hostname}': {exc}") from exc
+
+    for info in infos:
+        addr = info[4][0]
+        if "%" in addr:
+            addr = addr.split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if _is_blocked_ip(ip):
+            raise ValueError(
+                f"Blocked base_url host '{hostname}': resolved IP '{addr}' is private or restricted."
+            )
+
+
+def validate_ai_base_url(
+    base_url: str,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate an OpenAI-compatible or download URL against scheme and SSRF restrictions.
+
+    Raises:
+        ValueError: When scheme, userinfo, port, hostname, or resolved IP is unsafe.
+    """
+    cleaned = (base_url or "").strip()
+    if not cleaned:
+        raise ValueError("base_url cannot be empty.")
+
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme '{scheme}'. Only http and https are allowed.")
+
+    if parsed.username or parsed.password:
+        raise ValueError("URL credentials (user:pass@) are not allowed.")
+
+    hostname = (parsed.hostname or "").lower().strip()
+    if not hostname:
+        raise ValueError("base_url must contain a valid hostname.")
+
+    try:
+        explicit_port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid URL port: {exc}") from exc
+
+    if is_blocked_hostname(hostname):
+        is_explicit_loopback = hostname in ("localhost", "127.0.0.1", "::1")
+        if allow_local_llm and is_explicit_loopback and explicit_port in LOCAL_LLM_ALLOWED_PORTS:
+            return cleaned
+        raise ValueError(
+            f"Blocked base_url host '{hostname}': private, link-local, metadata, and unauthorized loopback addresses are rejected."
+        )
+
+    if resolve_dns:
+        effective_port = explicit_port or (443 if scheme == "https" else 80)
+        _validate_resolved_dns(hostname, effective_port)
+
+    return cleaned
+
+
+def validate_redirect_url(
+    current_url: str,
+    location: str,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate an HTTP redirect target against SSRF rules and HTTPS->HTTP downgrades."""
+    loc = (location or "").strip()
+    if not loc:
+        raise ValueError("Empty HTTP redirect Location header.")
+
+    target = urljoin(current_url, loc)
+    src_scheme = (urlparse(current_url).scheme or "").lower()
+    dst_scheme = (urlparse(target).scheme or "").lower()
+    if src_scheme == "https" and dst_scheme == "http":
+        raise ValueError("Blocked unsafe redirect downgrading HTTPS to HTTP.")
+
+    return validate_ai_base_url(
+        target,
+        allow_local_llm=allow_local_llm,
+        resolve_dns=resolve_dns,
+    )
+
+
+def assert_safe_redirect(
+    response: Any,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str | None:
+    """Check an httpx response for a redirect and validate its Location target if present."""
+    status = getattr(response, "status_code", 0)
+    if status not in (301, 302, 303, 307, 308):
+        return None
+    headers = getattr(response, "headers", {}) or {}
+    location = headers.get("location") or headers.get("Location") or ""
+    request_url = str(getattr(response, "url", "") or getattr(getattr(response, "request", None), "url", "") or "")
+    return validate_redirect_url(
+        request_url,
+        location,
+        allow_local_llm=allow_local_llm,
+        resolve_dns=resolve_dns,
+    )

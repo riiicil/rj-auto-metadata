@@ -41,11 +41,11 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 1: Backend Core, Security, Persistence & On-Demand Tools (`task/backend-core-foundation`) `[PLANNED]`
+### Phase 1: Backend Core, Security, Persistence & On-Demand Tools (`task/backend-core-foundation`) `[IN_PROGRESS]`
 
-#### Sub-Phase 1.1 — `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger` `[PLANNED]`
-- [ ] Implement `backend/app/main.py`, unauthenticated `GET /health`, per-launch `X-Bridge-Token` middleware + WebSocket token validation, `core/security.py` with `validate_ai_base_url` SSRF/redirect/private-IP guard, and date-foldered secret-redacting `core/logger.py` (`logs/YYYY-MM-DD/`); omit GA4 telemetry completely.
-- [ ] Gate: `pytest` passes for `/health`, `401`/`403` bridge auth, SSRF blocked hosts/ports/redirects, and log secret redaction + inline docs updated & committed.
+#### Sub-Phase 1.1 — `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger` `[COMPLETE]`
+- [x] Implement `backend/app/main.py`, unauthenticated `GET /health`, per-launch `X-Bridge-Token` middleware + WebSocket token validation, `core/security.py` with `validate_ai_base_url` SSRF/redirect/private-IP guard, and date-foldered secret-redacting `core/logger.py` (`logs/YYYY-MM-DD/`); omit GA4 telemetry completely.
+- [x] Gate: `pytest` passes for `/health`, `401`/`403` bridge auth, SSRF blocked hosts/ports/redirects, and log secret redaction + inline docs updated & committed.
 
 #### Sub-Phase 1.2 — `feat(db): add SQLite WAL persistence, masked settings API, and crash recovery` `[PLANNED]`
 - [ ] Implement SQLite WAL models (`jobs`, `job_items`, `settings`) in `backend/app/db/`, startup crash recovery resetting stale `running` jobs/items to `interrupted`/`failed`, `GET/PUT /api/settings` with `safeStorage` `enc:v1:...` opaque ciphertext support + masked key responses + opt-in legacy `config.json` importer, dropping dead `processed_cache.json`, `completion_counter`, and cwd fallback writes.

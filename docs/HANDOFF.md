@@ -6,27 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 1 In Progress (Phase 0 Tooling Remediation Complete)
+- **Current Milestone**: Phase 1 In Progress (Sub-Phase 1.1 Complete)
 - **Active Branch**: `task/backend-core-foundation` (branched from `dev` `238450d`)
-- **Latest Commit**: *(this commit)* `fix(repo): align test:backend with .venv and add legacy-baseline extra`
-- **Working Tree**: Clean on Phase 0 remediation commit
-- **Build / Test State**: `.\.venv\Scripts\pytest tests/backend/ tests/api/ -q` (`99 passed`), `git ls-files -i -c --exclude-standard` empty, zero native emoji verified
+- **Latest Commit**: *(this commit)* `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger`
+- **Working Tree**: Clean on Sub-Phase 1.1 commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`132 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 0 (`task/repo-cleanup-governance`) completed all 3 Sub-Phases (`0.1`..`0.3`), applied all owner ADR rulings, and merged cleanly into `dev`:
-- **Sub-Phase 0.1 (`8f35c03`)**: Restored `.gitattributes`, fixed `.gitignore` (root-anchoring `/v[0-9]*/`, `/tools/`, `/installers/`, ignoring `*config*.json` & `safe_storage*.bin`, fixing `src/processing/vector_processing/` match), removed tracked 77 MB `sample_files/` and 94 stale `licenses/` templates, and scaffolded `package.json`, `pnpm-workspace.yaml`, and `backend/pyproject.toml`.
-- **Sub-Phase 0.2 (`d670b7c`)**: Mirrored & adapted `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{DOCS_STYLE,GIT_POLICY,INDEX,ARCHITECTURE,ROADMAP,DECISIONS,CURRENT_STATE,HANDOFF}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, and `docs/agent-logs/2026-11-28.md`.
-- **Sub-Phase 0.3 + Owner Rulings**: Added offline golden-master `pytest` suites (`tests/backend/unit/`, `86 passed`), created local `legacy` archive branch from `main` (`4c9d519`), removed `docs/ANALISYS_REFACTORING.md` & `docs/CODEBASE_ANALYSIS.md` from active branch, switched `LICENSE` to **MIT** (`ADR-007`), locked **Depositphotos 5-column** & **Shutterstock `RJ_AIO_Metadata` 26/19** specs (`ADR-006`), updated `docs/GIT_POLICY.md` release merge sequence (`git push origin dev` + `git branch -d`), and merged into `dev`.
+Phase 1 is underway on `task/backend-core-foundation`:
+- **Phase 0 Remediation (`3133584`)**: Provisioned Python `3.12` `.venv/` via `uv`, updated `package.json` `test:backend`, and added temporary `legacy-baseline` extra in `backend/pyproject.toml`.
+- **Sub-Phase 1.1 *(this commit)***: Implemented `backend/run.py` (Proactor loop + UTF-8 stdio), `backend/app/main.py`, `backend/app/core/config.py`, `backend/app/core/security.py` (`X-Bridge-Token` HTTP `401`/`403` + WS `1008`, `enc:v1:` & masking helpers, `validate_ai_base_url` / redirect / DNS SSRF guard), `backend/app/core/logger.py` (date-foldered `logs/YYYY-MM-DD/`, secret redaction, WS ring buffer), `backend/app/api/health.py` (public `GET /health`, `POST /api/system/shutdown`, `POST /api/system/open-logs`, `WS /ws/jobs`), and `tests/backend/unit/test_core_security_logger.py` (`33` unit tests); GA4 telemetry completely omitted.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Start Phase 1 (`task/backend-core-foundation`)**: Create `git switch -c task/backend-core-foundation dev`.
-2. **Sub-Phase 1.1 (`feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger`)**: Build `backend/app/main.py`, unauthenticated `GET /health`, per-launch `X-Bridge-Token` middleware + WS auth, `core/security.py` SSRF guard (`validate_ai_base_url`, `is_blocked_hostname`), and secret-redacting `core/logger.py` (`logs/YYYY-MM-DD/`); omit GA4 telemetry completely.
+1. **Sub-Phase 1.2 (`feat(db): add SQLite WAL persistence, masked settings API, and crash recovery`)**: Implement `backend/app/db/{models,database}.py` (`jobs`, `job_items`, `settings`), WAL PRAGMAs, `recover_interrupted_jobs()`, `backend/app/schemas/schemas.py`, and `backend/app/api/settings.py` (`GET/PUT /api/settings`, opaque `enc:v1:` + masked key preservation, SSRF validation, opt-in legacy `config.json` importer, dropping dead keys and cwd fallback writes).
+2. **Sub-Phase 1.3 (`feat(tools): add on-demand runtime downloader for ExifTool, Ghostscript, and FFmpeg`)**: Implement `services/dependency_service.py` and `api/system.py` endpoints with SHA-256 verification and `409` download lock.
 3. **Follow Inline Doc Discipline**: Bundle code + tests (`tests/backend/`) + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit (`1 Sub-Phase = 1 Commit`).
 
 ---
@@ -53,7 +52,9 @@ Phase 0 (`task/repo-cleanup-governance`) completed all 3 Sub-Phases (`0.1`..`0.3
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 04 | 2026-11-28 | `dev` | *(merge commit)* | Applied owner rulings (created local `legacy` at `4c9d519`, archived legacy docs, switched `LICENSE` to MIT, locked Depositphotos 5-col & `RJ_AIO_Metadata` Shutterstock 26/19 specs, updated `GIT_POLICY.md`), amended commit `0.3`, and merged `task/repo-cleanup-governance` -> `dev` via `--no-ff` | Phase 1 (`task/backend-core-foundation`), Sub-Phase `1.1` |
+| 06 | 2026-11-28 | `task/backend-core-foundation` | *(this commit)* | Sub-Phase `1.1`: FastAPI core (`run.py`, `main.py`, `config.py`, `security.py`, `logger.py`, `health.py`) + Ruff lint config + `33` unit tests (`132` total passed) | Sub-Phase `1.2`: SQLite WAL persistence, masked settings API & crash recovery |
+| 05 | 2026-11-28 | `task/backend-core-foundation` | `3133584` | Phase 0 remediation: provisioned `.venv` via `uv`, aligned `test:backend`, added `legacy-baseline` extra (`99` passed) | Sub-Phase `1.1`: FastAPI core, auth, SSRF guard, date logger |
+| 04 | 2026-11-28 | `dev` | `238450d` | Applied owner rulings (created local `legacy` at `4c9d519`, archived legacy docs, switched `LICENSE` to MIT, locked Depositphotos 5-col & `RJ_AIO_Metadata` Shutterstock 26/19 specs, updated `GIT_POLICY.md`), amended commit `0.3`, and merged `task/repo-cleanup-governance` -> `dev` via `--no-ff` | Phase 1 (`task/backend-core-foundation`), Sub-Phase `1.1` |
 | 03 | 2026-11-28 | `task/repo-cleanup-governance` | `81bf66f` | Added offline golden-master `pytest` suites in `tests/backend/unit/` covering Adobe Stock 21 / Shutterstock 26+19 categories, 6 platform CSV schemas, and sanitizers (`86 passed`, `13` smoke passed, `0` emoji) | Apply owner ADR/legacy-doc rulings and merge to `dev` |
 | 02 | 2026-11-28 | `task/repo-cleanup-governance` | `d670b7c` | Mirrored RJ governance docs, `DESIGN.md`, v4 `ARCHITECTURE`/`ROADMAP`/`DECISIONS` (`ADR-001`..`ADR-008`), and CSV/ExifTool reference specs (`0` broken links, `0` emoji) | Sub-Phase `0.3`: Golden-master characterization tests in `tests/backend/unit/` |
 | 01 | 2026-11-28 | `task/repo-cleanup-governance` | `8f35c03` | Branched `task/repo-cleanup-governance` from `dev`, added `.gitattributes`, fixed `.gitignore`, removed `sample_files/` & `licenses/`, scaffolded `package.json`, `pnpm-workspace.yaml`, `backend/pyproject.toml` (`13` smoke tests passed) | Sub-Phase `0.2`: Governance docs, `DESIGN.md`, and v4 ADRs |
