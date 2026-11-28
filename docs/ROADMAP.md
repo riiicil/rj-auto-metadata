@@ -10,7 +10,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | :---: | :--- | :--- | :---: |
 | **Phase 0** | `task/repo-cleanup-governance` | Git hygiene, governance suite, `DESIGN.md`, ADRs, platform specs & golden-master baseline tests | `[COMPLETE]` |
 | **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[COMPLETE]` |
-| **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[IN_PROGRESS]` |
+| **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[PLANNED]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[PLANNED]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, Raycast dark shell, Workspace/Results/Settings pages & `node --test` suites | `[PLANNED]` |
@@ -57,15 +57,15 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 2: Universal AI Gateway, Prompt Engine & Sanitizer (`task/ai-gateway-sanitizer`) `[IN_PROGRESS]`
+### Phase 2: Universal AI Gateway, Prompt Engine & Sanitizer (`task/ai-gateway-sanitizer`) `[COMPLETE]`
 
 #### Sub-Phase 2.1 — `feat(ai): build universal OpenAI-compat vision client, catalog filter, and key rotator` `[COMPLETE]`
 - [x] Implement single async vision gateway `core/ai_client.py` + `services/provider_service.py` (`GET /api/providers`, `POST /api/providers/models`, `POST /api/providers/verify-keys`) replacing all 8 `*_api.py` modules and `provider_manager.py`: 8 built-in presets + `Custom`, zero hardcoded fallback model IDs (`MODEL_SELECTION_REQUIRED`), multi-image frame payloads for video, self-healing HTTP `400` parameter retry, `429`/`5xx` `Retry-After` per-key cooldown rotation, fast-fail `401`/`402`/`403`/`404`, 4-tier vision model filter, OpenRouter attribution headers, and unified HTTP-code key checker.
 - [x] Gate: Mock-transport `pytest` passes for 400 self-heal, 429 key rotation, 401/404 fast-fail, multi-frame video payload, async key verification, and 4-tier `/models` filtering + inline docs updated & committed.
 
-#### Sub-Phase 2.2 — `feat(ai): port AIO prompt engine, sanitizer, and case-insensitive JSON normalizer` `[PLANNED]`
-- [ ] Port prompt engine and sanitizer into `core/ai_prompt.py` & `core/sanitizer.py`: wire all Advanced prompt controls end-to-end (`hint`, `custom_instruction`, `inject_keywords`, `title_min_words`, `title_max_chars`, `desc_min_words`, `desc_max_chars`, `keyword_count`), fix `'Sports/Recreaction'` typo, add case-insensitive JSON key normalization + fence/reasoning/partial-JSON salvage, word-boundary `smartClamp` (fixing early-period truncation), trademark/spam/Vecteezy-only keyword filters, case-insensitive tag dedup, and Unicode+Windows-reserved-name filename sanitizer.
-- [ ] Gate: `pytest` passes for prompt override wiring, malformed/capitalized JSON parsing, `smartClamp`, trademark/Vecteezy filters, and reserved Windows filenames (`CON`/`NUL`) + inline docs updated & committed.
+#### Sub-Phase 2.2 — `feat(ai): port AIO prompt engine, sanitizer, and case-insensitive JSON normalizer` `[COMPLETE]`
+- [x] Port prompt engine and sanitizer into `core/ai_prompt.py` & `core/sanitizer.py`: wire all Advanced prompt controls end-to-end (`hint`, `custom_instruction`, `inject_keywords`, `title_min_words`, `title_max_chars`, `desc_min_words`, `desc_max_chars`, `keyword_count`), fix `'Sports/Recreaction'` typo, add case-insensitive JSON key normalization + fence/reasoning/partial-JSON salvage, word-boundary `smartClamp` (fixing early-period truncation), trademark/spam/Vecteezy-only keyword filters, case-insensitive tag dedup, and Unicode+Windows-reserved-name filename sanitizer.
+- [x] Gate: `pytest` passes for prompt override wiring, malformed/capitalized JSON parsing, `smartClamp`, trademark/Vecteezy filters, and reserved Windows filenames (`CON`/`NUL`) + inline docs updated & committed.
 
 ---
 

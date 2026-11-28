@@ -6,27 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 2, Sub-Phase 2.1 Complete (`task/ai-gateway-sanitizer`)
+- **Current Milestone**: Phase 2 Complete (`task/ai-gateway-sanitizer`, Ready for Owner Review & Merge to `dev`)
 - **Active Branch**: `task/ai-gateway-sanitizer` (branched from `dev` `3795b83`)
-- **Latest Commit**: *(this commit)* `feat(ai): build universal vision client, catalog filter, and rotator`
-- **Working Tree**: Clean on Sub-Phase 2.1 commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`171 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `feat(ai): port prompt engine, sanitizer, and JSON normalizer`
+- **Working Tree**: Clean on Sub-Phase 2.2 commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`186 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 1 verification remediation (`56c8f2b`) and **Sub-Phase 2.1** are complete on `task/ai-gateway-sanitizer`:
+Phase 2 (`task/ai-gateway-sanitizer`) is complete across both Sub-Phases (`2.1` and `2.2`), plus Phase 0-1 verification fixes (`56c8f2b`):
 - **Phase 0-1 Audit Fixes (`56c8f2b`)**: Hardened non-secret `"****"` save behavior in `settings.py`, added legacy `priority` alias (`Details`/`Kualitas`/`Fast`) and blank numeric handling in `import-legacy`, blocked decimal/hex/octal IPv4 literals in `is_blocked_hostname`, enabled `resolve_dns=True` for live tool downloads, and synced `ROADMAP.md` (`158 passed`).
-- **Sub-Phase 2.1 *(this commit)***: Added `backend/app/core/{errors,provider_presets,ai_client}.py`, `backend/app/services/provider_service.py`, `backend/app/api/providers.py` (`GET /api/providers`, `POST /api/providers/models`, `POST /api/providers/verify-keys`), schemas, and `13` offline unit tests (`171` total passed) covering all 9 presets with zero hardcoded models, SSRF/redirect guards, multi-frame video payloads, HTTP `400` self-healing, `Retry-After` key cooldown rotation, fast-fail `401`/`402`/`403`/`404`, and 4-tier catalog filtering.
+- **Sub-Phase 2.1 (`073748a`)**: Implemented `backend/app/core/{errors,provider_presets,ai_client}.py`, `backend/app/services/provider_service.py`, `backend/app/api/providers.py` (`GET /api/providers`, `POST /api/providers/models`, `POST /api/providers/verify-keys`), schemas, and `13` offline tests (`171` total passed).
+- **Sub-Phase 2.2 *(this commit)***: Implemented stateless `PromptConfig` + `build_metadata_prompt()` in `backend/app/core/ai_prompt.py` (all Advanced bounds wired independently, Adobe Stock `1..21`, Shutterstock `26`/`19`, fixed `'Sports/Recreation'` and `'The Arts'`) and `backend/app/core/sanitizer.py` (`extract_and_parse_json` with fence/`<think>`/trailing-comma/partial salvage, `normalize_llm_metadata_keys`, `smart_clamp` avoiding `"Dr."`/`"No."` cuts, Vecteezy-only filetype filter, trademark/spam filters, case-insensitive dedup preserving first case, pre-EXIF `inject_keywords`, and Unicode+Windows-reserved-name `sanitize_filename`) with `15` unit tests (`186` total passed).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Continue on `task/ai-gateway-sanitizer` (Sub-Phase 2.2)**: Port prompt engine and sanitizer into `backend/app/core/ai_prompt.py` and `backend/app/core/sanitizer.py` (`feat(ai): port prompt engine, sanitizer, and JSON normalizer`).
-2. **Keep Inline Doc Cycle**: Bundle Sub-Phase 2.2 code + unit tests + updated `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, and `agent-logs/2026-11-28.md` in one commit.
-3. **Await Owner Merge/Push Approval**: Do not merge to `dev` or push to `origin` without owner confirmation.
+1. **Merge Phase 2 (When Owner Confirms)**: Merge `task/ai-gateway-sanitizer` into `dev` via `git merge --no-ff` following `docs/GIT_POLICY.md`.
+2. **Start Phase 3 (`task/media-metadata-pipeline`)**: Branch from `dev` and implement **Sub-Phase 3.1** (`feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames`).
+3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
 
 ---
 
@@ -52,7 +53,8 @@ Phase 1 verification remediation (`56c8f2b`) and **Sub-Phase 2.1** are complete 
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 10 | 2026-11-28 | `task/ai-gateway-sanitizer` | *(this commit)* | Phase 0-1 verification fixes (`56c8f2b`) + Sub-Phase `2.1`: universal async vision client, 4-tier filter, `Retry-After` rotator, `/api/providers/*` (`171` passed) | Sub-Phase `2.2`: prompt engine, sanitizer, JSON normalizer |
+| 11 | 2026-11-28 | `task/ai-gateway-sanitizer` | *(this commit)* | Sub-Phase `2.2`: stateless `ai_prompt.py`, `sanitizer.py` (JSON normalizer/salvage, `smart_clamp`, Vecteezy/trademark filters, reserved filenames) (`186` passed) | Owner review & merge `-> dev`, then Phase 3 (`task/media-metadata-pipeline`) |
+| 10 | 2026-11-28 | `task/ai-gateway-sanitizer` | `073748a` | Phase 0-1 verification fixes (`56c8f2b`) + Sub-Phase `2.1`: universal async vision client, 4-tier filter, `Retry-After` rotator, `/api/providers/*` (`171` passed) | Sub-Phase `2.2`: prompt engine, sanitizer, JSON normalizer |
 | 09 | 2026-11-28 | `task/backend-core-foundation` -> `dev` | `07e41d1` | Added `tools_manifest.json` (`ExifTool 13.64`, `Ghostscript 10.08.0` `.exe`, `FFmpeg` `sha256_url`), silent GS Option A installer, legacy import clamping, and single-line commit policy (`149` passed); merged `-> dev` (`3795b83`) | Phase 2 (`task/ai-gateway-sanitizer`), Sub-Phase `2.1` |
 | 08 | 2026-11-28 | `task/backend-core-foundation` | `5715d07` | Sub-Phase `1.3`: On-demand runtime tool downloader (`ExifTool`, `Ghostscript`, `FFmpeg`), PATH/AppData discovery, SHA-256 + Zip Slip + SSRF checks, `409` lock (`146` passed) | Owner review & merge `task/backend-core-foundation` -> `dev`, then Phase 2 (`task/ai-gateway-sanitizer`) |
 | 07 | 2026-11-28 | `task/backend-core-foundation` | `a99f208` | Sub-Phase `1.2`: SQLite WAL (`jobs`, `job_items`, `settings`), masked `/api/settings` + opaque `enc:v1:`, crash recovery & legacy importer (`138` passed) | Sub-Phase `1.3`: On-demand downloader for ExifTool, Ghostscript & FFmpeg |
