@@ -12,7 +12,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[COMPLETE]` |
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
-| **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[PLANNED]` |
+| **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, Raycast dark shell, Workspace/Results/Settings pages & `node --test` suites | `[PLANNED]` |
 | **Phase 6** | `task/packaging-release-v4` | `dev`/`app`/`build` PowerShell scripts, PyInstaller + `electron-builder`, legacy removal, `THIRD_PARTY_LICENSES.md` & v4.0.0 release | `[PLANNED]` |
 
@@ -85,15 +85,15 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[PLANNED]`
+### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[IN_PROGRESS]`
 
-#### Sub-Phase 4.1 — `feat(queue): implement Curator-style job queue, non-destructive pipeline, and circuit breaker` `[PLANNED]`
-- [ ] Implement `services/queue_service.py` + `services/pipeline_service.py` replacing `batch_processing.py` and `stop_flag.py`: typed `ItemStatus` enum (`pending`/`running`/`completed`/`failed`/`skipped`/`cancelled`), non-destructive copy default (opt-in `"Move/Delete originals"` only after verified file + DB + CSV commit), 3-consecutive-failure & fatal-auth circuit breaker, two-stage Graceful/Force Stop cancelling `asyncio` tasks + child processes cleanly, and partial retry of failed items.
-- [ ] Gate: `pytest` verifies circuit breaker trip after 3 consecutive/fatal errors, graceful vs force stop status accounting, non-destructive default, and partial retry + inline docs updated & committed.
+#### Sub-Phase 4.1 — `feat(queue): implement Curator-style job queue, non-destructive pipeline, and circuit breaker` `[COMPLETE]`
+- [x] Implement `services/queue_service.py` + `services/pipeline_service.py` replacing `batch_processing.py` and `stop_flag.py`: typed `ItemStatus` enum (`pending`/`running`/`completed`/`failed`/`skipped`/`cancelled`), non-destructive copy default (opt-in `"Move/Delete originals"` only after verified file + DB + CSV commit), 3-consecutive-failure & fatal-auth circuit breaker, two-stage Graceful/Force Stop cancelling `asyncio` tasks + child processes cleanly, and partial retry of failed items.
+- [x] Gate: `pytest` verifies circuit breaker trip after 3 consecutive/fatal errors, graceful vs force stop status accounting, non-destructive default, and partial retry + inline docs updated & committed.
 
-#### Sub-Phase 4.2 — `feat(api): wire jobs, assets, folder validation, and WebSocket progress stream` `[PLANNED]`
-- [ ] Implement FastAPI routers (`jobs`, `assets`, `exports`, `system/validate-folders` with output writability + media inventory preflight) and `WS /ws/jobs` streaming structured per-file state transitions, progress counts, logs, and circuit-breaker alerts; add end-to-end mocked backend integration tests.
-- [ ] Gate: Full `pytest tests/backend/` (unit + integration) passes 0 failures with 0 live network calls + inline docs updated & committed.
+#### Sub-Phase 4.2 — `feat(api): wire jobs, assets, folder validation, and WebSocket progress stream` `[COMPLETE]`
+- [x] Implement FastAPI routers (`jobs`, `assets`, `exports`, `system/validate-folders` with output writability + media inventory preflight) and `WS /ws/jobs` streaming structured per-file state transitions, progress counts, logs, and circuit-breaker alerts; add end-to-end mocked backend integration tests.
+- [x] Gate: Full `pytest tests/backend/` (unit + integration) passes 0 failures with 0 live network calls + inline docs updated & committed.
 
 ---
 

@@ -412,7 +412,7 @@ def rasterize_svg_to_vision_jpg(
             background="#ffffff",
             resources_dir=None,
         )
-    except ValueError as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         raise MediaPrepError(
             f"Failed to rasterize SVG '{src.name}': {exc}",
             code="SVG_RASTER_FAILED",

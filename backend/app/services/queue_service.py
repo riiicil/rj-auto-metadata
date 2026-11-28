@@ -1,0 +1,1286 @@
+"""Curator-style supervised job queue with circuit breaker, two-stage stop, and partial retry."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import tempfile
+import threading
+import uuid
+from collections.abc import Callable, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from sqlmodel import Session, select
+
+from app.api.settings import load_merged_settings
+from app.core.ai_client import AsyncAiClient, is_allowed_local_llm_url
+from app.core.errors import AiClientError
+from app.core.logger import emit_job_event, emit_log, emit_system_log
+from app.core.provider_presets import resolve_provider_base_url
+from app.core.security import mask_settings_secrets, validate_ai_base_url
+from app.db.database import get_engine
+from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
+from app.schemas.schemas import AppSettingsSchema, format_utc_iso
+from app.services.csv_service import CsvExportResult, export_job_csvs
+from app.services.dependency_service import get_tool_path
+from app.services.exif_service import ExifToolWorker
+from app.services.media_prep_service import (
+    SUPPORTED_MEDIA_EXTENSIONS,
+    classify_media_type,
+    job_temp_dir,
+)
+from app.services.pipeline_service import (
+    PipelineConfig,
+    PipelineItemResult,
+    build_pipeline_config,
+    is_exif_verified_for_source_cleanup,
+    process_single_asset,
+)
+
+
+class QueueError(RuntimeError):
+    """Base error raised by QueueService operations."""
+
+    def __init__(self, message: str, *, code: str = "QUEUE_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class JobNotFoundError(QueueError):
+    """Raised when a requested job ID does not exist."""
+
+    def __init__(self, job_id: int) -> None:
+        super().__init__(f"Job {job_id} not found.", code="JOB_NOT_FOUND")
+
+
+class JobConflictError(QueueError):
+    """Raised when starting or modifying a job violates the exclusive active-batch lock."""
+
+
+class JobValidationError(QueueError):
+    """Raised when pre-flight job creation or retry validation fails."""
+
+
+def discover_media_files(
+    input_dir: Path | str,
+    *,
+    recursive: bool = False,
+) -> tuple[list[Path], dict[str, Any]]:
+    """Scan ``input_dir`` deterministically and summarize supported media counts."""
+    root = Path(input_dir)
+    if not root.is_dir():
+        raise JobValidationError(
+            f"Input directory does not exist or is not a folder: {input_dir}",
+            code="INPUT_DIR_NOT_FOUND",
+        )
+
+    iterator = root.rglob("*") if recursive else root.iterdir()
+    candidates = sorted(
+        (p for p in iterator if p.is_file()),
+        key=lambda p: str(p).casefold(),
+    )
+
+    supported: list[Path] = []
+    images = 0
+    vectors = 0
+    videos = 0
+    unsupported = 0
+    by_extension: dict[str, int] = {}
+    requires_ghostscript = False
+    requires_ffmpeg = False
+
+    for path in candidates:
+        ext = path.suffix.lower()
+        media_type = classify_media_type(path)
+        if media_type == "unsupported":
+            unsupported += 1
+            continue
+        supported.append(path)
+        by_extension[ext] = by_extension.get(ext, 0) + 1
+        if media_type == "image":
+            images += 1
+        elif media_type == "vector":
+            vectors += 1
+            if ext in (".eps", ".ai"):
+                requires_ghostscript = True
+        elif media_type == "video":
+            videos += 1
+            requires_ffmpeg = True
+
+    inventory = {
+        "total_files": len(candidates),
+        "supported_files": len(supported),
+        "images": images,
+        "vectors": vectors,
+        "videos": videos,
+        "unsupported": unsupported,
+        "by_extension": by_extension,
+        "requires_ghostscript": requires_ghostscript,
+        "requires_ffmpeg": requires_ffmpeg,
+    }
+    return supported, inventory
+
+
+def probe_dir_writable(output_dir: Path | str) -> tuple[bool, str | None]:
+    """Verify ``output_dir`` (or nearest existing ancestor) is actually writable."""
+    raw = str(output_dir or "").strip()
+    if not raw:
+        return False, "Output directory cannot be empty."
+
+    target = Path(raw)
+    if target.exists() and not target.is_dir():
+        return False, f"Output path is an existing file, not a directory: {raw}"
+
+    probe_dir = target
+    while not probe_dir.exists():
+        parent = probe_dir.parent
+        if parent == probe_dir:
+            return False, f"Output directory parent does not exist: {raw}"
+        probe_dir = parent
+
+    if not probe_dir.is_dir():
+        return False, f"Output ancestor is not a directory: {probe_dir}"
+
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=".rjam_write_probe_", dir=str(probe_dir))
+        tmp_path = Path(tmp_name)
+        try:
+            os.write(fd, b"1")
+        finally:
+            os.close(fd)
+        return True, None
+    except OSError as exc:
+        return False, f"Output directory is not writable ({raw}): {exc}"
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+@dataclass
+class _ActiveJobRuntime:
+    job_id: int
+    job_uid: str
+    label: str
+    graceful_stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    force_cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    stop_mode: str | None = None
+    runner_task: asyncio.Task[Any] | None = None
+    exif_worker: ExifToolWorker | None = None
+    settings_override: dict[str, Any] | None = None
+    breaker_tripped: bool = False
+    breaker_reason: str = ""
+    consecutive_failures: int = 0
+
+
+def recompute_job_rollup(
+    session: Session,
+    job_id: int,
+    *,
+    stopping: bool = False,
+    stopped: bool = False,
+    interrupted: bool = False,
+    breaker_tripped: bool = False,
+) -> Job | None:
+    """Recompute and persist ``Job`` counters + status from authoritative ``JobItem`` rows."""
+    job = session.get(Job, job_id)
+    if job is None:
+        return None
+    items = session.exec(select(JobItem).where(JobItem.job_id == job_id)).all()
+    statuses = [it.status for it in items]
+    rollup_status, counts = compute_job_rollup(
+        statuses,
+        stopping=stopping,
+        stopped=stopped,
+        interrupted=interrupted,
+        breaker_tripped=breaker_tripped,
+    )
+    job.total_items = counts["total_items"]
+    job.completed_items = counts["completed_items"]
+    job.failed_items = counts["failed_items"]
+    job.skipped_items = counts["skipped_items"]
+    job.cancelled_items = counts["cancelled_items"]
+    job.status = rollup_status
+    job.updated_at = utc_now()
+    session.add(job)
+    return job
+
+
+class QueueService:
+    """Supervised SQLite-backed batch queue with circuit breaker and two-stage stop."""
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        ai_client_factory: Callable[[PipelineConfig], AsyncAiClient] | None = None,
+        exiftool_worker_factory: Callable[[str | None], ExifToolWorker] | None = None,
+        consecutive_failure_threshold: int = 3,
+        max_auto_retries: int = 1,
+        sleep_fn: Callable[[float, asyncio.Event | None], Any] | None = None,
+    ) -> None:
+        self._transport = transport
+        self._ai_client_factory = ai_client_factory
+        self._exiftool_worker_factory = exiftool_worker_factory
+        self._consecutive_failure_threshold = max(1, int(consecutive_failure_threshold))
+        self._max_auto_retries = max(0, int(max_auto_retries))
+        self._sleep_fn = sleep_fn
+        self._active_runtime: _ActiveJobRuntime | None = None
+        self._state_lock = threading.Lock()
+
+    @property
+    def active_job_id(self) -> int | None:
+        with self._state_lock:
+            if self._active_runtime is None:
+                return None
+            task = self._active_runtime.runner_task
+            if task is not None and task.done():
+                return None
+            return self._active_runtime.job_id
+
+    @property
+    def is_running(self) -> bool:
+        return self.active_job_id is not None
+
+    def _build_ai_client(self, config: PipelineConfig) -> AsyncAiClient:
+        if self._ai_client_factory is not None:
+            return self._ai_client_factory(config)
+        return AsyncAiClient(
+            provider=config.provider,
+            model=config.model,
+            base_url=config.custom_base_url,
+            api_keys=config.api_keys,
+            timeout=config.ai_timeout_seconds,
+            transport=self._transport,
+            sleep_fn=self._sleep_fn,
+        )
+
+    def _assert_no_active_job(self) -> None:
+        active_id = self.active_job_id
+        if active_id is not None:
+            raise JobConflictError(
+                f"Another batch job (#{active_id}) is already running.",
+                code="JOB_ALREADY_RUNNING",
+            )
+        with Session(get_engine()) as session:
+            running_db = session.exec(
+                select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
+            ).first()
+            if running_db is not None:
+                raise JobConflictError(
+                    f"Another batch job (#{running_db.id}) is currently marked {running_db.status}.",
+                    code="JOB_ALREADY_RUNNING",
+                )
+
+    def create_job(
+        self,
+        input_dir: str,
+        output_dir: str,
+        *,
+        settings_override: dict[str, Any] | None = None,
+        label: str | None = None,
+        recursive: bool = False,
+        file_paths: Sequence[Path | str] | None = None,
+    ) -> Job:
+        """Create a persisted ``Job`` and ``JobItem`` rows without starting AI dispatch."""
+        in_str = str(input_dir or "").strip()
+        out_str = str(output_dir or "").strip()
+        if not in_str:
+            raise JobValidationError("Input directory cannot be empty.", code="INPUT_DIR_EMPTY")
+
+        writable, write_err = probe_dir_writable(out_str)
+        if not writable:
+            raise JobValidationError(write_err or "Output directory is not writable.", code="OUTPUT_NOT_WRITABLE")
+
+        if file_paths is not None:
+            discovered = [Path(p) for p in file_paths if Path(p).is_file()]
+        else:
+            discovered, _inventory = discover_media_files(in_str, recursive=recursive)
+
+        if not discovered:
+            raise JobValidationError(
+                f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in '{in_str}'.",
+                code="NO_MEDIA_FILES",
+            )
+
+        with Session(get_engine()) as session:
+            base_settings = load_merged_settings(session, decrypt=True)
+            merged_settings = deepcopy(base_settings)
+            if settings_override:
+                for key, val in settings_override.items():
+                    if val is not None and key in AppSettingsSchema.model_fields:
+                        merged_settings[key] = val
+
+            validated_settings = AppSettingsSchema.model_validate(
+                {**merged_settings, "input_dir": in_str, "output_dir": out_str}
+            ).model_dump()
+            # Never store plaintext or reversible API keys in Job.settings_snapshot_json.
+            redacted_snapshot = mask_settings_secrets(validated_settings)
+            cfg = build_pipeline_config(validated_settings, input_dir=in_str, output_dir=out_str)
+
+            job_uid = uuid.uuid4().hex
+            job_label = (label or Path(in_str).name or "batch").strip() or "batch"
+            job = Job(
+                job_uid=job_uid,
+                label=job_label,
+                input_dir=str(Path(in_str)),
+                output_dir=str(Path(out_str)),
+                provider=cfg.provider,
+                model=cfg.model,
+                status=JobStatus.PENDING,
+                total_items=len(discovered),
+                settings_snapshot_json=json.dumps(redacted_snapshot),
+            )
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            assert job.id is not None
+
+            for asset_path in discovered:
+                media_type = classify_media_type(asset_path)
+                session.add(
+                    JobItem(
+                        job_id=job.id,
+                        source_path=str(asset_path),
+                        filename=asset_path.name,
+                        extension=asset_path.suffix.lower(),
+                        media_type=media_type,
+                        status=ItemStatus.PENDING,
+                    )
+                )
+            session.commit()
+            session.refresh(job)
+            return job
+
+    def start_job(
+        self,
+        job_id: int,
+        *,
+        settings_override: dict[str, Any] | None = None,
+    ) -> asyncio.Task[Job]:
+        """Schedule ``run_job(job_id)`` on the active event loop under the single-job lock."""
+        with self._state_lock:
+            if self._active_runtime is not None:
+                task = self._active_runtime.runner_task
+                if task is not None and not task.done():
+                    raise JobConflictError(
+                        f"Another batch job (#{self._active_runtime.job_id}) is already running.",
+                        code="JOB_ALREADY_RUNNING",
+                    )
+
+        with Session(get_engine()) as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+            if job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
+                raise JobConflictError(
+                    f"Job #{job_id} is already {job.status}.",
+                    code="JOB_ALREADY_RUNNING",
+                )
+            runtime = _ActiveJobRuntime(
+                job_id=job_id,
+                job_uid=job.job_uid,
+                label=job.label,
+                settings_override=dict(settings_override) if settings_override else None,
+            )
+
+        with self._state_lock:
+            self._active_runtime = runtime
+            task = asyncio.create_task(self.run_job(job_id, _runtime=runtime))
+            runtime.runner_task = task
+            return task
+
+    def _load_effective_config(
+        self,
+        job: Job,
+        *,
+        settings_override: dict[str, Any] | None = None,
+    ) -> PipelineConfig:
+        try:
+            snapshot = json.loads(job.settings_snapshot_json or "{}")
+            if not isinstance(snapshot, dict):
+                snapshot = {}
+        except (ValueError, TypeError):
+            snapshot = {}
+
+        with Session(get_engine()) as session:
+            live_decrypted = load_merged_settings(session, decrypt=True)
+
+        merged = deepcopy(live_decrypted)
+        for key, val in snapshot.items():
+            # Keep live decrypted secrets rather than masked placeholders from snapshot.
+            if key == "api_keys_by_provider":
+                continue
+            merged[key] = val
+
+        if settings_override:
+            for key, val in settings_override.items():
+                if val is not None:
+                    merged[key] = val
+
+        if job.provider:
+            merged["provider"] = job.provider
+        if job.model:
+            merged["model"] = job.model
+        return build_pipeline_config(
+            merged,
+            input_dir=job.input_dir,
+            output_dir=job.output_dir,
+        )
+
+    def _emit_job_progress(self, job: Job) -> None:
+        done = job.completed_items + job.failed_items + job.skipped_items + job.cancelled_items
+        pct = round((done / job.total_items) * 100.0, 1) if job.total_items > 0 else 100.0
+        emit_job_event(
+            "jobs",
+            {
+                "type": "job_progress",
+                "job_id": job.id,
+                "job_uid": job.job_uid,
+                "status": job.status.value,
+                "total_items": job.total_items,
+                "completed_items": job.completed_items,
+                "failed_items": job.failed_items,
+                "skipped_items": job.skipped_items,
+                "cancelled_items": job.cancelled_items,
+                "progress_pct": pct,
+                "timestamp": format_utc_iso(utc_now()),
+            },
+        )
+
+    def _emit_item_update(self, job_uid: str, item: JobItem) -> None:
+        emit_job_event(
+            "jobs",
+            {
+                "type": "item_update",
+                "job_id": item.job_id,
+                "job_uid": job_uid,
+                "item_id": item.id,
+                "filename": item.filename,
+                "output_path": item.output_path,
+                "media_type": item.media_type,
+                "status": item.status.value,
+                "exif_status": item.exif_status,
+                "retry_count": item.retry_count,
+                "error_code": item.error_code,
+                "error_message": item.error_message,
+                "title": item.title,
+                "adobe_category_id": item.adobe_category_id,
+                "shutterstock_category": item.shutterstock_category,
+                "timestamp": format_utc_iso(utc_now()),
+            },
+        )
+
+    def _preflight_runtime_config(self, config: PipelineConfig) -> tuple[bool, str | None, str | None]:
+        try:
+            resolved_base = resolve_provider_base_url(config.provider, config.custom_base_url)
+            validate_ai_base_url(resolved_base, resolve_dns=False)
+        except AiClientError as exc:
+            return False, exc.code, str(exc)
+        except ValueError as exc:
+            return False, "SSRF_BLOCKED", str(exc)
+
+        if not config.model:
+            return (
+                False,
+                "MODEL_SELECTION_REQUIRED",
+                "Model selection is required. Fetch and select a model in Settings.",
+            )
+
+        if not config.api_keys and not is_allowed_local_llm_url(resolved_base):
+            return (
+                False,
+                "API_KEY_MISSING",
+                f"API key is required for provider: {config.provider}",
+            )
+
+        writable, write_err = probe_dir_writable(config.output_dir)
+        if not writable:
+            return False, "OUTPUT_NOT_WRITABLE", write_err
+
+        return True, None, None
+
+    async def _sleep_interruptible(
+        self,
+        delay_seconds: float,
+        stop_event: asyncio.Event,
+    ) -> None:
+        if delay_seconds <= 0 or stop_event.is_set():
+            return
+        if self._sleep_fn is not None:
+            res = self._sleep_fn(delay_seconds, stop_event)
+            if asyncio.iscoroutine(res):
+                await res
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop_event.wait(), timeout=delay_seconds)
+
+    async def run_job(
+        self,
+        job_id: int,
+        *,
+        settings_override: dict[str, Any] | None = None,
+        _runtime: _ActiveJobRuntime | None = None,
+    ) -> Job:
+        """Execute pending items of ``job_id`` with worker concurrency, breaker, and CSV export."""
+        runtime = _runtime
+        if runtime is None:
+            with self._state_lock:
+                if self._active_runtime is not None and self._active_runtime.job_id != job_id:
+                    task = self._active_runtime.runner_task
+                    if task is not None and not task.done():
+                        raise JobConflictError(
+                            f"Another batch job (#{self._active_runtime.job_id}) is already running.",
+                            code="JOB_ALREADY_RUNNING",
+                        )
+
+        with Session(get_engine()) as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+
+            if runtime is None:
+                runtime = _ActiveJobRuntime(
+                    job_id=job_id,
+                    job_uid=job.job_uid,
+                    label=job.label,
+                    settings_override=dict(settings_override) if settings_override else None,
+                    runner_task=asyncio.current_task(),
+                )
+                with self._state_lock:
+                    self._active_runtime = runtime
+            elif settings_override:
+                runtime.settings_override = dict(settings_override)
+
+            effective_override = runtime.settings_override
+            config = self._load_effective_config(job, settings_override=effective_override)
+
+            job.status = JobStatus.RUNNING
+            job.started_at = job.started_at or utc_now()
+            job.finished_at = None
+            job.error_message = None
+            job.updated_at = utc_now()
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+
+            pending_rows = session.exec(
+                select(JobItem)
+                .where(JobItem.job_id == job_id, JobItem.status == ItemStatus.PENDING)
+                .order_by(JobItem.id)
+            ).all()
+            target_item_ids = [row.id for row in pending_rows if row.id is not None]
+            job_uid = job.job_uid
+            job_label = job.label
+
+        emit_job_event(
+            "jobs",
+            {
+                "type": "job_started",
+                "job_id": job_id,
+                "job_uid": job_uid,
+                "label": job_label,
+                "total_items": len(target_item_ids),
+                "provider": config.provider,
+                "model": config.model,
+                "timestamp": format_utc_iso(utc_now()),
+            },
+        )
+        emit_log(
+            job_uid,
+            f"Started job #{job_id} ({job_label}) with {len(target_item_ids)} pending item(s) using {config.provider} / {config.model or '(none)'}",
+            level="INFO",
+            label=job_label,
+        )
+
+        exif_worker: ExifToolWorker | None = None
+        try:
+            preflight_ok, pre_code, pre_msg = self._preflight_runtime_config(config)
+            if not preflight_ok:
+                runtime.breaker_tripped = True
+                runtime.breaker_reason = f"{pre_code}: {pre_msg}"
+                emit_log(job_uid, f"Preflight failed: {runtime.breaker_reason}", level="ERROR", label=job_label)
+                emit_job_event(
+                    "jobs",
+                    {
+                        "type": "circuit_breaker",
+                        "job_id": job_id,
+                        "job_uid": job_uid,
+                        "fatal": True,
+                        "error_code": pre_code,
+                        "reason": runtime.breaker_reason,
+                        "consecutive_failures": 0,
+                        "timestamp": format_utc_iso(utc_now()),
+                    },
+                )
+                with Session(get_engine()) as session:
+                    now = utc_now()
+                    for idx_pos, item_id in enumerate(target_item_ids):
+                        item = session.get(JobItem, item_id)
+                        if item is None:
+                            continue
+                        item.status = ItemStatus.FAILED if idx_pos == 0 else ItemStatus.CANCELLED
+                        item.error_code = pre_code if idx_pos == 0 else "CIRCUIT_BREAKER_OPEN"
+                        item.error_message = pre_msg if idx_pos == 0 else runtime.breaker_reason
+                        item.finished_at = now
+                        item.updated_at = now
+                        session.add(item)
+                    job_obj = recompute_job_rollup(session, job_id, breaker_tripped=True)
+                    if job_obj is not None:
+                        job_obj.status = JobStatus.FAILED
+                        job_obj.error_message = runtime.breaker_reason
+                        job_obj.finished_at = now
+                        session.add(job_obj)
+                    session.commit()
+                    if job_obj is not None:
+                        session.refresh(job_obj)
+                        self._emit_job_progress(job_obj)
+                        emit_job_event(
+                            "jobs",
+                            {
+                                "type": "job_finished",
+                                "job_id": job_id,
+                                "job_uid": job_uid,
+                                "status": job_obj.status.value,
+                                "error_message": job_obj.error_message,
+                                "timestamp": format_utc_iso(now),
+                            },
+                        )
+                        return job_obj
+                raise JobNotFoundError(job_id)
+
+            ai_client = self._build_ai_client(config)
+            if config.embedding_enabled:
+                resolved_exif = (config.exiftool_path or get_tool_path("exiftool") or "").strip()
+                if resolved_exif:
+                    exif_worker = (
+                        self._exiftool_worker_factory(resolved_exif)
+                        if self._exiftool_worker_factory is not None
+                        else ExifToolWorker(exiftool_path=resolved_exif)
+                    )
+                    runtime.exif_worker = exif_worker
+
+            reserved_paths: set[Path] = set()
+            path_lock = threading.Lock()
+            breaker_lock = asyncio.Lock()
+            work_queue: asyncio.Queue[int] = asyncio.Queue()
+            local_retries: dict[int, int] = {}
+
+            for iid in target_item_ids:
+                work_queue.put_nowait(iid)
+
+            with job_temp_dir(job_uid) as work_dir:
+
+                async def _process_item_id(item_id: int, worker_slot: int) -> None:
+                    with Session(get_engine()) as session:
+                        item = session.get(JobItem, item_id)
+                        if item is None or item.status != ItemStatus.PENDING:
+                            return
+                        item.status = ItemStatus.RUNNING
+                        item.started_at = item.started_at or utc_now()
+                        item.updated_at = utc_now()
+                        session.add(item)
+                        session.commit()
+                        session.refresh(item)
+                        source_path = Path(item.source_path)
+                        filename = item.filename
+                        self._emit_item_update(job_uid, item)
+
+                    asset_task = asyncio.create_task(
+                        process_single_asset(
+                            source_path,
+                            config=config,
+                            ai_client=ai_client,
+                            job_work_dir=work_dir,
+                            force_cancel_event=runtime.force_cancel_event,
+                            exif_worker=exif_worker,
+                            reserved_paths=reserved_paths,
+                            path_lock=path_lock,
+                            request_index=worker_slot + item_id,
+                        )
+                    )
+                    force_wait_task = asyncio.create_task(runtime.force_cancel_event.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            {asset_task, force_wait_task},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if asset_task in done:
+                            result = await asset_task
+                        else:
+                            # Give cooperative subprocess cleanup a short grace window, then force cancel.
+                            with contextlib.suppress(TimeoutError):
+                                await asyncio.wait_for(asyncio.shield(asset_task), timeout=0.25)
+                            if asset_task.done():
+                                result = await asset_task
+                            else:
+                                asset_task.cancel()
+                                with contextlib.suppress(asyncio.CancelledError, Exception):
+                                    await asset_task
+                                cancel_code = (
+                                    "CIRCUIT_BREAKER_OPEN"
+                                    if runtime.breaker_tripped
+                                    else "FORCE_STOPPED"
+                                )
+                                cancel_msg = (
+                                    runtime.breaker_reason
+                                    if runtime.breaker_tripped
+                                    else "Cancelled by Force Stop."
+                                )
+                                result = PipelineItemResult(
+                                    status=ItemStatus.CANCELLED,
+                                    error_code=cancel_code,
+                                    error_message=cancel_msg,
+                                )
+                    finally:
+                        if not force_wait_task.done():
+                            force_wait_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await force_wait_task
+
+                    if result.status == ItemStatus.FAILED and not result.is_fatal:
+                        attempts_used = local_retries.get(item_id, 0)
+                        can_auto_retry = (
+                            config.auto_retry
+                            and attempts_used < self._max_auto_retries
+                            and not runtime.graceful_stop_event.is_set()
+                            and not runtime.force_cancel_event.is_set()
+                            and not runtime.breaker_tripped
+                        )
+                        if can_auto_retry:
+                            local_retries[item_id] = attempts_used + 1
+                            with Session(get_engine()) as session:
+                                item = session.get(JobItem, item_id)
+                                if item is not None:
+                                    item.status = ItemStatus.PENDING
+                                    item.retry_count += 1
+                                    item.error_code = result.error_code
+                                    item.error_message = result.error_message
+                                    item.updated_at = utc_now()
+                                    session.add(item)
+                                    session.commit()
+                                    session.refresh(item)
+                                    self._emit_item_update(job_uid, item)
+                            emit_log(
+                                job_uid,
+                                f"Retrying '{filename}' automatically after {result.error_code} (retry #{local_retries[item_id]})",
+                                level="WARNING",
+                                label=job_label,
+                            )
+                            work_queue.put_nowait(item_id)
+                            return
+
+                    # Check circuit breaker state and persist final item outcome.
+                    trip_payload: dict[str, Any] | None = None
+                    if result.status == ItemStatus.COMPLETED:
+                        async with breaker_lock:
+                            runtime.consecutive_failures = 0
+                    elif result.status == ItemStatus.FAILED:
+                        async with breaker_lock:
+                            runtime.consecutive_failures += 1
+                            should_trip = (
+                                result.is_fatal
+                                or runtime.consecutive_failures >= self._consecutive_failure_threshold
+                            )
+                            if should_trip and not runtime.breaker_tripped:
+                                runtime.breaker_tripped = True
+                                runtime.breaker_reason = (
+                                    f"Fatal error ({result.error_code}): {result.error_message}"
+                                    if result.is_fatal
+                                    else f"Circuit breaker tripped after {runtime.consecutive_failures} consecutive failures (last: {result.error_code})"
+                                )
+                                runtime.graceful_stop_event.set()
+                                runtime.force_cancel_event.set()
+                                trip_payload = {
+                                    "type": "circuit_breaker",
+                                    "job_id": job_id,
+                                    "job_uid": job_uid,
+                                    "fatal": result.is_fatal,
+                                    "error_code": result.error_code,
+                                    "reason": runtime.breaker_reason,
+                                    "consecutive_failures": runtime.consecutive_failures,
+                                    "timestamp": format_utc_iso(utc_now()),
+                                }
+
+                    with Session(get_engine()) as session:
+                        item = session.get(JobItem, item_id)
+                        if item is not None:
+                            now = utc_now()
+                            item.status = result.status
+                            item.output_path = result.output_path
+                            item.title = result.title
+                            item.description = result.description
+                            item.keywords_json = json.dumps(list(result.keywords))
+                            item.adobe_category_id = result.adobe_category_id
+                            item.shutterstock_category = result.shutterstock_category
+                            item.exif_status = result.exif_status
+                            item.error_code = result.error_code
+                            item.error_message = result.error_message
+                            item.finished_at = now
+                            item.updated_at = now
+                            session.add(item)
+                            job_row = recompute_job_rollup(
+                                session,
+                                job_id,
+                                stopping=(runtime.stop_mode is not None and not runtime.breaker_tripped),
+                                stopped=(runtime.stop_mode is not None and not runtime.breaker_tripped),
+                                breaker_tripped=runtime.breaker_tripped,
+                            )
+                            session.commit()
+                            session.refresh(item)
+                            self._emit_item_update(job_uid, item)
+                            if job_row is not None:
+                                session.refresh(job_row)
+                                self._emit_job_progress(job_row)
+
+                    if result.status == ItemStatus.COMPLETED:
+                        emit_log(
+                            job_uid,
+                            f"Completed '{filename}' (exif={result.exif_status})",
+                            level="INFO",
+                            label=job_label,
+                        )
+                    elif result.status == ItemStatus.FAILED:
+                        emit_log(
+                            job_uid,
+                            f"Failed '{filename}' [{result.error_code}]: {result.error_message}",
+                            level="ERROR",
+                            label=job_label,
+                        )
+                    elif result.status == ItemStatus.CANCELLED:
+                        emit_log(
+                            job_uid,
+                            f"Cancelled '{filename}': {result.error_message}",
+                            level="WARNING",
+                            label=job_label,
+                        )
+
+                    if trip_payload is not None:
+                        emit_log(job_uid, runtime.breaker_reason, level="ERROR", label=job_label)
+                        emit_job_event("jobs", trip_payload)
+
+                async def _worker_loop(worker_slot: int) -> None:
+                    while True:
+                        if (
+                            runtime.graceful_stop_event.is_set()
+                            or runtime.force_cancel_event.is_set()
+                            or runtime.breaker_tripped
+                        ):
+                            return
+                        try:
+                            item_id = work_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            return
+
+                        try:
+                            await _process_item_id(item_id, worker_slot)
+                        finally:
+                            work_queue.task_done()
+
+                        if (
+                            config.delay_seconds > 0.0
+                            and not work_queue.empty()
+                            and not runtime.graceful_stop_event.is_set()
+                            and not runtime.force_cancel_event.is_set()
+                            and not runtime.breaker_tripped
+                        ):
+                            await self._sleep_interruptible(
+                                config.delay_seconds,
+                                runtime.graceful_stop_event,
+                            )
+
+                worker_count = max(1, min(config.workers, len(target_item_ids) or 1))
+                workers = [asyncio.create_task(_worker_loop(slot)) for slot in range(worker_count)]
+                await asyncio.gather(*workers)
+
+            # Mark any untouched PENDING items from this run as CANCELLED when stopped or breaker-tripped.
+            cancelled_reason_code = (
+                "CIRCUIT_BREAKER_OPEN"
+                if runtime.breaker_tripped
+                else ("FORCE_STOPPED" if runtime.stop_mode == "force" else "STOPPED_BY_USER")
+            )
+            cancelled_reason_msg = (
+                runtime.breaker_reason
+                if runtime.breaker_tripped
+                else (
+                    "Cancelled by Force Stop."
+                    if runtime.stop_mode == "force"
+                    else "Cancelled by Graceful Stop before execution."
+                )
+            )
+            if target_item_ids:
+                with Session(get_engine()) as session:
+                    now = utc_now()
+                    remaining_items = session.exec(
+                        select(JobItem).where(
+                            JobItem.job_id == job_id,
+                            JobItem.id.in_(target_item_ids),
+                            JobItem.status.in_((ItemStatus.PENDING, ItemStatus.RUNNING)),
+                        )
+                    ).all()
+                    for rem in remaining_items:
+                        rem.status = ItemStatus.CANCELLED
+                        rem.error_code = cancelled_reason_code
+                        rem.error_message = cancelled_reason_msg
+                        rem.finished_at = now
+                        rem.updated_at = now
+                        session.add(rem)
+                    if remaining_items:
+                        session.commit()
+                        for rem in remaining_items:
+                            session.refresh(rem)
+                            self._emit_item_update(job_uid, rem)
+
+            # Export CSVs from SQLite completed items when at least one item completed.
+            csv_result: CsvExportResult | None = None
+            completed_count = 0
+            with Session(get_engine()) as session:
+                completed_count = len(
+                    session.exec(
+                        select(JobItem).where(
+                            JobItem.job_id == job_id,
+                            JobItem.status == ItemStatus.COMPLETED,
+                        )
+                    ).all()
+                )
+                if completed_count > 0:
+                    csv_result = export_job_csvs(
+                        session,
+                        job_id,
+                        config.output_dir,
+                        auto_category=config.auto_category,
+                        max_keywords=config.keyword_count,
+                        country_123rf=config.country_123rf,
+                        raise_on_error=False,
+                    )
+
+            if csv_result is not None:
+                export_event = {
+                    "type": "csv_export",
+                    "job_id": job_id,
+                    "job_uid": job_uid,
+                    "ok": csv_result.ok,
+                    "output_dir": str(csv_result.output_dir),
+                    "failed_platforms": list(csv_result.failed_platforms),
+                    "exported_files": {k: str(v) for k, v in csv_result.exported_files.items()},
+                    "errors": {
+                        plat: out.error
+                        for plat, out in csv_result.outcomes.items()
+                        if not out.ok and out.error
+                    },
+                    "timestamp": format_utc_iso(utc_now()),
+                }
+                emit_job_event("jobs", export_event)
+                if not csv_result.ok:
+                    emit_log(
+                        job_uid,
+                        f"CSV export failed for platform(s): {', '.join(csv_result.failed_platforms)}",
+                        level="ERROR",
+                        label=job_label,
+                    )
+                else:
+                    emit_log(
+                        job_uid,
+                        f"Exported all 6 platform CSVs into '{csv_result.output_dir}'",
+                        level="INFO",
+                        label=job_label,
+                    )
+
+            # Opt-in original file deletion runs STRICTLY after copy, EXIF, DB, and CSV verification.
+            if config.move_processed_originals and csv_result is not None and csv_result.ok:
+                self._cleanup_verified_originals(job_id, job_uid, job_label)
+            elif config.move_processed_originals and completed_count > 0:
+                emit_log(
+                    job_uid,
+                    "Preserved original source files because CSV export verification did not pass.",
+                    level="WARNING",
+                    label=job_label,
+                )
+
+            with Session(get_engine()) as session:
+                job_final = recompute_job_rollup(
+                    session,
+                    job_id,
+                    stopping=False,
+                    stopped=(runtime.stop_mode is not None and not runtime.breaker_tripped),
+                    breaker_tripped=runtime.breaker_tripped,
+                )
+                assert job_final is not None
+                now = utc_now()
+                if runtime.breaker_tripped and not job_final.error_message:
+                    job_final.error_message = runtime.breaker_reason
+                elif csv_result is not None and not csv_result.ok:
+                    csv_err = f"CSV export failed for: {', '.join(csv_result.failed_platforms)}"
+                    job_final.error_message = (
+                        f"{job_final.error_message} | {csv_err}"
+                        if job_final.error_message
+                        else csv_err
+                    )
+                job_final.finished_at = now
+                job_final.updated_at = now
+                session.add(job_final)
+                session.commit()
+                session.refresh(job_final)
+
+                self._emit_job_progress(job_final)
+                emit_job_event(
+                    "jobs",
+                    {
+                        "type": "job_finished",
+                        "job_id": job_id,
+                        "job_uid": job_uid,
+                        "status": job_final.status.value,
+                        "completed_items": job_final.completed_items,
+                        "failed_items": job_final.failed_items,
+                        "skipped_items": job_final.skipped_items,
+                        "cancelled_items": job_final.cancelled_items,
+                        "error_message": job_final.error_message,
+                        "timestamp": format_utc_iso(now),
+                    },
+                )
+                emit_log(
+                    job_uid,
+                    (
+                        f"Finished job #{job_id} status={job_final.status.value} "
+                        f"completed={job_final.completed_items} failed={job_final.failed_items} "
+                        f"skipped={job_final.skipped_items} cancelled={job_final.cancelled_items}"
+                    ),
+                    level="INFO",
+                    label=job_label,
+                )
+                return job_final
+
+        finally:
+            if exif_worker is not None:
+                with contextlib.suppress(Exception):
+                    await exif_worker.close()
+                runtime.exif_worker = None
+            with self._state_lock:
+                if self._active_runtime is runtime:
+                    self._active_runtime = None
+
+    def _cleanup_verified_originals(self, job_id: int, job_uid: str, job_label: str) -> None:
+        with Session(get_engine()) as session:
+            completed = session.exec(
+                select(JobItem).where(
+                    JobItem.job_id == job_id,
+                    JobItem.status == ItemStatus.COMPLETED,
+                )
+            ).all()
+            for item in completed:
+                if not item.output_path:
+                    continue
+                src_path = Path(item.source_path)
+                out_path = Path(item.output_path)
+                if not src_path.is_file() or not out_path.is_file() or out_path.stat().st_size <= 0:
+                    continue
+                try:
+                    if src_path.resolve() == out_path.resolve():
+                        continue
+                except OSError:
+                    continue
+                if not is_exif_verified_for_source_cleanup(item.exif_status):
+                    emit_log(
+                        job_uid,
+                        f"Kept original '{item.filename}' because EXIF verification status is '{item.exif_status}'.",
+                        level="WARNING",
+                        label=job_label,
+                    )
+                    continue
+                try:
+                    src_path.unlink()
+                    emit_log(
+                        job_uid,
+                        f"Removed verified original source '{item.filename}' after DB and CSV verification.",
+                        level="INFO",
+                        label=job_label,
+                    )
+                except OSError as exc:
+                    emit_log(
+                        job_uid,
+                        f"Warning: could not remove original '{item.filename}': {exc}",
+                        level="WARNING",
+                        label=job_label,
+                    )
+
+    async def stop_job(
+        self,
+        job_id: int,
+        *,
+        mode: Literal["graceful", "force"] = "graceful",
+    ) -> Job:
+        """Request Graceful Stop (drain active + flush CSV) or Force Stop (immediate abort)."""
+        normalized_mode = "force" if str(mode or "").strip().lower() == "force" else "graceful"
+        with self._state_lock:
+            runtime = self._active_runtime
+
+        with Session(get_engine()) as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+
+            if runtime is None or runtime.job_id != job_id:
+                return job
+
+            runtime.stop_mode = (
+                "force"
+                if normalized_mode == "force" or runtime.stop_mode == "force"
+                else "graceful"
+            )
+            runtime.graceful_stop_event.set()
+            if normalized_mode == "force":
+                runtime.force_cancel_event.set()
+
+            if job.status == JobStatus.RUNNING:
+                job.status = JobStatus.STOPPING
+                job.updated_at = utc_now()
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+
+        emit_log(
+            runtime.job_uid,
+            f"Stop requested ({normalized_mode}) for job #{job_id}.",
+            level="WARNING",
+            label=runtime.label,
+        )
+        emit_job_event(
+            "jobs",
+            {
+                "type": "job_stopping",
+                "job_id": job_id,
+                "job_uid": runtime.job_uid,
+                "mode": normalized_mode,
+                "timestamp": format_utc_iso(utc_now()),
+            },
+        )
+        return job
+
+    def prepare_retry_failed_items(
+        self,
+        job_id: int,
+        *,
+        include_cancelled: bool = False,
+    ) -> tuple[Job, int]:
+        """Reset only failed (and optionally cancelled) items of ``job_id`` back to ``PENDING``."""
+        self._assert_no_active_job()
+
+        target_statuses = [ItemStatus.FAILED]
+        if include_cancelled:
+            target_statuses.append(ItemStatus.CANCELLED)
+
+        with Session(get_engine()) as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+
+            items_to_retry = session.exec(
+                select(JobItem)
+                .where(JobItem.job_id == job_id, JobItem.status.in_(target_statuses))
+                .order_by(JobItem.id)
+            ).all()
+            if not items_to_retry:
+                raise JobValidationError(
+                    f"Job #{job_id} has no failed items eligible for retry.",
+                    code="NO_RETRYABLE_ITEMS",
+                )
+
+            now = utc_now()
+            for item in items_to_retry:
+                item.status = ItemStatus.PENDING
+                item.retry_count += 1
+                item.error_code = None
+                item.error_message = None
+                item.started_at = None
+                item.finished_at = None
+                item.updated_at = now
+                session.add(item)
+
+            recompute_job_rollup(session, job_id)
+            job.status = JobStatus.PENDING
+            job.finished_at = None
+            job.error_message = None
+            job.updated_at = now
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            return job, len(items_to_retry)
+
+    async def retry_failed_items(
+        self,
+        job_id: int,
+        *,
+        include_cancelled: bool = False,
+        settings_override: dict[str, Any] | None = None,
+        wait: bool = False,
+    ) -> Job:
+        """Retry failed items of ``job_id`` while keeping already-completed items untouched."""
+        job, count = self.prepare_retry_failed_items(job_id, include_cancelled=include_cancelled)
+        emit_log(
+            job.job_uid,
+            f"Retrying {count} failed item(s) for job #{job_id}.",
+            level="INFO",
+            label=job.label,
+        )
+        task = self.start_job(job_id, settings_override=settings_override)
+        if wait:
+            return await task
+        with Session(get_engine()) as session:
+            refreshed = session.get(Job, job_id)
+            return refreshed or job
+
+    async def shutdown(self) -> None:
+        """Force-stop any active job and close child workers during backend shutdown."""
+        with self._state_lock:
+            runtime = self._active_runtime
+
+        if runtime is None:
+            return
+
+        emit_system_log(f"Force-stopping active job #{runtime.job_id} on shutdown", level="WARNING")
+        runtime.stop_mode = "force"
+        runtime.graceful_stop_event.set()
+        runtime.force_cancel_event.set()
+
+        task = runtime.runner_task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(task, timeout=5.0)
+            except TimeoutError:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            except Exception:
+                pass
+
+        if runtime.exif_worker is not None:
+            with contextlib.suppress(Exception):
+                await runtime.exif_worker.close()
+            runtime.exif_worker = None
+
+
+_queue_service: QueueService | None = None
+_queue_singleton_lock = threading.Lock()
+
+
+def get_queue_service() -> QueueService:
+    """Return the process-wide ``QueueService`` singleton."""
+    global _queue_service
+    with _queue_singleton_lock:
+        if _queue_service is None:
+            _queue_service = QueueService()
+        return _queue_service
+
+
+def reset_queue_service() -> QueueService:
+    """Reset the singleton ``QueueService`` instance (for test isolation)."""
+    global _queue_service
+    with _queue_singleton_lock:
+        _queue_service = QueueService()
+        return _queue_service

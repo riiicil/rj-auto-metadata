@@ -295,3 +295,62 @@ async def test_persistent_stay_open_exiftool_worker(
 
     await worker.close()
     assert any("-stay_open\nFalse" in chunk for chunk in written_chunks)
+
+
+@pytest.mark.asyncio
+async def test_exiftool_worker_broken_pipe_and_runtime_error_return_failed_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class BrokenStdin:
+        def write(self, _data: bytes) -> None:
+            raise BrokenPipeError("broken exiftool pipe")
+
+        async def drain(self) -> None:
+            return None
+
+    class BrokenProc:
+        pid = 9999
+        returncode: int | None = None
+        stdin = BrokenStdin()
+        stdout = object()
+
+        async def wait(self) -> int:
+            self.returncode = 1
+            return 1
+
+        def kill(self) -> None:
+            self.returncode = 1
+
+    async def fake_exec(*_cmd: str, **_kwargs):
+        return BrokenProc()
+
+    terminated: list[int] = []
+
+    async def spy_kill(proc) -> None:
+        terminated.append(proc.pid)
+        proc.kill()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(exif_service, "terminate_process_tree", spy_kill)
+
+    worker = ExifToolWorker(exiftool_path="C:/tools/exiftool.exe")
+    meta = ExifMetadata(title="Broken Pipe Test", description="Desc", keywords=["tag1"])
+
+    res = await embed_metadata(tmp_path / "photo.jpg", meta, worker=worker)
+    assert isinstance(res, ExifWriteResult)
+    assert res.ok is False
+    assert res.status == ExifStatus.FAILED
+    assert "broken exiftool pipe" in (res.error or "").lower()
+    assert worker._proc is None
+    assert terminated == [9999]
+
+    # RuntimeError inside worker.execute also surfaces as ExifStatus.FAILED rather than crashing
+    async def failing_execute(*_args, **_kwargs):
+        raise RuntimeError("ExifTool worker pipes unavailable.")
+
+    monkeypatch.setattr(worker, "execute", failing_execute)
+    res_vid = await embed_metadata(tmp_path / "clip.mp4", meta, worker=worker)
+    assert res_vid.ok is False
+    assert res_vid.status == ExifStatus.FAILED
+    assert "pipes unavailable" in (res_vid.error or "").lower()

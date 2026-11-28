@@ -9,12 +9,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health, providers, system
+from app.api import exports, folders, health, jobs, providers, system
 from app.api import settings as settings_router
 from app.core.config import ensure_app_dirs, get_settings
 from app.core.logger import emit_raw_debug_log, emit_system_log
 from app.core.security import BridgeAuthMiddleware
 from app.db.database import init_db, reset_engine
+from app.services.media_prep_service import cleanup_stale_temp_dirs
+from app.services.queue_service import get_queue_service
 
 
 class _RawDebugLogHandler(logging.Handler):
@@ -46,6 +48,7 @@ logger = logging.getLogger("rjautometadata")
 
 
 async def _shutdown_runtime() -> None:
+    await get_queue_service().shutdown()
     reset_engine()
     logger.info("Runtime shutdown hook executed")
 
@@ -55,12 +58,13 @@ async def lifespan(_app: FastAPI):
     """Ensure runtime folders exist, initialize SQLite WAL DB, and emit lifecycle logs."""
     active = get_settings()
     ensure_app_dirs()
+    cleaned_temp = cleanup_stale_temp_dirs()
     recovery = init_db()
     health.register_shutdown_hook(_shutdown_runtime)
     emit_system_log(
         (
             f"RJ Auto Metadata backend started (v{active.app_version}) "
-            f"data_dir={active.app_data_dir} recovered={recovery}"
+            f"data_dir={active.app_data_dir} cleaned_temp={cleaned_temp} recovered={recovery}"
         ),
         level="INFO",
     )
@@ -103,6 +107,10 @@ app.include_router(health.router)
 app.include_router(settings_router.router)
 app.include_router(providers.router)
 app.include_router(system.router)
+app.include_router(folders.router)
+app.include_router(jobs.router)
+app.include_router(jobs.assets_router)
+app.include_router(exports.router)
 app.include_router(health.ws_router)
 
 

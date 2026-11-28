@@ -438,8 +438,13 @@ class ExifToolWorker:
             self._seq += 1
             seq = self._seq
             payload = "\n".join(args) + f"\n-execute{seq}\n"
-            proc.stdin.write(payload.encode("utf-8"))
-            await proc.stdin.drain()
+            try:
+                proc.stdin.write(payload.encode("utf-8"))
+                await proc.stdin.drain()
+            except OSError as exc:
+                await terminate_process_tree(proc)
+                self._proc = None
+                return 1, "", f"ExifTool worker pipe error: {exc}"
 
             output_lines: list[str] = []
             ready_marker = f"{{ready{seq}}}"
@@ -699,6 +704,15 @@ async def embed_metadata(
     except _ExifTimeoutError as exc:
         primary_status = ExifStatus.TIMEOUT
         primary_err = str(exc)
+    except (OSError, RuntimeError) as exc:
+        return ExifWriteResult(
+            ok=False,
+            status=ExifStatus.FAILED,
+            profile=profile.name,
+            args_count=len(args),
+            stderr=str(exc),
+            error=str(exc),
+        )
 
     if profile.is_video:
         minimal_args = build_minimal_video_exiftool_args(
@@ -742,6 +756,15 @@ async def embed_metadata(
                     status=ExifStatus.TIMEOUT,
                     profile=profile.name,
                     args_count=len(minimal_args),
+                    error=str(exc),
+                )
+            except (OSError, RuntimeError) as exc:
+                return ExifWriteResult(
+                    ok=False,
+                    status=ExifStatus.FAILED,
+                    profile=profile.name,
+                    args_count=len(minimal_args),
+                    stderr=str(exc),
                     error=str(exc),
                 )
 

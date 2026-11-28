@@ -13,7 +13,7 @@
     "dev:electron": "pnpm --filter @rj-auto-metadata/electron dev",
     "build:electron": "pnpm --filter @rj-auto-metadata/electron build",
     "build": "pnpm run build:electron",
-    "test:backend": ".\\.venv\\Scripts\\pytest tests/backend/",
+    "test:backend": ".\\.venv\\Scripts\\pytest -c backend/pyproject.toml tests/backend/",
     "test:frontend": "node --test tests/frontend/*.test.mjs",
     "test:electron": "pnpm --filter @rj-auto-metadata/electron exec tsc --noEmit"
   },
