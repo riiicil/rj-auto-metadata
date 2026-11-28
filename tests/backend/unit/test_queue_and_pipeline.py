@@ -1,0 +1,531 @@
+"""Unit tests for Sub-Phase 4.1: QueueService, non-destructive pipeline, breaker, and stop."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from PIL import Image
+from sqlmodel import Session, select
+
+from app.core.config import reset_settings_cache
+from app.core.logger import clear_event_history, clear_job_log_cache, get_recent_events
+from app.core.security import encrypt_secret_for_storage
+from app.db.database import get_engine, init_db, reset_engine
+from app.db.models import AppSetting, ItemStatus, JobItem, JobStatus, compute_job_rollup
+from app.services import exif_service
+from app.services.csv_service import PLATFORM_FILENAMES
+from app.services.exif_service import ExifStatus, ExifWriteResult
+from app.services.queue_service import QueueService
+
+
+def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "app_data"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_TOOLS_DIR", str(tmp_path / "tools"))
+    monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "test-queue-storage-key-xyz")
+    reset_settings_cache()
+    reset_engine()
+    clear_job_log_cache()
+    clear_event_history()
+    init_db()
+    return data_dir
+
+
+def _seed_provider_settings(
+    *,
+    provider: str = "OpenAI",
+    model: str = "test-vision-model",
+    api_key: str = "sk-test-queue-secret-9999",
+    extra: dict[str, Any] | None = None,
+) -> None:
+    payload: dict[str, Any] = {
+        "provider": provider,
+        "model": model,
+        "selected_model_by_provider": {provider: model},
+        "api_keys_by_provider": {provider: [encrypt_secret_for_storage(api_key)]},
+        "embedding": "Enable",
+        "auto_retry": False,
+        "workers": 1,
+        "delay": 0,
+    }
+    if extra:
+        payload.update(extra)
+    with Session(get_engine()) as session:
+        for key, val in payload.items():
+            session.add(AppSetting(key=key, value=json.dumps(val)))
+        session.commit()
+
+
+def _create_sample_jpg(path: Path, color: tuple[int, int, int] = (25, 140, 130)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (64, 48), color=color)
+    try:
+        img.save(path, format="JPEG", quality=90)
+    finally:
+        img.close()
+    return path
+
+
+def _chat_completion_payload(title: str, *, kw_extra: list[str] | None = None) -> dict[str, Any]:
+    body = {
+        "title": title,
+        "description": f"Detailed stock view of {title.lower()}.",
+        "keywords": ["scenic", "mountain", "sunrise", *(kw_extra or [])],
+        "adobe_stock_category": "11",
+        "shutterstock_category": "Nature",
+    }
+    return {
+        "id": "chatcmpl-test",
+        "model": "test-vision-model",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(body)},
+            }
+        ],
+    }
+
+
+def _read_csv_rows(path: Path) -> list[list[str]]:
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return list(csv.reader(handle))
+
+
+def test_compute_job_rollup_transitions() -> None:
+    st_run, counts_run = compute_job_rollup(
+        [ItemStatus.COMPLETED, ItemStatus.RUNNING, ItemStatus.PENDING]
+    )
+    assert st_run == JobStatus.RUNNING
+    assert counts_run["completed_items"] == 1
+    assert counts_run["running_items"] == 1
+
+    st_stopping, _ = compute_job_rollup([ItemStatus.RUNNING, ItemStatus.COMPLETED], stopping=True)
+    assert st_stopping == JobStatus.STOPPING
+
+    st_stopped, _ = compute_job_rollup(
+        [ItemStatus.COMPLETED, ItemStatus.CANCELLED], stopped=True
+    )
+    assert st_stopped == JobStatus.STOPPED
+
+    st_partial, _ = compute_job_rollup(
+        [ItemStatus.COMPLETED, ItemStatus.FAILED, ItemStatus.CANCELLED],
+        breaker_tripped=True,
+    )
+    assert st_partial == JobStatus.PARTIAL_FAILED
+
+    st_failed, _ = compute_job_rollup(
+        [ItemStatus.FAILED, ItemStatus.CANCELLED],
+        breaker_tripped=True,
+    )
+    assert st_failed == JobStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_non_destructive_default_decoupled_csv_and_redacted_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        secret_key = "sk-super-secret-live-token-12345"
+        _seed_provider_settings(
+            api_key=secret_key,
+            extra={"rename": True, "auto_foldering": True, "workers": 2},
+        )
+
+        in_dir = tmp_path / "input"
+        out_dir = tmp_path / "output"
+        img1 = _create_sample_jpg(in_dir / "photo_one.jpg", color=(10, 80, 120))
+        img2 = _create_sample_jpg(in_dir / "photo_two.jpg", color=(40, 90, 140))
+
+        # Return identical sanitized title for both files so rename triggers collision " (1)"
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Golden Mountain Sunrise"),
+                request=request,
+            )
+
+        exif_calls: list[Path] = []
+
+        async def fake_embed(file_path: Path | str, metadata: Any, **_kwargs) -> ExifWriteResult:
+            exif_calls.append(Path(file_path))
+            return ExifWriteResult(
+                ok=True,
+                status=ExifStatus.OK,
+                profile="xmp_iptc",
+                args_count=6,
+            )
+
+        monkeypatch.setattr(exif_service, "embed_metadata", fake_embed)
+        monkeypatch.setattr(
+            "app.services.pipeline_service.embed_metadata",
+            fake_embed,
+        )
+
+        queue = QueueService(transport=httpx.MockTransport(handler))
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+        assert secret_key not in job.settings_snapshot_json
+
+        finished = await queue.run_job(job.id)
+        assert finished.status == JobStatus.COMPLETED
+        assert finished.completed_items == 2
+        assert finished.failed_items == 0
+
+        # Non-destructive default: original files MUST remain intact
+        assert img1.is_file()
+        assert img2.is_file()
+
+        # Copied into Images/ with collision-safe rename, while CSV Title stays decoupled
+        copied = sorted((out_dir / "Images").glob("*.jpg"))
+        assert len(copied) == 2
+        assert {p.name for p in copied} == {
+            "Golden Mountain Sunrise.jpg",
+            "Golden Mountain Sunrise (1).jpg",
+        }
+        assert len(exif_calls) == 2
+
+        as_rows = _read_csv_rows(out_dir / PLATFORM_FILENAMES["adobe_stock"])
+        assert len(as_rows) == 3
+        assert as_rows[1][1] == "Golden Mountain Sunrise."
+        assert "(1)" not in as_rows[2][1]
+        assert (out_dir / PLATFORM_FILENAMES["shutterstock"]).is_file()
+        assert (out_dir / PLATFORM_FILENAMES["miricanvas"]).is_file()
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_opt_in_original_cleanup_requires_verified_exif_and_csv(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"move_processed_originals": True})
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Alpine Valley Panorama"),
+                request=request,
+            )
+
+        # Case 1: CSV PermissionError -> MUST NOT delete originals
+        in_locked = tmp_path / "in_locked"
+        out_locked = tmp_path / "out_locked"
+        src_locked = _create_sample_jpg(in_locked / "locked.jpg")
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=5)
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        real_replace = os.replace
+
+        def fail_csv_replace(src, dst) -> None:
+            if Path(dst).name == PLATFORM_FILENAMES["adobe_stock"]:
+                raise PermissionError("Locked in Excel")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_csv_replace)
+
+        queue = QueueService(transport=httpx.MockTransport(handler))
+        job1 = queue.create_job(str(in_locked), str(out_locked))
+        assert job1.id is not None
+        res1 = await queue.run_job(job1.id)
+        assert res1.completed_items == 1
+        assert "CSV export failed" in (res1.error_message or "")
+        assert src_locked.is_file()
+
+        # Case 2: EXIF failed -> MUST NOT delete original even when CSV succeeds
+        monkeypatch.setattr(os, "replace", real_replace)
+        in_exif_fail = tmp_path / "in_exif_fail"
+        out_exif_fail = tmp_path / "out_exif_fail"
+        src_exif_fail = _create_sample_jpg(in_exif_fail / "exif_fail.jpg")
+
+        async def fake_embed_fail(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(
+                ok=False,
+                status=ExifStatus.FAILED,
+                profile="xmp_iptc",
+                error="ExifTool failed",
+            )
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_fail)
+        job2 = queue.create_job(str(in_exif_fail), str(out_exif_fail))
+        assert job2.id is not None
+        await queue.run_job(job2.id)
+        assert src_exif_fail.is_file()
+
+        # Case 3: Copy + EXIF ok + DB commit + all 6 CSVs ok -> opt-in deletes original safely
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+        in_ok = tmp_path / "in_ok"
+        out_ok = tmp_path / "out_ok"
+        src_ok = _create_sample_jpg(in_ok / "cleanup_ok.jpg")
+
+        job3 = queue.create_job(str(in_ok), str(out_ok))
+        assert job3.id is not None
+        res3 = await queue.run_job(job3.id)
+        assert res3.status == JobStatus.COMPLETED
+        assert not src_ok.exists()
+        assert (out_ok / "cleanup_ok.jpg").is_file()
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_trips_on_3_consecutive_and_immediate_fatal_401(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"auto_retry": False, "workers": 1})
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        # Case 1: 1st fail -> 2nd success resets streak -> 3 consecutive fails trip breaker; file 6 skipped/cancelled
+        in_dir = tmp_path / "in_breaker"
+        out_dir = tmp_path / "out_breaker"
+        for idx in range(1, 7):
+            _create_sample_jpg(in_dir / f"asset_{idx}.jpg")
+
+        call_num = 0
+
+        def transient_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal call_num
+            call_num += 1
+            if call_num == 2:
+                return httpx.Response(
+                    200,
+                    json=_chat_completion_payload("Recovered Second Asset"),
+                    request=request,
+                )
+            return httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]}, request=request)
+
+        queue = QueueService(
+            transport=httpx.MockTransport(transient_handler),
+            consecutive_failure_threshold=3,
+            max_auto_retries=0,
+        )
+        job1 = queue.create_job(str(in_dir), str(out_dir))
+        assert job1.id is not None
+        res1 = await queue.run_job(job1.id)
+
+        assert call_num == 5
+        assert res1.status == JobStatus.PARTIAL_FAILED
+        assert res1.completed_items == 1
+        assert res1.failed_items == 4
+        assert res1.cancelled_items == 1
+
+        with Session(get_engine()) as session:
+            items = session.exec(
+                select(JobItem).where(JobItem.job_id == job1.id).order_by(JobItem.id)
+            ).all()
+            assert items[5].status == ItemStatus.CANCELLED
+            assert items[5].error_code == "CIRCUIT_BREAKER_OPEN"
+
+        breaker_events = [e for e in get_recent_events("jobs") if e.get("type") == "circuit_breaker"]
+        assert len(breaker_events) == 1
+        assert breaker_events[0]["fatal"] is False
+
+        # Case 2: Fatal 401 trips immediately on item 1 with zero retries and cancels rest
+        clear_event_history()
+        in_fatal = tmp_path / "in_fatal"
+        out_fatal = tmp_path / "out_fatal"
+        for idx in range(1, 4):
+            _create_sample_jpg(in_fatal / f"fatal_{idx}.jpg")
+
+        fatal_calls = 0
+
+        def fatal_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal fatal_calls
+            fatal_calls += 1
+            return httpx.Response(401, json={"error": {"message": "Invalid API key"}}, request=request)
+
+        fatal_queue = QueueService(
+            transport=httpx.MockTransport(fatal_handler),
+            consecutive_failure_threshold=3,
+        )
+        job2 = fatal_queue.create_job(str(in_fatal), str(out_fatal))
+        assert job2.id is not None
+        res2 = await fatal_queue.run_job(job2.id)
+
+        assert fatal_calls == 1
+        assert res2.status == JobStatus.FAILED
+        assert res2.failed_items == 1
+        assert res2.cancelled_items == 2
+        assert "API_KEY_INVALID" in (res2.error_message or "")
+
+        fatal_events = [e for e in get_recent_events("jobs") if e.get("type") == "circuit_breaker"]
+        assert len(fatal_events) == 1
+        assert fatal_events[0]["fatal"] is True
+        assert fatal_events[0]["error_code"] == "API_KEY_INVALID"
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_graceful_vs_force_stop_and_partial_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"auto_retry": False, "workers": 1})
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        # 1. Graceful Stop: finishes active item 1, cancels items 2 & 3, writes CSV for item 1
+        in_graceful = tmp_path / "in_graceful"
+        out_graceful = tmp_path / "out_graceful"
+        for idx in range(1, 4):
+            _create_sample_jpg(in_graceful / f"g_{idx}.jpg")
+
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+
+        class ControlledTransport(httpx.AsyncBaseTransport):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                self.calls += 1
+                if self.calls == 1:
+                    first_started.set()
+                    await release_first.wait()
+                return httpx.Response(
+                    200,
+                    json=_chat_completion_payload(f"Graceful Asset {self.calls}"),
+                    request=request,
+                )
+
+        g_transport = ControlledTransport()
+        g_queue = QueueService(transport=g_transport)
+        g_job = g_queue.create_job(str(in_graceful), str(out_graceful))
+        assert g_job.id is not None
+
+        task = g_queue.start_job(g_job.id)
+        await first_started.wait()
+        await g_queue.stop_job(g_job.id, mode="graceful")
+        release_first.set()
+        g_done = await task
+
+        assert g_transport.calls == 1
+        assert g_done.status == JobStatus.STOPPED
+        assert g_done.completed_items == 1
+        assert g_done.cancelled_items == 2
+        as_rows = _read_csv_rows(out_graceful / PLATFORM_FILENAMES["adobe_stock"])
+        assert len(as_rows) == 2
+
+        # 2. Force Stop: aborts slow active item immediately as CANCELLED
+        in_force = tmp_path / "in_force"
+        out_force = tmp_path / "out_force"
+        _create_sample_jpg(in_force / "slow.jpg")
+
+        slow_started = asyncio.Event()
+
+        class HangingTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                slow_started.set()
+                await asyncio.sleep(10)
+                return httpx.Response(200, json=_chat_completion_payload("Never"), request=request)
+
+        f_queue = QueueService(transport=HangingTransport())
+        f_job = f_queue.create_job(str(in_force), str(out_force))
+        assert f_job.id is not None
+        f_task = f_queue.start_job(f_job.id)
+        await slow_started.wait()
+        await f_queue.stop_job(f_job.id, mode="force")
+        f_done = await asyncio.wait_for(f_task, timeout=2.0)
+
+        assert f_done.status == JobStatus.STOPPED
+        assert f_done.cancelled_items == 1
+        assert f_done.completed_items == 0
+
+        # 3. Partial Retry: retries ONLY failed item, skips completed item, exports both to CSV
+        in_retry = tmp_path / "in_retry"
+        out_retry = tmp_path / "out_retry"
+        _create_sample_jpg(in_retry / "item_1.jpg")
+        _create_sample_jpg(in_retry / "item_2.jpg")
+
+        retry_state = {"calls": 0, "fail_second": True}
+
+        def retry_handler(request: httpx.Request) -> httpx.Response:
+            retry_state["calls"] += 1
+            if retry_state["fail_second"] and retry_state["calls"] == 2:
+                return httpx.Response(500, json={"error": {"message": "transient"}}, request=request)
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload(f"Retry Success {retry_state['calls']}"),
+                request=request,
+            )
+
+        class FastAiClient(QueueService):
+            pass
+
+        r_queue = FastAiClient(
+            transport=httpx.MockTransport(retry_handler),
+            sleep_fn=lambda _d, _c: asyncio.sleep(0),
+            max_auto_retries=0,
+        )
+        r_job = r_queue.create_job(str(in_retry), str(out_retry))
+        assert r_job.id is not None
+        # Disable internal client retries by overriding via ai_client_factory for exact 1-call fail
+        from app.core.ai_client import AsyncAiClient
+
+        r_queue._ai_client_factory = lambda cfg: AsyncAiClient(
+            provider=cfg.provider,
+            model=cfg.model,
+            base_url=cfg.custom_base_url,
+            api_keys=cfg.api_keys,
+            max_retries=0,
+            transport=httpx.MockTransport(retry_handler),
+        )
+        first_run = await r_queue.run_job(r_job.id)
+        assert first_run.status == JobStatus.PARTIAL_FAILED
+        assert first_run.completed_items == 1
+        assert first_run.failed_items == 1
+        assert retry_state["calls"] == 2
+
+        # Now retry failed items only; item_1 MUST NOT trigger another AI call
+        retry_state["fail_second"] = False
+        retried_job = await r_queue.retry_failed_items(r_job.id, wait=True)
+        assert retried_job.status == JobStatus.COMPLETED
+        assert retried_job.completed_items == 2
+        assert retried_job.failed_items == 0
+        assert retry_state["calls"] == 3  # Only 1 additional call for item_2!
+
+        with Session(get_engine()) as session:
+            db_items = session.exec(
+                select(JobItem).where(JobItem.job_id == r_job.id).order_by(JobItem.id)
+            ).all()
+            assert db_items[0].retry_count == 0
+            assert db_items[1].retry_count == 1
+            assert db_items[1].status == ItemStatus.COMPLETED
+
+        retry_csv = _read_csv_rows(out_retry / PLATFORM_FILENAMES["adobe_stock"])
+        assert len(retry_csv) == 3
+    finally:
+        reset_engine()
+        reset_settings_cache()

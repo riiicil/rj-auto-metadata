@@ -6,28 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 0-3 Verification Hardening (Ready for Phase 4)
+- **Current Milestone**: Phase 4 Sub-Phase 4.1 Complete (`task/queue-orchestrator-ws`)
 - **Active Branch**: `task/queue-orchestrator-ws` (branched from `dev` `dcb0d22`)
-- **Latest Commit**: *(this commit)* `fix(backend): harden temp cleanup, exif errors, and pytest config`
-- **Working Tree**: Clean on Phase 0-3 hardening commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`209 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `feat(queue): add job queue, non-destructive pipeline, and breaker`
+- **Working Tree**: Clean on Sub-Phase 4.1 commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`214 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 3 (`dcb0d22`) is merged into `dev`, and `task/queue-orchestrator-ws` has been branched from `dev` with Phase 0-3 code-level verification fixes applied:
-- Wired `cleanup_stale_temp_dirs()` into FastAPI startup `lifespan()` (`backend/app/main.py`).
-- Hardened `ExifToolWorker.execute()` broken-pipe handling and `embed_metadata()` runtime error catching (`backend/app/services/exif_service.py`), plus broadened `rasterize_svg_to_vision_jpg()` exception catching (`backend/app/services/media_prep_service.py`).
-- Added `Job.cancelled_items` with additive SQLite `ALTER TABLE` migration and startup recovery recompute (`backend/app/db/models.py`, `backend/app/db/database.py`), and aligned `package.json` `test:backend` with `-c backend/pyproject.toml`.
+Sub-Phase 4.1 (`task/queue-orchestrator-ws`) is complete:
+- **`backend/app/db/models.py`**: Added `compute_job_rollup()` deriving `JobStatus` (`pending`, `running`, `stopping`, `stopped`, `partial_failed`, `failed`, `interrupted`, `completed`) and per-state item counts directly from authoritative `ItemStatus` rows.
+- **`backend/app/services/pipeline_service.py`**: Added `PipelineConfig`, `build_pipeline_config()`, `resolve_output_subdir()` (`Images`/`Vectors`/`Videos` auto-foldering), thread-safe collision-safe `reserve_unique_output_path()`, `is_exif_verified_for_source_cleanup()`, and non-destructive `process_single_asset()` decoupling CSV `Title` from filesystem rename.
+- **`backend/app/services/queue_service.py` & `backend/app/main.py`**: Added `discover_media_files()`, `probe_dir_writable()`, `recompute_job_rollup()`, and `QueueService` (fresh per-transition SQLite sessions, exclusive active-job lock, redacted `settings_snapshot_json`, 3-consecutive & immediate fatal circuit breaker, bounded `auto_retry`, Graceful vs Force Stop, verified opt-in source cleanup strictly after copy + EXIF + DB + CSV checks, partial `retry_failed_items()`, structured `"jobs"` WS events, and shutdown teardown wired into `_shutdown_runtime()`).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 4.1 (`task/queue-orchestrator-ws`)**: Implement `pipeline_service.py` and `queue_service.py` (`ItemStatus` enum, non-destructive default, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry).
-2. **Sub-Phase 4.2 (`task/queue-orchestrator-ws`)**: Wire `folders`, `jobs`, `assets`, `exports` routers and `/ws/jobs` stream with end-to-end mocked backend integration tests.
-3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
+1. **Sub-Phase 4.2 (`task/queue-orchestrator-ws`)**: Add Phase 4 schemas (`backend/app/schemas/schemas.py`), wire `folders` (`POST /api/folders/validate`, `POST /api/system/validate-folders`), `jobs`, `assets`, and `exports` routers, upgrade `WS /ws/jobs` + `WS /ws/jobs/{job_id}`, and add E2E mocked backend integration tests in `tests/backend/integration/`.
+2. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
+3. **Owner Review Before Merge**: After Phase 4 is verified, await owner confirmation before merging `task/queue-orchestrator-ws` into `dev` via `--no-ff`.
 
 ---
 
@@ -43,9 +43,10 @@ Phase 3 (`dcb0d22`) is merged into `dev`, and `task/queue-orchestrator-ws` has b
 
 ## 5. How to Run & Verify Locally
 
-1. Run v4 baseline backend tests: `pytest tests/backend/unit/ -v`
-2. Run legacy API smoke tests: `pytest tests/api/ -v`
-3. Verify `.gitignore` safety: `git ls-files -i -c --exclude-standard` (must return empty)
+1. Run v4 backend tests: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
+2. Run legacy API smoke tests: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/api/ -v`
+3. Run Ruff linter: `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/`
+4. Verify `.gitignore` safety: `git ls-files -i -c --exclude-standard` (must return empty)
 
 ---
 
@@ -53,7 +54,8 @@ Phase 3 (`dcb0d22`) is merged into `dev`, and `task/queue-orchestrator-ws` has b
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 16 | 2026-11-28 | `task/queue-orchestrator-ws` | *(this commit)* | Phase 0-3 audit fixes: startup `cleanup_stale_temp_dirs()`, `Job.cancelled_items` migration, ExifTool pipe/error guard, SVG error catch, `package.json` pytest config (`209` passed) | Sub-Phase `4.1`: QueueService, non-destructive pipeline, and circuit breaker |
+| 17 | 2026-11-28 | `task/queue-orchestrator-ws` | *(this commit)* | Sub-Phase `4.1`: `pipeline_service.py`, `queue_service.py`, `compute_job_rollup()`, non-destructive copy, 3-fail/fatal breaker, Graceful/Force Stop, partial retry (`214` passed) | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports` routers & `/ws/jobs` integration tests |
+| 16 | 2026-11-28 | `task/queue-orchestrator-ws` | `11a5d85` | Phase 0-3 audit fixes: startup `cleanup_stale_temp_dirs()`, `Job.cancelled_items` migration, ExifTool pipe/error guard, SVG error catch, `package.json` pytest config (`209` passed) | Sub-Phase `4.1`: QueueService, non-destructive pipeline, and circuit breaker |
 | 15 | 2026-11-28 | `task/media-metadata-pipeline` -> `dev` | `534dffd` | Sub-Phase `3.3`: AI-first category resolver (`category_service.py`) & 6-platform `csv.writer` exporter (`csv_service.py`) (`206` passed); merged `-> dev` (`dcb0d22`) | Phase 4 (`task/queue-orchestrator-ws`) |
 | 14 | 2026-11-28 | `task/media-metadata-pipeline` | `0b09e77` | Sub-Phase `3.2`: declarative `EMBED_PROFILES` ExifTool embedder, `-@` argfiles, `-stay_open` worker, pre-EXIF injection (`203` passed) | Sub-Phase `3.3`: AI-first category resolver & 6-platform CSV exporter |
 | 13 | 2026-11-28 | `task/media-metadata-pipeline` | `7be3214` | Sub-Phase `3.1`: single-pass `1024px/q82` media prep, `resvg-py` SVG SSRF guard, `-dSAFER` Ghostscript, video frames, scoped temp cleanup (`192` passed) | Sub-Phase `3.2`: declarative ExifTool embedder (`exif_service.py`) |

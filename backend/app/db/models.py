@@ -4,6 +4,7 @@ Note: `from __future__ import annotations` is omitted so SQLAlchemy/SQLModel
 resolves Relationship annotations directly at class definition time.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -59,6 +60,64 @@ class ItemStatus(StrEnum):
     FAILED = "failed"
     SKIPPED = "skipped"
     CANCELLED = "cancelled"
+
+
+def compute_job_rollup(
+    statuses: Sequence[ItemStatus],
+    *,
+    stopping: bool = False,
+    stopped: bool = False,
+    interrupted: bool = False,
+    breaker_tripped: bool = False,
+) -> tuple[JobStatus, dict[str, int]]:
+    """Compute authoritative JobStatus and per-state item counts from JobItem statuses."""
+    counts = {
+        "total_items": len(statuses),
+        "pending_items": 0,
+        "running_items": 0,
+        "completed_items": 0,
+        "failed_items": 0,
+        "skipped_items": 0,
+        "cancelled_items": 0,
+    }
+    for st in statuses:
+        if st == ItemStatus.PENDING:
+            counts["pending_items"] += 1
+        elif st == ItemStatus.RUNNING:
+            counts["running_items"] += 1
+        elif st == ItemStatus.COMPLETED:
+            counts["completed_items"] += 1
+        elif st == ItemStatus.FAILED:
+            counts["failed_items"] += 1
+        elif st == ItemStatus.SKIPPED:
+            counts["skipped_items"] += 1
+        elif st == ItemStatus.CANCELLED:
+            counts["cancelled_items"] += 1
+
+    if counts["running_items"] > 0:
+        status = JobStatus.STOPPING if stopping else JobStatus.RUNNING
+    elif interrupted:
+        status = JobStatus.INTERRUPTED
+    elif stopped or (counts["cancelled_items"] > 0 and not breaker_tripped):
+        if (
+            counts["cancelled_items"] == 0
+            and counts["failed_items"] == 0
+            and counts["pending_items"] == 0
+        ):
+            status = JobStatus.COMPLETED
+        else:
+            status = JobStatus.STOPPED
+    elif counts["failed_items"] > 0:
+        if counts["completed_items"] > 0 or counts["skipped_items"] > 0:
+            status = JobStatus.PARTIAL_FAILED
+        else:
+            status = JobStatus.FAILED
+    elif counts["pending_items"] > 0:
+        status = JobStatus.PENDING
+    else:
+        status = JobStatus.COMPLETED
+
+    return status, counts
 
 
 class Job(SQLModel, table=True):

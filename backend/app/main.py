@@ -16,6 +16,7 @@ from app.core.logger import emit_raw_debug_log, emit_system_log
 from app.core.security import BridgeAuthMiddleware
 from app.db.database import init_db, reset_engine
 from app.services.media_prep_service import cleanup_stale_temp_dirs
+from app.services.queue_service import get_queue_service
 
 
 class _RawDebugLogHandler(logging.Handler):
@@ -47,6 +48,7 @@ logger = logging.getLogger("rjautometadata")
 
 
 async def _shutdown_runtime() -> None:
+    await get_queue_service().shutdown()
     reset_engine()
     logger.info("Runtime shutdown hook executed")
 
