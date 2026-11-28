@@ -6,25 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 3 In Progress (`task/media-metadata-pipeline`, Sub-Phase 3.2 Complete)
+- **Current Milestone**: Phase 3 Complete (`task/media-metadata-pipeline`, Ready for Owner Review & Merge to `dev`)
 - **Active Branch**: `task/media-metadata-pipeline` (branched from `dev` `5551590`)
-- **Latest Commit**: *(this commit)* `feat(metadata): add declarative ExifTool embedder with bounded worker`
-- **Working Tree**: Clean on Sub-Phase 3.2 commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`203 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `feat(export): add AI-first category resolver and 6-platform CSV service`
+- **Working Tree**: Clean on Sub-Phase 3.3 commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`206 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase 3.2 is complete on `task/media-metadata-pipeline`:
-- **Declarative ExifTool Embedder (`backend/app/services/exif_service.py`)**: Implemented `EMBED_PROFILES` matrix (`xmp_iptc` for `.jpg/.jpeg`, opt-in `png_xmp` for `.png`, `ai_xmp` for `.ai`, `eps_postscript_xmp` for `.eps` without JPEG EXIF tags, `video_quicktime_xmp` for `.mp4/.mov`, and `skipped_unsupported` early return without spawning for `.svg/.mkv/.avi/.flv/.wmv/.mpeg/.3gp`). Supports pre-EXIF `inject_keywords`, `--` option guards, UTF-8 `-@` argfiles, persistent `-stay_open True -@ -` `ExifToolWorker`, bounded timeout/cancel process-tree teardown, and minimal video fallback always returning typed `ExifWriteResult`.
+Phase 3 (`task/media-metadata-pipeline`) is complete across all three Sub-Phases (`3.1`, `3.2`, `3.3`), plus Phase 0-2 verification hardening (`7eac9f3`):
+- **Sub-Phase 3.1 (`7be3214`)**: `media_prep_service.py` (`1024px/q82` single-pass prep, SSRF-safe `resvg-py` SVG rasterization, `-dSAFER` + `--` Ghostscript `.eps`/`.ai` rasterization, FFmpeg/OpenCV video frame extraction, scoped `job_temp_dir` cleanup).
+- **Sub-Phase 3.2 (`0b09e77`)**: `exif_service.py` (`EMBED_PROFILES` matrix, pre-EXIF `inject_keywords`, `--` option guards, `-@` argfiles, persistent `-stay_open True -@ -` `ExifToolWorker`, bounded timeout/cancel termination, video fallback returning typed `ExifWriteResult`).
+- **Sub-Phase 3.3 *(this commit)***: `category_service.py` (AI-first Adobe Stock `1..21` / DOM `10001..10988` normalization and Shutterstock 26 Image / 19 Video allowlists with canonical `'The Arts'` and consistent `auto_category=False` handling + weighted keyword fallback) and `csv_service.py` (`csv.writer` across all 6 stock CSV schemas, configurable `country_123rf`, decoupled CSV `Title`, atomic writes from SQLite `job_items`, and surfaced `PermissionError` outcomes).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 3.3 (`backend/app/services/{category,csv}_service.py`)**: Implement AI-first category resolver (`category_service.py`) and 6-platform `csv.writer` export service (`csv_service.py`) with configurable `country_123rf`, decoupled CSV `Title`, and surfaced `PermissionError` outcomes.
-2. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in the Sub-Phase 3.3 commit.
+1. **Merge Phase 3 (When Owner Confirms)**: Merge `task/media-metadata-pipeline` into `dev` via `git merge --no-ff` following `docs/GIT_POLICY.md`.
+2. **Start Phase 4 (`task/queue-orchestrator-ws`)**: Branch from `dev` and implement **Sub-Phase 4.1** (`QueueService`, `PipelineService`, `ItemStatus` transitions, non-destructive default copy, 3-failure circuit breaker, Graceful/Force Stop, partial retry).
+3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
 
 ---
 
@@ -50,7 +53,8 @@ Sub-Phase 3.2 is complete on `task/media-metadata-pipeline`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 14 | 2026-11-28 | `task/media-metadata-pipeline` | *(this commit)* | Sub-Phase `3.2`: declarative `EMBED_PROFILES` ExifTool embedder, `-@` argfiles, `-stay_open` worker, pre-EXIF injection (`203` passed) | Sub-Phase `3.3`: AI-first category resolver & 6-platform CSV exporter |
+| 15 | 2026-11-28 | `task/media-metadata-pipeline` | *(this commit)* | Sub-Phase `3.3`: AI-first category resolver (`category_service.py`) & 6-platform `csv.writer` exporter (`csv_service.py`) (`206` passed) | Owner review & merge `-> dev`, then Phase 4 (`task/queue-orchestrator-ws`) |
+| 14 | 2026-11-28 | `task/media-metadata-pipeline` | `0b09e77` | Sub-Phase `3.2`: declarative `EMBED_PROFILES` ExifTool embedder, `-@` argfiles, `-stay_open` worker, pre-EXIF injection (`203` passed) | Sub-Phase `3.3`: AI-first category resolver & 6-platform CSV exporter |
 | 13 | 2026-11-28 | `task/media-metadata-pipeline` | `7be3214` | Sub-Phase `3.1`: single-pass `1024px/q82` media prep, `resvg-py` SVG SSRF guard, `-dSAFER` Ghostscript, video frames, scoped temp cleanup (`192` passed) | Sub-Phase `3.2`: declarative ExifTool embedder (`exif_service.py`) |
 | 12 | 2026-11-28 | `task/media-metadata-pipeline` | `7eac9f3` | Phase 0-2 audit fixes: cross-origin redirect header strip, `json_object` 400 heal, staging dir cleanup, legacy `embedding` import (`187` passed) | Sub-Phase `3.1`: single-pass media prep (`media_prep_service.py`) |
 | 11 | 2026-11-28 | `task/ai-gateway-sanitizer` -> `dev` | `5be72be` | Sub-Phase `2.2`: stateless `ai_prompt.py`, `sanitizer.py` (JSON normalizer/salvage, `smart_clamp`, Vecteezy/trademark filters, reserved filenames) (`186` passed); merged `-> dev` (`5551590`) | Phase 3 (`task/media-metadata-pipeline`), Sub-Phase `3.1` |
