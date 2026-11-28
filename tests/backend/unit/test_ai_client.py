@@ -1,0 +1,625 @@
+"""Unit tests for Sub-Phase 2.1: universal OpenAI-compat vision client, 4-tier filter, and key rotator."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.core.ai_client import (
+    ApiKeyRotator,
+    AsyncAiClient,
+    build_provider_headers,
+    build_vision_messages,
+    fetch_provider_models,
+    parse_api_keys,
+    parse_model_list,
+    resolve_chat_endpoint,
+    resolve_models_endpoint,
+    verify_provider_api_keys,
+)
+from app.core.errors import AiClientError, is_fatal_ai_error, is_retryable_ai_error
+from app.core.provider_presets import (
+    PROVIDER_PRESETS,
+    get_provider_preset,
+    list_provider_presets,
+    resolve_provider_base_url,
+)
+from app.db.database import init_db, reset_engine
+from app.services import provider_service
+
+
+def _make_sample_image(path: Path, fmt: str = "JPEG") -> Path:
+    img = Image.new("RGB", (16, 16), color=(12, 140, 130))
+    img.save(path, format=fmt)
+    return path
+
+
+def _chat_ok_response(content: str, *, model: str = "vision-model") -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-test",
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content},
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 20},
+    }
+
+
+def test_provider_presets_zero_fallback_models_and_strict_resolution() -> None:
+    presets = list_provider_presets()
+    names = [p["name"] for p in presets]
+    assert names == [
+        "Gemini",
+        "OpenAI",
+        "OpenRouter",
+        "Groq",
+        "Mistral",
+        "Blackbox",
+        "KoboiLLM",
+        "iLabs",
+        "Custom",
+    ]
+    assert len(PROVIDER_PRESETS) == 9
+    for preset in presets:
+        assert "default_model" not in preset
+        assert "models" not in preset
+
+    assert get_provider_preset("gemini").base_url.endswith("/v1beta/openai/")
+    assert resolve_provider_base_url("OpenAI") == "https://api.openai.com/v1"
+    assert resolve_provider_base_url("Custom", "https://my.proxy/v1") == "https://my.proxy/v1"
+
+    with pytest.raises(AiClientError) as exc_unknown:
+        get_provider_preset("NonExistentProvider")
+    assert exc_unknown.value.code == "PROVIDER_NOT_CONFIGURED"
+    assert is_fatal_ai_error(exc_unknown.value.code) is True
+
+    with pytest.raises(AiClientError) as exc_custom:
+        resolve_provider_base_url("Custom", "")
+    assert exc_custom.value.code == "CUSTOM_BASE_URL_REQUIRED"
+
+
+def test_endpoint_resolution_ssrf_and_provider_headers() -> None:
+    assert (
+        resolve_chat_endpoint("https://proxy.example.com/v1?api=1#frag")
+        == "https://proxy.example.com/v1/chat/completions?api=1#frag"
+    )
+    assert (
+        resolve_chat_endpoint("https://proxy.example.com/v1/chat/completions/?k=2")
+        == "https://proxy.example.com/v1/chat/completions?k=2"
+    )
+    assert (
+        resolve_chat_endpoint("https://proxy.example.com/chat/completions/v1")
+        == "https://proxy.example.com/chat/completions/v1/chat/completions"
+    )
+    assert (
+        resolve_models_endpoint("https://proxy.example.com/v1/chat/completions?x=9")
+        == "https://proxy.example.com/v1/models?x=9"
+    )
+    assert (
+        resolve_models_endpoint("http://127.0.0.1:11434/v1")
+        == "http://127.0.0.1:11434/v1/models"
+    )
+
+    with pytest.raises(AiClientError) as exc_ssrf:
+        resolve_chat_endpoint("http://169.254.169.254/latest/meta-data/")
+    assert exc_ssrf.value.code == "SSRF_BLOCKED"
+
+    gem_hdrs = build_provider_headers(
+        provider_name="Gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        active_key="gem-key-123",
+    )
+    assert gem_hdrs["Authorization"] == "Bearer gem-key-123"
+    assert gem_hdrs["x-goog-api-key"] == "gem-key-123"
+    assert "HTTP-Referer" not in gem_hdrs
+
+    or_hdrs = build_provider_headers(
+        provider_name="OpenRouter",
+        base_url="https://openrouter.ai/api/v1",
+        active_key="or-key-123",
+    )
+    assert or_hdrs["HTTP-Referer"] == "https://github.com/riiicil/rj-auto-metadata"
+    assert or_hdrs["X-Title"] == "RJ Auto Metadata"
+
+    custom_or_hdrs = build_provider_headers(
+        provider_name="Custom",
+        base_url="https://openrouter.ai/api/v1",
+        active_key="custom-key-123",
+    )
+    assert "HTTP-Referer" not in custom_or_hdrs
+    assert "X-Title" not in custom_or_hdrs
+
+
+@pytest.mark.asyncio
+async def test_client_requires_selected_model_and_builds_multiframe_video_payload(
+    tmp_path: Path,
+) -> None:
+    no_model_client = AsyncAiClient(provider="OpenAI", model="", api_keys=["sk-valid-key-1"])
+    with pytest.raises(AiClientError) as exc_model:
+        await no_model_client.chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    assert exc_model.value.code == "MODEL_SELECTION_REQUIRED"
+
+    frame1 = _make_sample_image(tmp_path / "frame1.jpg", "JPEG")
+    frame2 = _make_sample_image(tmp_path / "frame2.png", "PNG")
+    frame3 = _make_sample_image(tmp_path / "frame3.jpg", "JPEG")
+
+    messages = build_vision_messages(
+        "System prompt",
+        "Analyze 3 video frames",
+        images=[frame1, frame2, frame3],
+        image_detail="low",
+    )
+    user_parts = messages[1]["content"]
+    assert user_parts[0] == {"type": "text", "text": "Analyze 3 video frames"}
+    assert len(user_parts) == 4
+    assert user_parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert user_parts[2]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert user_parts[3]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert user_parts[1]["image_url"]["detail"] == "low"
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json=_chat_ok_response('{"title": "Sunset hills."}'),
+            request=request,
+        )
+
+    client = AsyncAiClient(
+        provider="Gemini",
+        model="models/gemini-2.5-flash",
+        api_keys=["AIza-test-key"],
+        transport=httpx.MockTransport(handler),
+    )
+    result = await client.chat_completion(messages=messages)
+    assert result["raw_content"] == '{"title": "Sunset hills."}'
+    assert result["model"] == "gemini-2.5-flash"
+    assert len(captured_payloads[0]["messages"][1]["content"]) == 4
+
+    # Local LLM URL allows empty API keys
+    local_client = AsyncAiClient(
+        provider="Custom",
+        base_url="http://127.0.0.1:11434/v1",
+        model="local-llava",
+        api_keys=[],
+        transport=httpx.MockTransport(handler),
+    )
+    local_res = await local_client.chat_completion(messages=messages)
+    assert local_res["raw_content"] == '{"title": "Sunset hills."}'
+
+
+@pytest.mark.asyncio
+async def test_http_400_parameter_self_healing_retries_cleanly() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append(body)
+        if len(calls) == 1:
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead. Also 'temperature' and 'response_format' and 'reasoning_effort' are not supported."
+                    }
+                },
+                request=request,
+            )
+        if len(calls) == 2:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "max_completion_tokens exceeds maximum of 2048"}},
+                request=request,
+            )
+        return httpx.Response(200, json=_chat_ok_response('{"ok": true}'), request=request)
+
+    client = AsyncAiClient(
+        provider="OpenAI",
+        model="custom-vision-model",
+        api_keys=["sk-test-selfheal"],
+        max_retries=4,
+        transport=httpx.MockTransport(handler),
+    )
+    res = await client.chat_completion(
+        messages=[{"role": "user", "content": "describe"}],
+        temperature=0.4,
+        max_tokens=8192,
+        response_format={"type": "json_object"},
+        reasoning_effort="low",
+    )
+    assert res["raw_content"] == '{"ok": true}'
+    assert len(calls) == 3
+    assert "temperature" not in calls[-1]
+    assert "response_format" not in calls[-1]
+    assert "reasoning_effort" not in calls[-1]
+    assert "max_tokens" not in calls[-1]
+    assert calls[-1]["max_completion_tokens"] == 2048
+    assert any("Swapped max_tokens" in note for note in res["adaptations"])
+    assert any("Clamped max_completion_tokens" in note for note in res["adaptations"])
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_rotates_keys_with_retry_after_and_sleeps_when_all_cooled() -> None:
+    now = [100.0]
+    rotator = ApiKeyRotator(["short", "key-two-999"], clock=lambda: now[0])
+    assert rotator.keys == ["short", "key-two-999"]
+
+    idx, key, wait = rotator.select_key(0)
+    assert (idx, key, wait) == (0, "short", 0.0)
+    rotator.mark_cooldown("short", 12.0)
+    assert rotator.is_in_cooldown("short") is True
+
+    idx2, key2, wait2 = rotator.select_key()
+    assert (idx2, key2, wait2) == (1, "key-two-999", 0.0)
+    rotator.mark_cooldown("key-two-999", 5.0)
+    _idx3, key3, wait3 = rotator.select_key()
+    assert key3 == "key-two-999"
+    assert 4.9 <= wait3 <= 5.1
+
+    seen_auth_headers: list[str] = []
+    sleeps: list[float] = []
+    retry_logs: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth_headers.append(request.headers.get("authorization", ""))
+        if len(seen_auth_headers) == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "10"},
+                json={"error": {"message": "Rate limit key 1"}},
+                request=request,
+            )
+        if len(seen_auth_headers) == 2:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "4"},
+                json={"error": {"message": "Rate limit key 2"}},
+                request=request,
+            )
+        return httpx.Response(200, json=_chat_ok_response('{"ok": "rotated"}'), request=request)
+
+    async def fake_sleep(delay: float, _cancel: asyncio.Event | None) -> None:
+        sleeps.append(delay)
+        now[0] += delay
+
+    client = AsyncAiClient(
+        provider="Groq",
+        model="vision-model",
+        api_keys=["key-one", "key-two"],
+        base_delay=0.5,
+        max_retries=4,
+        transport=httpx.MockTransport(handler),
+        sleep_fn=fake_sleep,
+        on_retry=retry_logs.append,
+        clock=lambda: now[0],
+    )
+    res = await client.chat_completion(
+        messages=[{"role": "user", "content": "describe"}],
+        request_index=0,
+    )
+    assert res["raw_content"] == '{"ok": "rotated"}'
+    assert seen_auth_headers == ["Bearer key-one", "Bearer key-two", "Bearer key-two"]
+    # First 429 rotated immediately to healthy key-two with 0 sleep; second 429 waited >= 4s
+    assert len(sleeps) == 1
+    assert sleeps[0] >= 4.0
+    assert any("rotating immediately" in msg for msg in retry_logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected_code"),
+    [
+        (401, "API_KEY_INVALID"),
+        (402, "PAYMENT_REQUIRED"),
+        (403, "API_KEY_INVALID"),
+        (404, "MODEL_NOT_FOUND"),
+    ],
+)
+async def test_fast_fail_on_401_402_403_404_zero_retries(
+    status_code: int,
+    expected_code: str,
+) -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(status_code, json={"error": {"message": "fail"}}, request=request)
+
+    client = AsyncAiClient(
+        provider="Mistral",
+        model="pixtral-large-latest",
+        api_keys=["k1", "k2"],
+        max_retries=4,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(AiClientError) as exc:
+        await client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc.value.code == expected_code
+    assert exc.value.status == status_code
+    assert attempts == 1
+    assert is_fatal_ai_error(expected_code) is True
+    assert is_retryable_ai_error(expected_code) is False
+
+
+@pytest.mark.asyncio
+async def test_cancel_event_and_redirect_ssrf_guard() -> None:
+    cancel = asyncio.Event()
+    cancel.set()
+
+    client = AsyncAiClient(
+        provider="OpenAI",
+        model="gpt-5-mini",
+        api_keys=["sk-test"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json=_chat_ok_response("{}"), request=req)
+        ),
+    )
+    with pytest.raises(AiClientError) as exc_abort:
+        await client.chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            cancel_event=cancel,
+        )
+    assert exc_abort.value.code == "ABORTED"
+
+    # Redirect to metadata endpoint blocked
+    redirect_client = AsyncAiClient(
+        provider="Custom",
+        base_url="https://api.example.com/v1",
+        model="vision-1",
+        api_keys=["sk-test"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                302,
+                headers={"Location": "http://169.254.169.254/latest"},
+                request=req,
+            )
+        ),
+    )
+    with pytest.raises(AiClientError) as exc_ssrf:
+        await redirect_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc_ssrf.value.code == "SSRF_BLOCKED"
+
+
+def test_parse_model_list_4_tier_vision_filter() -> None:
+    # Tier 1 + Tier 2B (Mistral capabilities) + Tier 2C (OpenRouter arch) + Tier 2D (Gemini native) + Tier 3
+    openai_payload = {
+        "data": [
+            {"id": "text-embedding-3-large"},
+            {"id": "whisper-1"},
+            {"id": "dall-e-3"},
+            {"id": "gpt-5-mini"},
+            {"id": "pixtral-12b", "capabilities": {"vision": True, "completion_chat": True}},
+            {"id": "mistral-text-only", "capabilities": {"vision": False, "completion_chat": True}},
+            {"id": "inactive-vision-model", "active": False},
+            {
+                "id": "openrouter-multimodal",
+                "architecture": {"input_modalities": ["text", "image"]},
+            },
+            {
+                "id": "openrouter-text-only",
+                "architecture": {"input_modalities": ["text"]},
+            },
+        ]
+    }
+    parsed = parse_model_list(openai_payload)
+    assert "gpt-5-mini" in parsed["recommended_models"]
+    assert "pixtral-12b" in parsed["recommended_models"]
+    assert "openrouter-multimodal" in parsed["recommended_models"]
+    assert "text-embedding-3-large" not in parsed["recommended_models"]
+    assert "whisper-1" not in parsed["recommended_models"]
+    assert "mistral-text-only" not in parsed["recommended_models"]
+    assert "inactive-vision-model" not in parsed["recommended_models"]
+    assert "openrouter-text-only" not in parsed["recommended_models"]
+    assert len(parsed["models"]) == 9
+
+    # Tier 2D: Gemini native format
+    gemini_payload = {
+        "models": [
+            {
+                "name": "models/gemini-2.5-flash",
+                "supportedGenerationMethods": ["generateContent"],
+                "inputTokenLimit": 1000000,
+                "outputTokenLimit": 8192,
+            },
+            {
+                "name": "models/embedding-001",
+                "supportedGenerationMethods": ["embedContent"],
+            },
+        ]
+    }
+    parsed_gem = parse_model_list(gemini_payload)
+    assert parsed_gem["recommended_models"] == ["gemini-2.5-flash"]
+    assert parsed_gem["model_limits"]["gemini-2.5-flash"] == {
+        "context_window": 1000000,
+        "max_output_tokens": 8192,
+    }
+
+    # Tier 4: Fail-open guard for custom non-standard naming
+    custom_payload = {"data": [{"id": "company-internal-v1"}, {"id": "text-embed-v1"}]}
+    parsed_custom = parse_model_list(custom_payload)
+    assert parsed_custom["recommended_models"] == ["company-internal-v1"]
+
+    assert parse_api_keys("key1, key2\n'key3'\nkey1") == ["key1", "key2", "key3"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_models_and_verify_keys_async() -> None:
+    def models_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "gpt-5-mini"},
+                    {"id": "text-embedding-3-small"},
+                ]
+            },
+            request=request,
+        )
+
+    fetched_filtered = await fetch_provider_models(
+        provider="OpenAI",
+        api_keys=["sk-valid"],
+        show_all=False,
+        transport=httpx.MockTransport(models_handler),
+    )
+    assert fetched_filtered["displayed_models"] == ["gpt-5-mini"]
+    assert fetched_filtered["total_count"] == 2
+    assert fetched_filtered["recommended_count"] == 1
+
+    fetched_all = await fetch_provider_models(
+        provider="OpenAI",
+        api_keys=["sk-valid"],
+        show_all=True,
+        transport=httpx.MockTransport(models_handler),
+    )
+    assert set(fetched_all["displayed_models"]) == {"gpt-5-mini", "text-embedding-3-small"}
+
+    # Key verification: 200 valid, 401 invalid, 402 payment, 404 /models -> chat fallback 200
+    def verify_handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        if auth == "Bearer k-valid-0001":
+            return httpx.Response(200, json={"data": []}, request=request)
+        if auth == "Bearer k-bad-0002":
+            return httpx.Response(401, json={"error": {"message": "bad key"}}, request=request)
+        if auth == "Bearer k-pay-0003":
+            return httpx.Response(402, json={"error": {"message": "no balance"}}, request=request)
+        if auth == "Bearer k-fallback-0004":
+            if request.url.path.endswith("/models"):
+                return httpx.Response(404, json={"error": {"message": "no models"}}, request=request)
+            return httpx.Response(200, json=_chat_ok_response("pong"), request=request)
+        return httpx.Response(500, request=request)
+
+    results = await verify_provider_api_keys(
+        provider="Mistral",
+        api_keys=["k-valid-0001", "k-bad-0002", "k-pay-0003", "k-fallback-0004"],
+        model="pixtral-12b",
+        transport=httpx.MockTransport(verify_handler),
+    )
+    assert [r["valid"] for r in results] == [True, False, False, True]
+    assert [r["status_code"] for r in results] == [
+        "OK",
+        "API_KEY_INVALID",
+        "PAYMENT_REQUIRED",
+        "OK",
+    ]
+    assert [r["http_status"] for r in results] == [200, 401, 402, 200]
+    for raw_secret in ("k-valid-0001", "k-bad-0002", "k-pay-0003", "k-fallback-0004"):
+        assert raw_secret not in json.dumps(results)
+
+
+def test_providers_api_endpoints_auth_saved_keys_and_ssrf(
+    client: TestClient,
+    unauth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "rjam_providers_db"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "provider-api-test-secret")
+    reset_engine()
+    init_db()
+
+    try:
+        assert unauth_client.get("/api/providers").status_code == 401
+        assert (
+            unauth_client.post("/api/providers/models", json={"provider": "OpenAI"}).status_code
+            == 401
+        )
+        assert (
+            unauth_client.post(
+                "/api/providers/verify-keys", json={"provider": "OpenAI"}
+            ).status_code
+            == 401
+        )
+
+        # Save an encrypted key in settings
+        save_resp = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenRouter",
+                "api_keys_by_provider": {"OpenRouter": ["sk-or-v1-secretkey9876"]},
+                "selected_model_by_provider": {"OpenRouter": "qwen/qwen2.5-vl"},
+            },
+        )
+        assert save_resp.status_code == 200
+
+        providers_resp = client.get("/api/providers")
+        assert providers_resp.status_code == 200
+        by_name = {p["name"]: p for p in providers_resp.json()["providers"]}
+        assert len(by_name) == 9
+        assert by_name["OpenRouter"]["has_saved_keys"] is True
+        assert by_name["OpenRouter"]["saved_key_count"] == 1
+        assert by_name["OpenRouter"]["selected_model"] == "qwen/qwen2.5-vl"
+
+        # SSRF on Custom endpoint returns HTTP 400
+        ssrf_resp = client.post(
+            "/api/providers/models",
+            json={"provider": "Custom", "base_url": "http://169.254.169.254/v1"},
+        )
+        assert ssrf_resp.status_code == 400
+
+        # Mocked transport via provider_service.fetch_provider_models / verify_provider_api_keys
+        async def fake_fetch_models(**kwargs):
+            assert kwargs["api_keys"] == ["sk-or-v1-secretkey9876"]
+            return {
+                "models": ["qwen/qwen2.5-vl", "text-embedding-ada-002"],
+                "recommended_models": ["qwen/qwen2.5-vl"],
+                "displayed_models": (
+                    ["qwen/qwen2.5-vl", "text-embedding-ada-002"]
+                    if kwargs["show_all"]
+                    else ["qwen/qwen2.5-vl"]
+                ),
+                "total_count": 2,
+                "recommended_count": 1,
+                "model_limits": {},
+            }
+
+        async def fake_verify_keys(**kwargs):
+            assert kwargs["api_keys"] == ["sk-or-v1-secretkey9876"]
+            return [
+                {
+                    "index": 0,
+                    "masked_key": "sk-o...9876",
+                    "valid": True,
+                    "http_status": 200,
+                    "status_code": "OK",
+                    "message": "API key is valid.",
+                }
+            ]
+
+        monkeypatch.setattr(provider_service, "fetch_provider_models", fake_fetch_models)
+        monkeypatch.setattr(provider_service, "verify_provider_api_keys", fake_verify_keys)
+
+        models_resp = client.post(
+            "/api/providers/models",
+            json={"provider": "OpenRouter", "show_all": False},
+        )
+        assert models_resp.status_code == 200
+        assert models_resp.json()["displayed_models"] == ["qwen/qwen2.5-vl"]
+
+        verify_resp = client.post(
+            "/api/providers/verify-keys",
+            json={"provider": "OpenRouter", "api_keys": ["sk-o...9876"]},
+        )
+        assert verify_resp.status_code == 200
+        assert verify_resp.json()["valid_count"] == 1
+        assert "sk-or-v1-secretkey9876" not in verify_resp.text
+    finally:
+        reset_engine()

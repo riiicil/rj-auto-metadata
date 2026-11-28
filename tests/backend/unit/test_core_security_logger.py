@@ -152,6 +152,11 @@ def test_cors_allows_app_rjam_and_rejects_null_origin(unauth_client: TestClient)
         "100.64.0.1",
         "internal.local",
         "service.internal",
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "0x7f.0.0.1",
+        "127.1",
     ],
 )
 def test_ssrf_is_blocked_hostname(blocked_host: str) -> None:
@@ -170,6 +175,9 @@ def test_ssrf_is_blocked_hostname(blocked_host: str) -> None:
         "http://localhost:9000/v1",
         "http://192.168.1.10:11434/v1",
         "http://[::1]:8080/v1",
+        "http://2130706433/v1",
+        "http://0x7f000001/v1",
+        "http://0177.0.0.1/v1",
     ],
 )
 def test_ssrf_validate_ai_base_url_rejects_unsafe_targets(bad_url: str) -> None:

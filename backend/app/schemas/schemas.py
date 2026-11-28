@@ -166,3 +166,76 @@ class LegacyImportResponse(BaseModel):
     imported_keys: list[str] = Field(default_factory=list)
     dropped_keys: list[str] = Field(default_factory=list)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProviderInfoOut(BaseModel):
+    """Provider preset descriptor combined with saved credential/model state."""
+
+    id: str
+    name: str
+    base_url: str
+    requires_api_key: bool
+    supports_custom_url: bool
+    is_custom: bool
+    has_saved_keys: bool = False
+    saved_key_count: int = 0
+    selected_model: str = ""
+    cached_models_count: int = 0
+
+
+class ProviderListResponse(BaseModel):
+    """Response payload for GET /api/providers."""
+
+    providers: list[ProviderInfoOut] = Field(default_factory=list)
+
+
+class ProviderModelsRequest(BaseModel):
+    """Request payload for POST /api/providers/models."""
+
+    provider: str
+    base_url: str | None = None
+    api_keys: list[str] | str | None = None
+    show_all: bool = False
+
+
+class ProviderModelsResponse(BaseModel):
+    """Response payload for POST /api/providers/models."""
+
+    provider: str
+    show_all: bool = False
+    models: list[str] = Field(default_factory=list)
+    recommended_models: list[str] = Field(default_factory=list)
+    displayed_models: list[str] = Field(default_factory=list)
+    total_count: int = 0
+    recommended_count: int = 0
+    model_limits: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
+class VerifyKeysRequest(BaseModel):
+    """Request payload for POST /api/providers/verify-keys."""
+
+    provider: str
+    base_url: str | None = None
+    api_keys: list[str] | str | None = None
+    model: str | None = None
+
+
+class KeyVerificationItem(BaseModel):
+    """Masked verification status for a single API key."""
+
+    index: int
+    masked_key: str
+    valid: bool
+    http_status: int
+    status_code: str
+    message: str
+
+
+class VerifyKeysResponse(BaseModel):
+    """Response payload for POST /api/providers/verify-keys."""
+
+    provider: str
+    total: int = 0
+    valid_count: int = 0
+    invalid_count: int = 0
+    results: list[KeyVerificationItem] = Field(default_factory=list)

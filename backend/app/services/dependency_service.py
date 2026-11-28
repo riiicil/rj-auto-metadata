@@ -432,7 +432,8 @@ def _fetch_remote_sha256(
     transport: httpx.BaseTransport | None = None,
 ) -> str:
     """Fetch a companion SHA-256 digest file over SSRF-validated HTTPS URLs."""
-    current_url = validate_ai_base_url(sha256_url, allow_local_llm=False)
+    use_dns = transport is None
+    current_url = validate_ai_base_url(sha256_url, allow_local_llm=False, resolve_dns=use_dns)
     client_kwargs: dict[str, Any] = {
         "follow_redirects": False,
         "timeout": httpx.Timeout(20.0),
@@ -442,9 +443,9 @@ def _fetch_remote_sha256(
 
     with httpx.Client(**client_kwargs) as client:
         for _ in range(_MAX_REDIRECTS + 1):
-            validate_ai_base_url(current_url, allow_local_llm=False)
+            validate_ai_base_url(current_url, allow_local_llm=False, resolve_dns=use_dns)
             resp = client.get(current_url)
-            next_url = assert_safe_redirect(resp, allow_local_llm=False)
+            next_url = assert_safe_redirect(resp, allow_local_llm=False, resolve_dns=use_dns)
             if next_url:
                 current_url = next_url
                 continue
@@ -509,7 +510,8 @@ def _stream_download_archive(
     progress_cb: Callable[[str], None] | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> str:
-    current_url = validate_ai_base_url(spec.url, allow_local_llm=False)
+    use_dns = transport is None
+    current_url = validate_ai_base_url(spec.url, allow_local_llm=False, resolve_dns=use_dns)
     digest = hashlib.sha256()
 
     client_kwargs: dict[str, Any] = {
@@ -521,9 +523,9 @@ def _stream_download_archive(
 
     with httpx.Client(**client_kwargs) as client:
         for _ in range(_MAX_REDIRECTS + 1):
-            validate_ai_base_url(current_url, allow_local_llm=False)
+            validate_ai_base_url(current_url, allow_local_llm=False, resolve_dns=use_dns)
             with client.stream("GET", current_url) as resp:
-                next_url = assert_safe_redirect(resp, allow_local_llm=False)
+                next_url = assert_safe_redirect(resp, allow_local_llm=False, resolve_dns=use_dns)
                 if next_url:
                     current_url = next_url
                     continue
