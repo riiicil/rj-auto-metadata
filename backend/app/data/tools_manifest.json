@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "exiftool": {
+      "version": "13.64",
+      "url": "https://sourceforge.net/projects/exiftool/files/exiftool-13.64_64.zip/download",
+      "expected_sha256": "72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af",
+      "sha256_url": null,
+      "archive_type": "zip"
+    },
+    "ghostscript": {
+      "version": "10.08.0",
+      "url": "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/gs10080w64.exe",
+      "expected_sha256": "52a91b8bf09298788d7a57b9206127026c23eacd75405f0a131e26dc381dce50",
+      "sha256_url": null,
+      "archive_type": "exe"
+    },
+    "ffmpeg": {
+      "version": "release-essentials",
+      "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+      "expected_sha256": null,
+      "sha256_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+      "archive_type": "zip"
+    }
+  }
+}

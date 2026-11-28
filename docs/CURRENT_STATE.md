@@ -1,15 +1,15 @@
 # Current Project State — RJ Auto Metadata
 
 *Last Updated: 2026-11-28*  
-*Active Branch: `dev` (`task/repo-cleanup-governance` merged `--no-ff`)*  
-*Current Milestone: Phase 0 Complete (Git Hygiene, Governance & Characterization Baseline — Ready for Phase 1)*
+*Active Branch: `task/backend-core-foundation`*  
+*Current Milestone: Phase 1 Complete & Audited (Ready for Merge to `dev`)*
 
 ---
 
 ## 1. Current Phase Progress
 
 - **Phase 0 — Git Hygiene, Governance & Characterization Baseline**: `[COMPLETE]` (`Sub-Phase 0.1` `[COMPLETE]`, `Sub-Phase 0.2` `[COMPLETE]`, `Sub-Phase 0.3` `[COMPLETE]`)
-- **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[PLANNED]` (`Sub-Phases 1.1`-`1.3`)
+- **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[COMPLETE]` (`Sub-Phase 1.1` `[COMPLETE]`, `Sub-Phase 1.2` `[COMPLETE]`, `Sub-Phase 1.3` `[COMPLETE]`)
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[PLANNED]` (`Sub-Phases 2.1`-`2.2`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[PLANNED]` (`Sub-Phases 3.1`-`3.3`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[PLANNED]` (`Sub-Phases 4.1`-`4.2`)
@@ -24,6 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration | Integration branch with Phase 0 (`task/repo-cleanup-governance`) merged `--no-ff` |
+| `task/backend-core-foundation` | Active | Phase 1: Backend Core, Security, Persistence & On-Demand Tools |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 *(Note: 14 merged historical `task/*` branches and local `pr-4`/`pr-5` remain awaiting owner pruning; remote pushes await owner instruction.)*
@@ -38,7 +39,7 @@
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-28.md` (`ADR-001`..`ADR-008` resolved/accepted) | Full English zero-emoji governance suite + formal ADRs + platform CSV & ExifTool specs | `[COMPLETE]` |
 | **Baseline Characterization Tests** | `tests/backend/conftest.py` + `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py` (`86 passed`) + `tests/api/` (`13 passed`) | Offline golden-master `pytest` suite locking categories, 6 CSV schemas & sanitizers | `[COMPLETE]` |
 | **Legacy Runtime (`src/`, `main.py`)** | Retained untouched during Phase 0-5 for characterization testing (`v3.12.3`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[PLANNED]` |
-| **FastAPI Backend (`backend/`)** | `backend/pyproject.toml` scaffolded only | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[PLANNED]` |
+| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,system}.py,services/dependency_service.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, crash recovery, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven ExifTool/Ghostscript/FFmpeg discovery & SHA-256 verified installer) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[IN_PROGRESS]` |
 | **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | Not yet scaffolded | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[PLANNED]` |
 
 ---
@@ -56,7 +57,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `backend/app/*`, `backend/run.py` (Phases `1`-`4`).
+- Phases `2`-`4` backend modules (`ai_client`, `ai_prompt`, `sanitizer`, `media_prep_service`, `exif_service`, `category_service`, `csv_service`, `queue_service`, `pipeline_service`, and `providers`/`folders`/`jobs`/`exports` routers).
 - `electron/`, `frontend/`, `tests/frontend/` (Phase `5`).
 - `scripts/{dev,app,build,check}.ps1`, `resources/icons/`, `THIRD_PARTY_LICENSES.md` (Phase `6`).
 
@@ -66,10 +67,15 @@
 
 - **Sub-Phase 0.1 (`8f35c03`)**: `git ls-files -i -c --exclude-standard` empty; `backend/pyproject.toml` (`TOML_OK`) & `package.json` (`JSON_OK`) parsed; `pytest tests/api/ -v` (`13 passed`); `git status -sb` clean.
 - **Sub-Phase 0.2 (`d670b7c`)**: `14` governance/spec files verified (`0` broken relative links, `0` native emoji).
-- **Sub-Phase 0.3 *(amended + merged into `dev`)***: `pytest tests/backend/unit/ -v` (`86 passed`) and `pytest tests/api/ -v` (`13 passed`); `git ls-files -i -c --exclude-standard` empty; zero native emoji & valid links across all docs and tests (`BROKEN_LINKS: []`, `EMOJI_HITS: []`).
+- **Sub-Phase 0.3 (`238450d`)**: `pytest tests/backend/unit/ -v` (`86 passed`) and `pytest tests/api/ -v` (`13 passed`); `git ls-files -i -c --exclude-standard` empty; zero native emoji & valid links across all docs and tests (`BROKEN_LINKS: []`, `EMOJI_HITS: []`).
+- **Phase 0 Tooling Remediation (`3133584`)**: Provisioned `.venv` via `uv`, aligned `package.json` `test:backend` with `.\\.venv\\Scripts\\pytest`, added `legacy-baseline` optional extra in `backend/pyproject.toml`; `.\.venv\Scripts\pytest tests/backend/ tests/api/ -q` (`99 passed`).
+- **Sub-Phase 1.1 (`ff15808`)**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`132 passed` = `99` baseline + `33` Sub-Phase `1.1`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`).
+- **Sub-Phase 1.2 (`a99f208`)**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`138 passed` = `132` + `6` DB/settings/crash-recovery tests), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` & `.\.venv\Scripts\ruff check backend/app/` (`All checks passed`).
+- **Sub-Phase 1.3 (`5715d07`)**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`146 passed` = `138` + `8` dependency discovery/SHA-256/Zip-Slip/409 tests), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` & `.\.venv\Scripts\ruff check backend/app/` (`All checks passed`).
+- **Phase 1 Post-Audit Polish & Policy Sync *(this commit)***: Added `backend/app/data/tools_manifest.json`, companion `sha256_url` support, Ghostscript Option A silent `.exe` installer (`/S /D=`), legacy numeric import clamping, and single-line `<= 72` char commit policy in `AGENTS.md`/`GIT_POLICY.md`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`149 passed`), Ruff `All checks passed`.
 
 ---
 
 ## 7. Immediate Next Step
 
-- Branch `task/backend-core-foundation` from `dev` and execute **Phase 1, Sub-Phase 1.1**: `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger`.
+- Merge `task/backend-core-foundation` into `dev` via `--no-ff`, push `dev` to `origin`, delete `task/backend-core-foundation`, and prepare **Phase 2, Sub-Phase 2.1** (`task/ai-gateway-sanitizer`): `feat(ai): build universal OpenAI-compat vision client, catalog filter, and key rotator`.

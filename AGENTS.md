@@ -71,7 +71,7 @@ Before doing any work, read these documents strictly in order (the repository an
   - Branch off `dev` using semantic kebab-case names (`git switch -c task/<kebab-case-scope> dev`, e.g., `task/repo-cleanup-governance`).
   - Never include phase numbers in branch names (`task/phase0-init` is invalid).
 - **Never commit directly to `main` or `dev`**.
-- **Conventional Commits**: `<type>(<scope>): <description>` (single scope only, imperative mood, <= 72 chars, blank line before WHY body, zero native emoji).
+- **Conventional Commits**: `<type>(<scope>): <description>` — strictly **one-line subject only** (<= 72 chars, lowercase type + single scope, imperative mood, zero native emoji; **no body paragraphs, no bullet points, no multi-line explanations**).
 - **Merge Strategy**: Merge finished task branches into `dev` via `git merge --no-ff` only when explicitly instructed by the owner.
 - **No Remote Push Without Approval**: Remote `origin` (`https://github.com/riiicil/rj-auto-metadata.git`) must NEVER be pushed to automatically without explicit owner authorization.
 

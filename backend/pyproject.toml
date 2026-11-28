@@ -28,12 +28,21 @@ dev = [
   "pytest-asyncio>=0.24",
   "ruff>=0.8",
 ]
+# Temporary deps for Phase 0 legacy src/ characterization tests; remove in Sub-Phase 6.1.
+legacy-baseline = [
+  "openai>=1.0",
+  "portalocker>=3.1",
+  "requests>=2.32",
+]
 build = [
   "pyinstaller>=6.0",
 ]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["../tests/backend"]
@@ -46,3 +55,14 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "src"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/run.py" = ["E402", "SIM115"]
+"**/conftest.py" = ["E402"]

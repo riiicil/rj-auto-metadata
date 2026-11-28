@@ -1,0 +1,273 @@
+"""Settings persistence endpoints with masked secrets, SSRF guard, and legacy migration."""
+
+from __future__ import annotations
+
+import json
+import os
+from copy import deepcopy
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import ValidationError
+from sqlmodel import Session, select
+
+from app.core.logger import emit_system_log
+from app.core.security import (
+    decrypt_settings_secrets,
+    encrypt_settings_secrets,
+    mask_settings_secrets,
+    unmask_preserved_secrets,
+    validate_ai_base_url,
+)
+from app.db.database import get_session
+from app.db.models import AppSetting, utc_now
+from app.schemas.schemas import (
+    DEAD_LEGACY_SETTING_KEYS,
+    DEFAULT_SETTINGS,
+    AppSettingsSchema,
+    LegacyImportRequest,
+    LegacyImportResponse,
+    SettingsSaveResponse,
+)
+
+router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+_VALID_SETTING_KEYS = frozenset(AppSettingsSchema.model_fields.keys())
+_LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "delay": (0, 3600),
+    "workers": (1, 32),
+    "keyword_count": (5, 50),
+    "title_min_words": (1, 50),
+    "title_max_chars": (20, 300),
+    "desc_min_words": (1, 100),
+    "desc_max_chars": (20, 1000),
+    "custom_title_min": (1, 50),
+    "custom_title_max": (20, 300),
+    "custom_desc_min": (1, 100),
+    "custom_desc_max": (20, 1000),
+    "vision_max_edge_px": (512, 2048),
+    "vision_jpeg_quality": (50, 95),
+}
+
+
+def _clamp_legacy_value(key: str, value: Any) -> Any:
+    bounds = _LEGACY_INT_BOUNDS.get(key)
+    if bounds is None or isinstance(value, bool):
+        return value
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return value
+    low, high = bounds
+    return max(low, min(high, parsed))
+
+
+def _default_legacy_config_path() -> Path:
+    user_home = os.environ.get("USERPROFILE") or str(Path.home())
+    return Path(user_home) / "Documents" / "RJ Auto Metadata" / "config.json"
+
+
+def _load_stored_settings_raw(db: Session) -> dict[str, Any]:
+    """Load persisted settings merged with defaults while preserving enc:v1: secrets."""
+    result = deepcopy(DEFAULT_SETTINGS)
+    records = db.exec(select(AppSetting)).all()
+    for record in records:
+        if record.key in DEAD_LEGACY_SETTING_KEYS or record.key not in _VALID_SETTING_KEYS:
+            continue
+        try:
+            result[record.key] = json.loads(record.value)
+        except (ValueError, TypeError):
+            result[record.key] = record.value
+    return result
+
+
+def load_merged_settings(db: Session, *, decrypt: bool = True) -> dict[str, Any]:
+    """Load effective settings, decrypting secrets sealed with RJ_SAFE_STORAGE_KEY if requested."""
+    raw = _load_stored_settings_raw(db)
+    if decrypt:
+        return decrypt_settings_secrets(raw)
+    return raw
+
+
+def _validate_base_urls_in_payload(payload: dict[str, Any]) -> None:
+    custom_url = payload.get("custom_base_url")
+    if isinstance(custom_url, str) and custom_url.strip():
+        validate_ai_base_url(custom_url)
+
+
+def _persist_validated_settings(
+    db: Session,
+    updates: dict[str, Any],
+    *,
+    current_decrypted: dict[str, Any],
+    dropped_keys: list[str],
+) -> tuple[list[str], dict[str, Any]]:
+    try:
+        _validate_base_urls_in_payload(updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    prepared: dict[str, Any] = {}
+    for key, value in updates.items():
+        if key in current_decrypted:
+            prepared[key] = unmask_preserved_secrets(value, current_decrypted[key])
+        else:
+            prepared[key] = value
+
+    candidate = dict(current_decrypted)
+    candidate.update(prepared)
+
+    try:
+        validated = AppSettingsSchema.model_validate(candidate).model_dump()
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=json.loads(exc.json())) from exc
+
+    saved_payload = {k: validated[k] for k in prepared}
+    encrypted_updates = encrypt_settings_secrets(saved_payload)
+    now = utc_now()
+
+    for key, val in encrypted_updates.items():
+        serialized = json.dumps(val)
+        record = db.get(AppSetting, key)
+        if record is None:
+            record = AppSetting(key=key, value=serialized, updated_at=now)
+        else:
+            record.value = serialized
+            record.updated_at = now
+        db.add(record)
+
+    # Purge any stale dead legacy keys if a DB somehow inherited them.
+    for dead_key in DEAD_LEGACY_SETTING_KEYS:
+        dead_rec = db.get(AppSetting, dead_key)
+        if dead_rec is not None:
+            db.delete(dead_rec)
+
+    db.commit()
+
+    merged_after = load_merged_settings(db, decrypt=True)
+    if dropped_keys:
+        emit_system_log(
+            f"Settings save ignored legacy/unsupported keys: {', '.join(sorted(dropped_keys))}",
+            level="INFO",
+        )
+    return list(saved_payload.keys()), mask_settings_secrets(merged_after)
+
+
+@router.get("")
+def get_settings_endpoint(db: Annotated[Session, Depends(get_session)]) -> dict[str, Any]:
+    """Return all application settings with all API keys masked."""
+    return mask_settings_secrets(load_merged_settings(db, decrypt=True))
+
+
+@router.put("", response_model=SettingsSaveResponse)
+def update_settings_endpoint(
+    payload: Annotated[dict[str, Any], Body(...)],
+    db: Annotated[Session, Depends(get_session)],
+) -> SettingsSaveResponse:
+    """Validate and persist updated settings into SQLite WAL (never cwd files)."""
+    raw_updates = (
+        payload["settings"]
+        if len(payload) == 1 and isinstance(payload.get("settings"), dict)
+        else payload
+    )
+
+    dropped_keys = [
+        k for k in raw_updates if k in DEAD_LEGACY_SETTING_KEYS or k not in _VALID_SETTING_KEYS
+    ]
+    filtered_updates = {
+        k: v
+        for k, v in raw_updates.items()
+        if k in _VALID_SETTING_KEYS and k not in DEAD_LEGACY_SETTING_KEYS
+    }
+
+    current_decrypted = load_merged_settings(db, decrypt=True)
+    saved_keys, masked = _persist_validated_settings(
+        db,
+        filtered_updates,
+        current_decrypted=current_decrypted,
+        dropped_keys=dropped_keys,
+    )
+    return SettingsSaveResponse(
+        status="ok",
+        saved_keys=saved_keys,
+        dropped_keys=dropped_keys,
+        settings=masked,
+    )
+
+
+@router.post("/import-legacy", response_model=LegacyImportResponse)
+def import_legacy_config_endpoint(
+    db: Annotated[Session, Depends(get_session)],
+    payload: Annotated[LegacyImportRequest | None, Body()] = None,
+) -> LegacyImportResponse:
+    """Opt-in one-time importer from legacy v3 config.json (read-only on source file)."""
+    req = payload or LegacyImportRequest()
+    target = Path(req.source_path).expanduser() if req.source_path else _default_legacy_config_path()
+
+    if not target.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Legacy config file not found: {target}",
+        )
+
+    try:
+        legacy_data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to read legacy config file '{target}': {exc}",
+        ) from exc
+
+    if not isinstance(legacy_data, dict):
+        raise HTTPException(status_code=400, detail="Legacy config JSON must be a dictionary.")
+
+    existing_records = {rec.key for rec in db.exec(select(AppSetting)).all()}
+    current_decrypted = load_merged_settings(db, decrypt=True)
+
+    dropped_keys = [
+        k for k in legacy_data if k in DEAD_LEGACY_SETTING_KEYS or k not in _VALID_SETTING_KEYS
+    ]
+    updates: dict[str, Any] = {}
+
+    for key, value in legacy_data.items():
+        if key in DEAD_LEGACY_SETTING_KEYS or key not in _VALID_SETTING_KEYS:
+            continue
+        if not req.overwrite and key in existing_records:
+            continue
+        updates[key] = _clamp_legacy_value(key, value)
+
+    # Fold flat legacy `api_keys` into `api_keys_by_provider[provider]` when no provider pool exists.
+    legacy_flat_keys = legacy_data.get("api_keys")
+    if isinstance(legacy_flat_keys, list) and legacy_flat_keys:
+        provider_name = str(
+            legacy_data.get("provider") or current_decrypted.get("provider") or "Gemini"
+        ).strip()
+        base_map = deepcopy(
+            updates.get("api_keys_by_provider")
+            or current_decrypted.get("api_keys_by_provider")
+            or {}
+        )
+        if not base_map.get(provider_name):
+            cleaned_flat = [str(k).strip() for k in legacy_flat_keys if str(k).strip()]
+            if cleaned_flat:
+                base_map[provider_name] = cleaned_flat
+                updates["api_keys_by_provider"] = base_map
+
+    saved_keys, masked = _persist_validated_settings(
+        db,
+        updates,
+        current_decrypted=current_decrypted,
+        dropped_keys=dropped_keys,
+    )
+    emit_system_log(
+        f"Opt-in legacy config imported from '{target}' ({len(saved_keys)} key(s) saved)",
+        level="INFO",
+    )
+    return LegacyImportResponse(
+        imported=bool(saved_keys),
+        source_path=str(target),
+        imported_keys=saved_keys,
+        dropped_keys=dropped_keys,
+        settings=masked,
+    )
