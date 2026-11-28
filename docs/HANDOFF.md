@@ -6,27 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 0-4 Audit Verification Complete (`task/electron-vanilla-ui`)
+- **Current Milestone**: Phase 5 In Progress — Sub-Phase 5.1 Complete (`task/electron-vanilla-ui`)
 - **Active Branch**: `task/electron-vanilla-ui` (branched from `dev` `74549d0`)
-- **Latest Commit**: *(this commit)* `fix(backend): honor retry overrides and sync provider model switch`
-- **Working Tree**: Clean on Phase 0-4 verification fixes commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`218 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `feat(electron): scaffold secure Electron shell and safeStorage IPC`
+- **Working Tree**: Clean on Sub-Phase 5.1 commit
+- **Build / Test State**: `pnpm --filter @rj-auto-metadata/electron run typecheck` & `build` exited 0; backend `218 passed`, Ruff `All checks passed`
 
 ---
 
 ## 2. Active In-Flight Context
 
-Branched `task/electron-vanilla-ui` off `dev` (`74549d0`) and completed full code verification of Phases 0-4 prior to starting Phase 5:
-- **`backend/app/services/queue_service.py`**: Fixed `_load_effective_config()` override precedence so `job.provider`/`job.model` apply before `settings_override` (resetting `merged["model"]` when provider changes without an explicit model override), and updated `run_job()` to persist overridden `provider`/`model` onto the `Job` row.
-- **`backend/app/api/settings.py`**: Added `_resolve_synced_provider_model()` inside `_persist_validated_settings()` so partial `PUT /api/settings` provider switches sync `model` from `selected_model_by_provider` instead of leaking a stale model from the prior provider.
-- **`docs/ROADMAP.md`**: Updated Phase 4 header status from `[IN_PROGRESS]` to `[COMPLETE]`.
+Sub-Phase `5.1` is complete on `task/electron-vanilla-ui`:
+- **`electron/package.json`, `electron/tsconfig.json`, `resources/icons/{app.ico,app.png}`**: Configured `@rj-auto-metadata/electron` workspace package (`electron ^30.0.0`, `electron-builder ^26.18.0`, `typescript ^5.8.3`), strict CommonJS `tsconfig.json`, brand `.ico`/`.png` icons, and `extraResources` excluding external CLI binaries; un-ignored `electron/tsconfig.json` from `*config*.json` in `.gitignore`.
+- **`electron/src/main.ts` & `electron/src/preload.ts`**: Implemented hardened `BrowserWindow` (`sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, offline CSP, `app://rjam/` path-traversal jail), OS `safeStorage` key sealing (`safe_storage.bin` / `safe_storage-dev.bin`) + IPC, allowlisted `open-path` / `show-item-in-folder` / `read-text-file` / `read-image-data-url`, `http:`/`https:`-only `openExternal`, flat `window.rjMeta` bridge, FastAPI dev/prod spawn with dynamic port + `RJ_BRIDGE_TOKEN`/`RJ_APP_DATA_DIR`/`RJ_TOOLS_DIR` injection, and graceful `/api/system/shutdown` + `taskkill /T /F` teardown.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.1 (`electron/`)**: Scaffold `electron/package.json`, `electron/tsconfig.json`, `electron/src/{main,preload}.ts`, and `resources/icons/` (`sandbox: true`, `contextIsolation: true`, `app://rjam/`, `safeStorage`, `X-Bridge-Token`, `taskkill /T /F`), then verify `pnpm --filter @rj-auto-metadata/electron run typecheck`.
-2. **Sub-Phase 5.2-5.4 (`frontend/`, `tests/frontend/`)**: Build Raycast Dark Precision shell, Workspace/Results/Settings pages, and `node --test` suites in atomic commits.
+1. **Sub-Phase 5.2 (`frontend/`)**: Build Raycast Dark Precision shell (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled `Inter`/`JetBrains Mono`/`Plus Jakarta Sans` fonts, `icons.js`, `custom_select.js`, `custom_controls.js`, `toast.js`, `item_detail_modal.js`, `validators.js`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`, `app.js`).
+2. **Sub-Phase 5.3-5.4 (`frontend/pages/`, `tests/frontend/`)**: Implement Workspace, Results, Settings pages, interactive Electron smoke test, and full `node --test` suites.
 3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates in every commit; do not merge to `dev` or push without explicit owner instruction.
 
 ---
@@ -54,7 +53,8 @@ Branched `task/electron-vanilla-ui` off `dev` (`74549d0`) and completed full cod
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 19 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Phase 0-4 audit verification fixes: retry override precedence, provider-switch model sync, `ROADMAP.md` sync (`218` passed) | Sub-Phase `5.1`: Electron shell, `safeStorage` IPC, backend lifecycle |
+| 20 | 2026-11-28 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.1`: hardened Electron shell (`main.ts`, `preload.ts`), `safeStorage` IPC, `app://rjam/`, `taskkill /T /F`, `resources/icons/` (`tsc` exit 0) | Sub-Phase `5.2`: Raycast dark shell, bridge, WS client & components |
+| 19 | 2026-11-28 | `task/electron-vanilla-ui` | `5130d9c` | Phase 0-4 audit verification fixes: retry override precedence, provider-switch model sync, `ROADMAP.md` sync (`218` passed) | Sub-Phase `5.1`: Electron shell, `safeStorage` IPC, backend lifecycle |
 | 18 | 2026-11-28 | `task/queue-orchestrator-ws` -> `dev` | `777d1d3` | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports`, `system/validate-folders` routers, job-scoped `/ws/jobs` + `/ws/jobs/{job_id}`, and E2E integration suite (`217` passed); merged `-> dev` (`74549d0`) | Phase 5 (`task/electron-vanilla-ui`), Sub-Phase `5.1` |
 | 17 | 2026-11-28 | `task/queue-orchestrator-ws` | `9019545` | Sub-Phase `4.1`: `pipeline_service.py`, `queue_service.py`, `compute_job_rollup()`, non-destructive copy, 3-fail/fatal breaker, Graceful/Force Stop, partial retry (`214` passed) | Sub-Phase `4.2`: `folders`, `jobs`, `assets`, `exports` routers & `/ws/jobs` integration tests |
 | 16 | 2026-11-28 | `task/queue-orchestrator-ws` | `11a5d85` | Phase 0-3 audit fixes: startup `cleanup_stale_temp_dirs()`, `Job.cancelled_items` migration, ExifTool pipe/error guard, SVG error catch, `package.json` pytest config (`209` passed) | Sub-Phase `4.1`: QueueService, non-destructive pipeline, and circuit breaker |

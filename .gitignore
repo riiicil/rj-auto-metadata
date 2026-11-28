@@ -29,6 +29,8 @@ venv.bak/
 
 # Secrets, local config & caches
 *config*.json
+!tsconfig.json
+!electron/tsconfig.json
 processed_cache.json
 firebase_config.py
 src/config/firebase_config.py
