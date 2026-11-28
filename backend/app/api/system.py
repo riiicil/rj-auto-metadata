@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from sqlmodel import Session
 
+from app.api.folders import validate_folders_preflight
+from app.api.settings import load_merged_settings
+from app.db.database import get_session
+from app.schemas.schemas import ValidateFoldersRequest, ValidateFoldersResponse
 from app.services.dependency_service import (
     DownloadConflictError,
     UnknownToolError,
@@ -15,6 +20,22 @@ from app.services.dependency_service import (
 )
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+
+@router.post("/validate-folders", response_model=ValidateFoldersResponse)
+def validate_system_folders_endpoint(
+    payload: ValidateFoldersRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> ValidateFoldersResponse:
+    """Alias for POST /api/folders/validate providing preflight folder & tool checks."""
+    settings = load_merged_settings(db, decrypt=False)
+    embedding_enabled = str(settings.get("embedding", "Enable")).strip().lower() != "disable"
+    return validate_folders_preflight(
+        payload.input_dir,
+        payload.output_dir,
+        recursive=payload.recursive,
+        embedding_enabled=embedding_enabled,
+    )
 
 
 @router.get("/dependencies")

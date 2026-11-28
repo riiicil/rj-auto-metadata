@@ -1,0 +1,562 @@
+"""End-to-end mocked backend integration tests for Phase 4 REST routers and WebSocket stream."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlmodel import Session
+from starlette.websockets import WebSocketDisconnect
+
+from app.core.config import reset_settings_cache
+from app.core.logger import clear_event_history, clear_job_log_cache
+from app.core.security import get_bridge_token
+from app.db.database import get_engine, init_db, reset_engine
+from app.db.models import Job
+from app.main import app
+from app.services import exif_service
+from app.services.csv_service import PLATFORM_FILENAMES
+from app.services.exif_service import ExifStatus, ExifWriteResult
+from app.services.queue_service import get_queue_service, reset_queue_service
+
+
+def _isolated_integration_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "app_data"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_TOOLS_DIR", str(tmp_path / "tools"))
+    monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "e2e-integration-safe-key-xyz")
+    monkeypatch.setenv("RJ_BRIDGE_TOKEN", "e2e-bridge-token-123456")
+    reset_settings_cache()
+    reset_engine()
+    clear_job_log_cache()
+    clear_event_history()
+    init_db()
+    reset_queue_service()
+    return data_dir
+
+
+def _make_jpg(path: Path, color: tuple[int, int, int] = (20, 140, 130)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (64, 48), color=color)
+    try:
+        img.save(path, format="JPEG", quality=90)
+    finally:
+        img.close()
+    return path
+
+
+def _make_png(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGBA", (64, 48), color=(10, 180, 160, 255))
+    try:
+        img.save(path, format="PNG")
+    finally:
+        img.close()
+    return path
+
+
+def _make_svg(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64">'
+        '<rect width="128" height="64" fill="#079183"/></svg>',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _chat_ok(title: str, keywords: list[str] | None = None) -> dict[str, Any]:
+    body = {
+        "title": title,
+        "description": f"Commercial stock asset showing {title.lower()}.",
+        "keywords": keywords or ["landscape", "minimal", "teal banner"],
+        "adobe_stock_category": "11",
+        "shutterstock_category": "Nature",
+    }
+    return {
+        "id": "chatcmpl-e2e",
+        "model": "test-vision-model",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(body)},
+            }
+        ],
+    }
+
+
+def _read_csv(path: Path) -> list[list[str]]:
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return list(csv.reader(fh))
+
+
+def _wait_for_job_terminal(tc: TestClient, job_id: int, timeout: float = 5.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        resp = tc.get(f"/api/jobs/{job_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["status"] not in ("pending", "running", "stopping"):
+            return data
+        time.sleep(0.02)
+    raise AssertionError(f"Timed out waiting for job {job_id} to reach terminal status")
+
+
+def test_phase4_endpoints_enforce_bridge_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_integration_env(monkeypatch, tmp_path)
+    try:
+        with TestClient(app) as unauth:
+            for method, path, body in (
+                ("POST", "/api/folders/validate", {"input_dir": "", "output_dir": ""}),
+                ("POST", "/api/system/validate-folders", {"input_dir": "", "output_dir": ""}),
+                ("POST", "/api/jobs", {"input_dir": "", "output_dir": ""}),
+                ("GET", "/api/jobs", None),
+                ("GET", "/api/jobs/1", None),
+                ("GET", "/api/jobs/1/items", None),
+                ("PATCH", "/api/jobs/1/items/1", {"title": "x"}),
+                ("POST", "/api/jobs/1/stop", {"mode": "graceful"}),
+                ("POST", "/api/jobs/1/retry-failed", {}),
+                ("DELETE", "/api/jobs/1", None),
+                ("GET", "/api/assets", None),
+                ("PATCH", "/api/assets/1", {"title": "x"}),
+                ("GET", "/api/exports/platforms", None),
+                ("GET", "/api/exports/1", None),
+                ("POST", "/api/exports/1", {}),
+            ):
+                resp = unauth.request(method, path, json=body)
+                assert resp.status_code == 401, f"Expected 401 on {method} {path}"
+                bad_resp = unauth.request(
+                    method,
+                    path,
+                    json=body,
+                    headers={"X-Bridge-Token": "wrong-token"},
+                )
+                assert bad_resp.status_code == 403, f"Expected 403 on {method} {path}"
+
+            with pytest.raises(WebSocketDisconnect), unauth.websocket_connect("/ws/jobs/1"):
+                pass
+            with (
+                pytest.raises(WebSocketDisconnect),
+                unauth.websocket_connect("/ws/jobs/1?token=wrong-token"),
+            ):
+                pass
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_folder_validation_and_job_preflight_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_integration_env(monkeypatch, tmp_path)
+    try:
+        token_hdr = {"X-Bridge-Token": get_bridge_token()}
+        in_dir = tmp_path / "media_in"
+        out_dir = tmp_path / "media_out"
+        _make_jpg(in_dir / "photo.jpg")
+        _make_png(in_dir / "icon.png")
+        _make_svg(in_dir / "vector.svg")
+        (in_dir / "notes.txt").write_text("ignored", encoding="utf-8")
+        (in_dir / "clip.mp4").write_bytes(b"stub-mp4")
+        (in_dir / "art.eps").write_bytes(b"%!PS")
+
+        not_a_dir = tmp_path / "file_as_output.txt"
+        not_a_dir.write_text("x", encoding="utf-8")
+
+        with TestClient(app, headers=token_hdr) as tc:
+            # Invalid folders
+            bad_val = tc.post(
+                "/api/folders/validate",
+                json={"input_dir": str(tmp_path / "missing"), "output_dir": str(not_a_dir)},
+            )
+            assert bad_val.status_code == 200
+            bad_body = bad_val.json()
+            assert bad_body["valid"] is False
+            assert bad_body["output_writable"] is False
+            assert len(bad_body["errors"]) >= 2
+
+            # Valid mixed inventory via /api/system/validate-folders alias
+            ok_val = tc.post(
+                "/api/system/validate-folders",
+                json={"input_dir": str(in_dir), "output_dir": str(out_dir)},
+            )
+            assert ok_val.status_code == 200
+            ok_body = ok_val.json()
+            assert ok_body["valid"] is True
+            assert ok_body["output_writable"] is True
+            inv = ok_body["inventory"]
+            assert inv["supported_files"] == 5
+            assert inv["images"] == 2
+            assert inv["vectors"] == 2
+            assert inv["videos"] == 1
+            assert inv["unsupported"] == 1
+            assert inv["requires_ghostscript"] is True
+            assert inv["requires_ffmpeg"] is True
+
+            # Same-directory warning check
+            same_val = tc.post(
+                "/api/folders/validate",
+                json={"input_dir": str(in_dir), "output_dir": str(in_dir)},
+            )
+            assert same_val.status_code == 200
+            assert same_val.json()["same_directory"] is True
+            assert any("same" in w.lower() for w in same_val.json()["warnings"])
+
+            # Pre-flight rejections on POST /api/jobs (0 AI calls made)
+            ai_calls = 0
+
+            def fail_if_called(request: httpx.Request) -> httpx.Response:
+                nonlocal ai_calls
+                ai_calls += 1
+                return httpx.Response(200, json=_chat_ok("Never"), request=request)
+
+            get_queue_service()._transport = httpx.MockTransport(fail_if_called)
+
+            # 1. Missing model
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "",
+                    "api_keys_by_provider": {"OpenAI": ["sk-valid-key-1234"]},
+                },
+            )
+            no_model = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_dir), "output_dir": str(out_dir)},
+            )
+            assert no_model.status_code == 400
+            assert no_model.headers.get("X-Error-Code") == "MODEL_SELECTION_REQUIRED"
+
+            # 2. SSRF Custom URL
+            ssrf_job = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "settings_override": {
+                        "provider": "Custom",
+                        "custom_base_url": "http://169.254.169.254/latest/meta-data/",
+                        "model": "test-vision-model",
+                    },
+                },
+            )
+            assert ssrf_job.status_code == 400
+            assert ssrf_job.headers.get("X-Error-Code") == "SSRF_BLOCKED"
+
+            # 3. Missing API key on remote provider
+            no_key = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "settings_override": {
+                        "provider": "Mistral",
+                        "model": "test-vision-model",
+                        "api_keys_by_provider": {"Mistral": []},
+                    },
+                },
+            )
+            assert no_key.status_code == 400
+            assert no_key.headers.get("X-Error-Code") == "API_KEY_MISSING"
+
+            # 4. Unwritable output directory
+            bad_out = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(not_a_dir),
+                    "settings_override": {
+                        "provider": "OpenAI",
+                        "model": "test-vision-model",
+                        "api_keys_by_provider": {"OpenAI": ["sk-valid-key-1234"]},
+                    },
+                },
+            )
+            assert bad_out.status_code == 400
+            assert bad_out.headers.get("X-Error-Code") == "OUTPUT_NOT_WRITABLE"
+            assert ai_calls == 0
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_integration_env(monkeypatch, tmp_path)
+    try:
+        token = get_bridge_token()
+        token_hdr = {"X-Bridge-Token": token}
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            ext = Path(file_path).suffix.lower()
+            if ext == ".svg":
+                return ExifWriteResult(
+                    ok=True, status=ExifStatus.SKIPPED_UNSUPPORTED, profile="unsupported"
+                )
+            if ext == ".png":
+                return ExifWriteResult(
+                    ok=True, status=ExifStatus.SKIPPED_CSV_ONLY, profile="png_xmp"
+                )
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr(exif_service, "embed_metadata", fake_embed_ok)
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "e2e_in"
+        out_dir = tmp_path / "e2e_out"
+        jpg_src = _make_jpg(in_dir / "alpine.jpg")
+        png_src = _make_png(in_dir / "badge.png")
+        svg_src = _make_svg(in_dir / "shape.svg")
+
+        secret_api_key = "sk-e2e-live-secret-token-8888"
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_ok("Teal Mountain Logo", ["mountain", "teal peak", "nature"]),
+                request=request,
+            )
+
+        queue = get_queue_service()
+        queue._transport = httpx.MockTransport(ok_handler)
+
+        with TestClient(app, headers=token_hdr) as tc:
+            save_resp = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "selected_model_by_provider": {"OpenAI": "test-vision-model"},
+                    "api_keys_by_provider": {"OpenAI": [secret_api_key]},
+                    "workers": 1,
+                    "delay": 0,
+                    "auto_retry": False,
+                    "country_123rf": "US",
+                },
+            )
+            assert save_resp.status_code == 200
+
+            with tc.websocket_connect("/ws/jobs") as ws:
+                hello = ws.receive_json()
+                assert hello["type"] == "connected"
+
+                created = tc.post(
+                    "/api/jobs",
+                    json={"input_dir": str(in_dir), "output_dir": str(out_dir), "label": "E2E Batch"},
+                )
+                assert created.status_code == 201
+                created_body = created.json()
+                job_id = created_body["job"]["id"]
+                assert created_body["total_items"] == 3
+
+                ws_events: list[dict[str, Any]] = []
+                while True:
+                    evt = ws.receive_json()
+                    assert secret_api_key not in json.dumps(evt)
+                    ws_events.append(evt)
+                    if evt.get("type") == "job_finished" and evt.get("job_id") == job_id:
+                        break
+
+                event_types = {e["type"] for e in ws_events}
+                assert {
+                    "job_started",
+                    "item_update",
+                    "job_progress",
+                    "csv_export",
+                    "job_finished",
+                    "log",
+                } <= event_types
+
+            # Verify job-scoped WebSocket streams both job_id and log events + ping/pong
+            with tc.websocket_connect(f"/ws/jobs/{job_id}") as ws_scoped:
+                scoped_hello = ws_scoped.receive_json()
+                assert scoped_hello["type"] == "connected"
+                assert scoped_hello["job_id"] == job_id
+                assert any(e["type"] == "job_finished" for e in scoped_hello["recent_events"])
+                assert any(e["type"] == "log" for e in scoped_hello["recent_events"])
+                ws_scoped.send_text("ping")
+                assert ws_scoped.receive_json() == {"type": "pong"}
+
+            # Verify DB snapshot never leaks plaintext secrets
+            with Session(get_engine()) as session:
+                db_job = session.get(Job, job_id)
+                assert db_job is not None
+                assert secret_api_key not in db_job.settings_snapshot_json
+
+            # Non-destructive default kept all 3 originals and created copies + 6 CSVs
+            assert jpg_src.is_file() and png_src.is_file() and svg_src.is_file()
+            for fname in PLATFORM_FILENAMES.values():
+                assert (out_dir / fname).is_file()
+
+            # Paginated jobs, job items, and global assets endpoints
+            jobs_list = tc.get("/api/jobs?limit=10&offset=0")
+            assert jobs_list.status_code == 200
+            assert int(jobs_list.headers["X-Total-Count"]) >= 1
+            assert jobs_list.json()["jobs"][0]["status"] == "completed"
+
+            items_vec = tc.get(f"/api/jobs/{job_id}/items?media_type=vector")
+            assert items_vec.status_code == 200
+            assert int(items_vec.headers["X-Total-Count"]) == 1
+            svg_item = items_vec.json()["items"][0]
+            assert svg_item["exif_status"] == "skipped_unsupported"
+
+            assets_resp = tc.get(f"/api/assets?job_id={job_id}&search=alpine")
+            assert assets_resp.status_code == 200
+            assert int(assets_resp.headers["X-Total-Count"]) == 1
+            jpg_item = assets_resp.json()["items"][0]
+
+            # Edit metadata via both /api/jobs/.../items/... and /api/assets/... then re-export
+            patch1 = tc.patch(
+                f"/api/jobs/{job_id}/items/{jpg_item['id']}",
+                json={
+                    "title": "Edited: Alpine Summit Horizon",
+                    "keywords": ["edited alpine", "snow peak"],
+                    "adobe_category_id": "21",
+                },
+            )
+            assert patch1.status_code == 200
+            assert patch1.json()["adobe_category_id"] == "21"
+
+            patch2 = tc.patch(
+                f"/api/assets/{svg_item['id']}",
+                json={
+                    "title": "Minimal Teal Emblem",
+                    "shutterstock_category": "Abstract",
+                },
+            )
+            assert patch2.status_code == 200
+            assert patch2.json()["shutterstock_category"] == "Abstract"
+
+            platforms_resp = tc.get("/api/exports/platforms")
+            assert platforms_resp.status_code == 200
+            assert len(platforms_resp.json()["platforms"]) == 6
+
+            reexport = tc.post(f"/api/exports/{job_id}", json={})
+            assert reexport.status_code == 200
+            assert reexport.json()["ok"] is True
+
+            as_rows = _read_csv(out_dir / PLATFORM_FILENAMES["adobe_stock"])
+            assert any(row[1] == "Edited: Alpine Summit Horizon." and row[3] == "21" for row in as_rows[1:])
+            rf_rows = _read_csv(out_dir / PLATFORM_FILENAMES["123rf"])
+            assert rf_rows[1][4] == "US"
+
+            exp_status = tc.get(f"/api/exports/{job_id}")
+            assert exp_status.status_code == 200
+            assert all(f["exists"] and f["size_bytes"] > 0 for f in exp_status.json()["files"])
+
+            # Surfacing PermissionError via POST /api/exports/{job_id}
+            real_replace = os.replace
+
+            def lock_adobe_csv(src, dst) -> None:
+                if Path(dst).name == PLATFORM_FILENAMES["adobe_stock"]:
+                    raise PermissionError("Locked in Excel")
+                real_replace(src, dst)
+
+            monkeypatch.setattr(os, "replace", lock_adobe_csv)
+            locked_exp = tc.post(f"/api/exports/{job_id}", json={})
+            assert locked_exp.status_code == 200
+            locked_body = locked_exp.json()
+            assert locked_body["ok"] is False
+            assert locked_body["failed_platforms"] == ["adobe_stock"]
+            assert locked_body["outcomes"]["adobe_stock"]["error_type"] == "PermissionError"
+            monkeypatch.setattr(os, "replace", real_replace)
+
+            # Fatal 401 circuit breaker alert + partial retry via REST
+            in_retry = tmp_path / "retry_in"
+            out_retry = tmp_path / "retry_out"
+            _make_jpg(in_retry / "r1.jpg")
+            _make_jpg(in_retry / "r2.jpg")
+
+            mode = {"auth_fail": True}
+
+            def auth_then_ok(request: httpx.Request) -> httpx.Response:
+                if mode["auth_fail"]:
+                    return httpx.Response(401, json={"error": {"message": "bad key"}}, request=request)
+                return httpx.Response(200, json=_chat_ok("Recovered Retry Asset"), request=request)
+
+            queue._transport = httpx.MockTransport(auth_then_ok)
+            clear_event_history()
+
+            failed_job_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_retry), "output_dir": str(out_retry)},
+            )
+            assert failed_job_resp.status_code == 201
+            failed_job_id = failed_job_resp.json()["job"]["id"]
+            failed_done = _wait_for_job_terminal(tc, failed_job_id)
+            assert failed_done["status"] == "failed"
+            assert failed_done["failed_items"] == 1
+            assert failed_done["cancelled_items"] == 1
+
+            # Retry failed + cancelled items cleanly
+            mode["auth_fail"] = False
+            retried_resp = tc.post(
+                f"/api/jobs/{failed_job_id}/retry-failed",
+                json={"include_cancelled": True},
+            )
+            assert retried_resp.status_code == 200
+            retried_done = _wait_for_job_terminal(tc, failed_job_id)
+            assert retried_done["status"] == "completed"
+            assert retried_done["completed_items"] == 2
+
+            # Force Stop & 409 active job conflict via REST
+            in_stop = tmp_path / "stop_in"
+            out_stop = tmp_path / "stop_out"
+            _make_jpg(in_stop / "s1.jpg")
+
+            class SlowStopTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                    await asyncio.sleep(5)
+                    return httpx.Response(200, json=_chat_ok("Slow"), request=request)
+
+            queue._transport = SlowStopTransport()
+            stop_job_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_stop), "output_dir": str(out_stop)},
+            )
+            assert stop_job_resp.status_code == 201
+            stop_job_id = stop_job_resp.json()["job"]["id"]
+
+            # Concurrent job start or delete while running returns 409
+            conflict_create = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_stop), "output_dir": str(out_stop)},
+            )
+            assert conflict_create.status_code == 409
+            conflict_del = tc.delete(f"/api/jobs/{stop_job_id}")
+            assert conflict_del.status_code == 409
+
+            stopped_call = tc.post(f"/api/jobs/{stop_job_id}/stop", json={"mode": "force"})
+            assert stopped_call.status_code == 200
+            stopped_done = _wait_for_job_terminal(tc, stop_job_id)
+            assert stopped_done["status"] == "stopped"
+            assert stopped_done["cancelled_items"] == 1
+
+            del_ok = tc.delete(f"/api/jobs/{stop_job_id}")
+            assert del_ok.status_code == 200
+            assert del_ok.json()["deleted"] is True
+            assert tc.get(f"/api/jobs/{stop_job_id}").status_code == 404
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

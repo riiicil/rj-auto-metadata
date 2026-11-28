@@ -246,3 +246,244 @@ class VerifyKeysResponse(BaseModel):
     valid_count: int = 0
     invalid_count: int = 0
     results: list[KeyVerificationItem] = Field(default_factory=list)
+
+
+class ValidateFoldersRequest(BaseModel):
+    """Request payload for folder preflight validation."""
+
+    input_dir: str = ""
+    output_dir: str = ""
+    recursive: bool = False
+
+    @field_validator("input_dir", "output_dir", mode="before")
+    @classmethod
+    def _strip_dir(cls, value: Any) -> str:
+        return str(value or "").strip()
+
+
+class MediaFileEntry(BaseModel):
+    """Single discovered media entry returned in folder inventory preview."""
+
+    path: str
+    filename: str
+    extension: str
+    media_type: str
+    size_bytes: int = 0
+
+
+class FolderInventoryOut(BaseModel):
+    """Aggregated counts of supported and unsupported files in input_dir."""
+
+    total_files: int = 0
+    supported_files: int = 0
+    images: int = 0
+    vectors: int = 0
+    videos: int = 0
+    unsupported: int = 0
+    by_extension: dict[str, int] = Field(default_factory=dict)
+    requires_ghostscript: bool = False
+    requires_ffmpeg: bool = False
+
+
+class ValidateFoldersResponse(BaseModel):
+    """Response payload for POST /api/folders/validate and /api/system/validate-folders."""
+
+    valid: bool
+    input_exists: bool = False
+    input_readable: bool = False
+    output_writable: bool = False
+    same_directory: bool = False
+    input_dir: str = ""
+    output_dir: str = ""
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    inventory: FolderInventoryOut = Field(default_factory=FolderInventoryOut)
+    sample_files: list[MediaFileEntry] = Field(default_factory=list)
+
+
+class CreateJobRequest(BaseModel):
+    """Request payload for creating and optionally starting a batch job."""
+
+    input_dir: str | None = None
+    output_dir: str | None = None
+    label: str | None = None
+    recursive: bool = False
+    auto_start: bool = True
+    settings_override: dict[str, Any] | None = None
+
+
+class StopJobRequest(BaseModel):
+    """Request payload for two-stage Graceful vs Force stop."""
+
+    mode: Literal["graceful", "force"] = "graceful"
+
+
+class RetryJobRequest(BaseModel):
+    """Request payload for retrying failed/cancelled items of a job."""
+
+    include_cancelled: bool = False
+    auto_start: bool = True
+    settings_override: dict[str, Any] | None = None
+
+
+class JobCountsOut(BaseModel):
+    """Authoritative item status breakdown for a job."""
+
+    total_items: int = 0
+    pending_items: int = 0
+    running_items: int = 0
+    completed_items: int = 0
+    failed_items: int = 0
+    skipped_items: int = 0
+    cancelled_items: int = 0
+
+
+class JobOut(BaseModel):
+    """Serialized Job summary returned by job endpoints."""
+
+    id: int
+    job_uid: str
+    label: str
+    input_dir: str
+    output_dir: str
+    provider: str
+    model: str
+    status: str
+    total_items: int = 0
+    completed_items: int = 0
+    failed_items: int = 0
+    skipped_items: int = 0
+    cancelled_items: int = 0
+    counts: JobCountsOut = Field(default_factory=JobCountsOut)
+    error_message: str | None = None
+    started_at: UTCDateTimeOut | None = None
+    finished_at: UTCDateTimeOut | None = None
+    created_at: UTCDateTimeOut
+    updated_at: UTCDateTimeOut
+
+
+class JobListResponse(BaseModel):
+    """Paginated job listing response."""
+
+    jobs: list[JobOut] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 50
+    offset: int = 0
+
+
+class JobItemOut(BaseModel):
+    """Serialized JobItem metadata and processing status."""
+
+    id: int
+    job_id: int
+    source_path: str
+    output_path: str | None = None
+    filename: str
+    extension: str
+    media_type: str
+    status: str
+    title: str = ""
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    adobe_category_id: str = ""
+    shutterstock_category: str = ""
+    exif_status: str = "pending"
+    retry_count: int = 0
+    error_code: str | None = None
+    error_message: str | None = None
+    started_at: UTCDateTimeOut | None = None
+    finished_at: UTCDateTimeOut | None = None
+    created_at: UTCDateTimeOut
+    updated_at: UTCDateTimeOut
+
+
+class JobItemPatchRequest(BaseModel):
+    """Partial update payload for editing persisted SQLite item metadata."""
+
+    title: str | None = None
+    description: str | None = None
+    keywords: list[str] | str | None = None
+    adobe_category_id: str | None = None
+    shutterstock_category: str | None = None
+
+
+class JobDetailResponse(BaseModel):
+    """Detailed Job payload paired with its JobItem rows."""
+
+    job: JobOut
+    items: list[JobItemOut] = Field(default_factory=list)
+    total_items: int = 0
+
+
+class AssetListResponse(BaseModel):
+    """Paginated global asset listing across jobs."""
+
+    items: list[JobItemOut] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 100
+    offset: int = 0
+
+
+class ExportJobRequest(BaseModel):
+    """Optional override parameters when exporting/re-exporting job CSVs."""
+
+    output_dir: str | None = None
+    platforms: list[str] | None = None
+    auto_category: bool | None = None
+    max_keywords: int | None = Field(default=None, ge=1, le=50)
+    country_123rf: str | None = Field(default=None, max_length=10)
+
+
+class PlatformCsvOutcomeOut(BaseModel):
+    """Per-platform CSV write status returned in ExportJobResponse."""
+
+    platform: str
+    filename: str
+    path: str
+    ok: bool
+    row_count: int = 0
+    error: str | None = None
+    error_type: str | None = None
+
+
+class ExportJobResponse(BaseModel):
+    """Aggregated 6-platform CSV export result."""
+
+    ok: bool
+    job_id: int
+    output_dir: str
+    failed_platforms: list[str] = Field(default_factory=list)
+    exported_files: dict[str, str] = Field(default_factory=dict)
+    outcomes: dict[str, PlatformCsvOutcomeOut] = Field(default_factory=dict)
+
+
+class ExportPlatformInfoOut(BaseModel):
+    """Platform CSV schema metadata."""
+
+    id: str
+    filename: str
+    headers: list[str] = Field(default_factory=list)
+
+
+class ExportPlatformsResponse(BaseModel):
+    """Response payload for GET /api/exports/platforms."""
+
+    platforms: list[ExportPlatformInfoOut] = Field(default_factory=list)
+
+
+class ExportFileStatusOut(BaseModel):
+    """Existing CSV file inspection entry for GET /api/exports/{job_id}."""
+
+    platform: str
+    filename: str
+    path: str
+    exists: bool
+    size_bytes: int = 0
+
+
+class ExportFilesStatusResponse(BaseModel):
+    """Response payload for GET /api/exports/{job_id}."""
+
+    job_id: int
+    output_dir: str
+    files: list[ExportFileStatusOut] = Field(default_factory=list)

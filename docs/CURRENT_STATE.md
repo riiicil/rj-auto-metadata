@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-28*  
 *Active Branch: `task/queue-orchestrator-ws`*  
-*Current Milestone: Phase 4 Sub-Phase 4.1 Complete (Queue Service, Non-Destructive Pipeline & Circuit Breaker)*
+*Current Milestone: Phase 4 Complete — Sub-Phase 4.2 Complete (Jobs, Assets, Exports, Folder Validation & WebSocket API)*
 
 ---
 
@@ -12,7 +12,7 @@
 - **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[COMPLETE]` (`Sub-Phase 1.1` `[COMPLETE]`, `Sub-Phase 1.2` `[COMPLETE]`, `Sub-Phase 1.3` `[COMPLETE]`)
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
-- **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[IN_PROGRESS]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[PLANNED]`)
+- **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell & Zero-Build Vanilla ESM Frontend**: `[PLANNED]` (`Sub-Phases 5.1`-`5.4`)
 - **Phase 6 — Packaging, Licensing & v4.0.0 Release Readiness**: `[PLANNED]` (`Sub-Phases 6.1`-`6.2`)
 
@@ -39,7 +39,7 @@
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-28.md` (`ADR-001`..`ADR-008` resolved/accepted) | Full English zero-emoji governance suite + formal ADRs + platform CSV & ExifTool specs | `[COMPLETE]` |
 | **Baseline Characterization Tests** | `tests/backend/conftest.py` + `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py` (`86 passed`) + `tests/api/` (`13 passed`) | Offline golden-master `pytest` suite locking categories, 6 CSV schemas & sanitizers | `[COMPLETE]` |
 | **Legacy Runtime (`src/`, `main.py`)** | Retained untouched during Phase 0-5 for characterization testing (`v3.12.3`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[PLANNED]` |
-| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger,errors,provider_presets,ai_client,ai_prompt,sanitizer}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system}.py,services/{dependency_service,provider_service,media_prep_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, `compute_job_rollup()`, additive `cancelled_items` migration & crash recovery, startup stale temp cleanup, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven tool discovery & SHA-256 verified installer, universal async OpenAI-compat vision client, 4-tier catalog filter, `Retry-After` key rotator, stateless prompt engine & sanitizer, single-pass `1024px/q82` media prep, declarative ExifTool embedder & pipe-safe `-stay_open` worker, AI-first category resolver & 6-platform CSV exporter, Curator-style `QueueService` + non-destructive `PipelineService`, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[IN_PROGRESS]` |
+| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger,errors,provider_presets,ai_client,ai_prompt,sanitizer}.py,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,exports}.py,services/{dependency_service,provider_service,media_prep_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, `compute_job_rollup()`, additive `cancelled_items` migration & crash recovery, startup stale temp cleanup, masked settings API + `enc:v1:` + clamped legacy importer, manifest-driven tool discovery & SHA-256 verified installer, universal async OpenAI-compat vision client, 4-tier catalog filter, `Retry-After` key rotator, stateless prompt engine & sanitizer, single-pass `1024px/q82` media prep, declarative ExifTool embedder & pipe-safe `-stay_open` worker, AI-first category resolver & 6-platform CSV exporter, Curator-style `QueueService` + non-destructive `PipelineService`, 3-failure & fatal-auth circuit breaker, Graceful/Force Stop, partial retry, folder/inventory validation, paginated jobs/assets CRUD, CSV export API, and job-scoped `/ws/jobs` + `/ws/jobs/{job_id}` WebSocket streams) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[COMPLETE]` |
 | **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | Not yet scaffolded | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[PLANNED]` |
 
 ---
@@ -57,7 +57,6 @@
 
 ## 5. What Does NOT Exist Yet
 
-- Phase `4` Sub-Phase `4.2` REST routers (`folders`, `jobs`, `assets`, `exports`, `system/validate-folders`) and job-scoped `/ws/jobs/{job_id}` WebSocket stream + E2E integration tests.
 - `electron/`, `frontend/`, `tests/frontend/` (Phase `5`).
 - `scripts/{dev,app,build,check}.ps1`, `resources/icons/`, `THIRD_PARTY_LICENSES.md` (Phase `6`).
 
@@ -81,10 +80,11 @@
 - **Sub-Phase 3.2 (`0b09e77`)**: Implemented `backend/app/services/exif_service.py` and `tests/backend/unit/test_exif_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`203 passed`), Ruff `All checks passed`.
 - **Sub-Phase 3.3 (`534dffd`, merged `dcb0d22`)**: Implemented `category_service.py`, `csv_service.py`, `country_123rf` schema setting, and `tests/backend/unit/test_category_and_csv_service.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`206 passed`), Ruff `All checks passed`.
 - **Phase 0-3 Verification Fixes (`11a5d85`)**: Wired startup `cleanup_stale_temp_dirs()` in `main.py`, added `Job.cancelled_items` + additive SQLite migration + recovery recount, hardened `ExifToolWorker` broken-pipe & `resvg-py` runtime exceptions, and aligned `package.json` `test:backend` with `-c backend/pyproject.toml` (`209 passed`, Ruff `All checks passed`).
-- **Sub-Phase 4.1 *(this commit)***: Implemented `compute_job_rollup()` (`models.py`), `pipeline_service.py`, `queue_service.py`, shutdown wiring in `main.py`, and `tests/backend/unit/test_queue_and_pipeline.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`214 passed`), Ruff `All checks passed`.
+- **Sub-Phase 4.1 (`9019545`)**: Implemented `compute_job_rollup()` (`models.py`), `pipeline_service.py`, `queue_service.py`, shutdown wiring in `main.py`, and `tests/backend/unit/test_queue_and_pipeline.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`214 passed`), Ruff `All checks passed`.
+- **Sub-Phase 4.2 *(this commit)***: Implemented Phase 4 schemas (`schemas.py`), routers (`folders.py`, `jobs.py`, `exports.py`, `system/validate-folders`), job-scoped `/ws/jobs` + `/ws/jobs/{job_id}` (`health.py`), app router wiring (`main.py`), and `tests/backend/integration/test_phase4_api_and_ws.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`217 passed`), Ruff `All checks passed`.
 
 ---
 
 ## 7. Immediate Next Step
 
-- Implement **Phase 4, Sub-Phase 4.2** on `task/queue-orchestrator-ws`: add Phase 4 schemas plus `folders`, `jobs`, `assets`, `exports`, `system/validate-folders` routers, upgrade `/ws/jobs` + `/ws/jobs/{job_id}`, and add E2E mocked integration tests in `tests/backend/integration/`.
+- Await owner review and explicit confirmation before merging `task/queue-orchestrator-ws` into `dev` via `git merge --no-ff`, then begin **Phase 5, Sub-Phase 5.1** on `task/electron-esm-ui`.
