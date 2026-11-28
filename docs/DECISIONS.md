@@ -82,40 +82,38 @@
 ---
 
 ## ADR-006: Declarative ExifTool Embedding & 6-Platform CSV Compatibility Contract
-- **Status**: ACCEPTED *(with two legacy discrepancies flagged for owner confirmation)*
+- **Status**: ACCEPTED
 - **Date**: 2026-11-28
-- **Context**: Legacy `exif_writer.py` imported unused `sqlalchemy` and `gemini_api`, hit pipe-buffer deadlocks without `--` or timeouts, lacked a return statement in `_try_minimal_video_metadata()`, and fell through `not_supported` into broken `.svg` writes. Meanwhile `csv_exporter.py` commented out its return statement (silently failing on every run), discarded AI-predicted categories, disabled only Adobe Stock when `auto_kategori_enabled=False`, hardcoded `"ID"` in 123RF, leaked Vecteezy's substring `"vector"` filter into Miri Canvas, and stripped `.` periods prior to `rfind('.')` sentence truncation.
+- **Context**: Legacy `exif_writer.py` imported unused `sqlalchemy` and `gemini_api`, hit pipe-buffer deadlocks without `--` or timeouts, lacked a return statement in `_try_minimal_video_metadata()`, and fell through `not_supported` into broken `.svg` writes. Meanwhile `csv_exporter.py` commented out its return statement (silently failing on every run), discarded AI-predicted categories, disabled only Adobe Stock when `auto_kategori_enabled=False`, hardcoded `"ID"` in 123RF, leaked Vecteezy's substring `"vector"` filter into Miri Canvas, and stripped `.` periods prior to `rfind('.')` sentence truncation. Discrepancies around Depositphotos column count and Shutterstock image/video category names were resolved directly with the owner using official Depositphotos documentation and `RJ_AIO_Metadata` as authoritative references.
 - **Decision**:
   1. Replace `exif_writer.py` with a declarative `EMBED_PROFILES` matrix using `-@` UTF-8 argfiles / `--` + timeouts, explicitly skipping unsupported formats (`.svg`, `.mkv`, `.avi`, `.flv`, `.wmv`) as `skipped_unsupported`, and injecting `inject_keywords` **before** EXIF writing.
   2. Preserve exact 6-platform CSV schemas (`Adobe Stock`, `Shutterstock`, `123RF`, `Vecteezy`, `Depositphotos`, `Miri Canvas`) via `csv.writer`, resolve AI-predicted categories first with weighted keyword fallback, respect `auto_category` consistently across both Adobe Stock and Shutterstock, isolate Vecteezy's word-boundary `\bvectors?\b` filter from Miri Canvas, make 123RF country configurable (default `"ID"`), decouple CSV `Title` from filesystem rename, and surface write/lock errors (`PermissionError`).
-  3. Document Adobe Stock **CSV (`1..21`) vs DOM (`10001..10988`)** numeric IDs explicitly in [`docs/references/platform_csv_schemas.md`](references/platform_csv_schemas.md) so CSV export stays strictly on `1..21`.
-  4. **Pending Owner Confirmation Items (Pre-Phase 3.3 Cutover)**:
-     - **Depositphotos CSV columns**: Legacy `csv_exporter.py:462` writes 5 columns (`Filename,description,Keywords,Nudity,Editorial`), whereas legacy `README.md:198` listed 7 columns (`Filename, Title, Description, Keywords, Category, Nudity, Editorial`). Keep the 5-column runtime baseline in Phase 0 characterization tests until owner confirms whether to retain 5 columns or expand to 7.
-     - **Shutterstock image category allowlist & `'Arts'` vs `'The Arts'`**: `for_shutterstock.py` defines 26 image categories using `'Arts'`, whereas legacy `csv_exporter.py:385-390` restricted `allowed_image` to 20 categories and `RJ_AIO_Metadata` web DOM uses `'The Arts'`. Keep existing `for_shutterstock.py` / `csv_exporter.py` behavior under Phase 0 tests and confirm target Shutterstock CSV specification before Phase 3.3.
+  3. Lock **Depositphotos** strictly to the canonical **5-column schema** verified from Depositphotos web specs and sample CSV (`"Filename","description","Keywords","Nudity","Editorial"`, UTF-8, max 50 keywords, boolean formats `yes`/`y`/`1`/`true` vs `no`/`n`/`0`/`false`/`""`; superseding the erroneous 7-column table in legacy `README.md`).
+  4. Lock **Adobe Stock (21 categories: `1..21` CSV IDs vs `10001..10988` web DOM IDs)** and **Shutterstock (26 Image categories vs 19 Video categories, excluding the 7 image-only categories `Abstract`, `Beauty/Fashion`, `Celebrities`, `Interiors`, `Miscellaneous`, `Parks/Outdoor`, `Vintage` from Video)** to match `RJ_AIO_Metadata` (`AiPrompt.js`). Standardize the v4 Shutterstock arts label on **`The Arts`** while accepting legacy/LLM `'Arts'` as an input alias (Phase 0 golden-master baseline tests retain legacy `for_shutterstock.py` `'Arts'` until Phase 3.3 cutover).
 - **Consequences**:
-  - **Positive**: Locks stock-agency submission contracts with golden-master tests before rewriting code.
-  - **Negative / Trade-offs**: Requires explicit owner confirmation on Depositphotos column count and Shutterstock category naming before Phase 3.3.
+  - **Positive**: Eliminates all ambiguity across stock-agency CSV headers and category sets before Phase 3 implementation.
+  - **Negative / Trade-offs**: Phase 3.3 must convert legacy `'Arts'` fallback strings to `'The Arts'` and migrate baseline tests accordingly.
 
 ---
 
-## ADR-007: Distribution License (AGPL-3.0 vs MIT) & External Contributor Attribution
-- **Status**: PROPOSED *(Pending Owner Decision)*
+## ADR-007: Distribution License (MIT) & External Contributor Attribution
+- **Status**: ACCEPTED
 - **Date**: 2026-11-28
-- **Context**: Legacy `RJ_Auto_Metadata` uses `AGPL-3.0` (`LICENSE`), largely because Artifex Ghostscript (`AGPL-3.0`) and `gyan.dev` full FFmpeg (`GPL-3.0`) were bundled inside release archives, while 94 files in `licenses/` were stale/unfilled templates. By contrast, `RJ_Auto_Clipper` and `RJ_Curator` use `MIT`. Under `ADR-005`, the v4 installer bundles **zero** external AGPL/GPL CLI binaries (users download tools on demand into `%LOCALAPPDATA%`). However, commits from external contributors `kaine-na` (PR #4) and `dutaav` (PR #5) exist in git history under `AGPL-3.0`.
-- **Decision**: Retain `LICENSE` (`AGPL-3.0`) as-is during Phase 0 pending explicit owner ruling on whether v4.0.0 remains `AGPL-3.0` or transitions to `MIT` (via clean-room rewrite of v4 modules or contributor consent), and regenerate an accurate `THIRD_PARTY_LICENSES.md` from actual v4 Python + JS dependencies in Phase 6.
+- **Context**: Legacy `RJ_Auto_Metadata` used `AGPL-3.0`, largely because Artifex Ghostscript (`AGPL-3.0`) and `gyan.dev` full FFmpeg (`GPL-3.0`) were bundled inside release archives, while 94 files in `licenses/` were stale/unfilled templates. Under `ADR-005`, the v4 installer bundles **zero** external AGPL/GPL CLI binaries (users download tools on demand into `%LOCALAPPDATA%`), and the v3.12.3 AGPL-3.0 release + bundled distribution artifacts remain intact on the read-only `legacy` archive branch (`4c9d519`).
+- **Decision**: Switch the v4.0.0+ rebuild license to **MIT** (`LICENSE`, `Copyright (c) 2026 Riiicil`), matching `RJ_Auto_Clipper` and `RJ_Curator`, keep the v3.12.3 AGPL-3.0 codebase preserved on `legacy`, and generate an accurate `THIRD_PARTY_LICENSES.md` from actual v4 Python + JS dependencies in Phase 6.
 - **Consequences**:
-  - **Positive**: Avoids premature license changes without legal/owner sign-off while preserving contributor credit.
-  - **Negative / Trade-offs**: License headers and root `LICENSE` finalization wait on owner decision prior to Phase 6.2.
+  - **Positive**: Aligns licensing across the entire RJ v4 desktop suite while eliminating bundled copyleft binary obligations.
+  - **Negative / Trade-offs**: Rebuilt v4 modules under `backend/`, `electron/`, and `frontend/` are authored fresh under MIT while preserving credit to historical contributors on `legacy`.
 
 ---
 
-## ADR-008: Git History Preservation, legacy Archive Branch & Read-Only Legacy Docs
-- **Status**: ACCEPTED *(Owner Prerequisite Pending)*
+## ADR-008: Git History Preservation, legacy Archive Branch & Archived Legacy Docs
+- **Status**: ACCEPTED
 - **Date**: 2026-11-28
-- **Context**: The repository carries 29 synced release tags (`v2.0.0`..`v3.12.3`), contributor commits (`kaine-na`, `dutaav`), and 61+ GitHub stars. Meanwhile, `main` (`4c9d519`) is 1 merge commit ahead of `dev` (`017c2d8`, identical trees), 14 merged `task/*` branches (local and remote) plus local `pr-4`/`pr-5` remain unpruned, no `legacy` branch exists yet, and `AGENTS.md` Rule #2 keeps `docs/ANALISYS_REFACTORING.md` read-only.
+- **Context**: The repository carries 29 synced release tags (`v2.0.0`..`v3.12.3`), contributor commits (`kaine-na`, `dutaav`), and 61+ GitHub stars. Meanwhile, `main` (`4c9d519`) sits 1 merge commit ahead of `dev` (`017c2d8`, identical trees), and historical v3 docs (`docs/ANALISYS_REFACTORING.md`, `docs/CODEBASE_ANALYSIS.md`) belong strictly to the legacy v3 snapshot.
 - **Decision**:
-  1. Preserve full git history (no `filter-repo` / force-push rewrite) and keep `docs/ANALISYS_REFACTORING.md` + `docs/CODEBASE_ANALYSIS.md` untouched in place during Phase 0 until owner authorizes moving/archiving them.
-  2. Have the owner execute the repository branch hygiene prerequisite (`git branch legacy main`, `git switch dev && git merge --ff-only main`, prune the 14 merged `task/*` and local `pr-4`/`pr-5` branches so only `main`, `dev`, `legacy` remain alongside active `task/*` branches).
+  1. Preserve full git history (no `filter-repo` / force-push rewrite), create the read-only `legacy` branch from `main` (`4c9d519`), and remove `docs/ANALISYS_REFACTORING.md` and `docs/CODEBASE_ANALYSIS.md` from active v4 development branches (archived permanently on `legacy`).
+  2. Have the owner push `legacy`, fast-forward `dev` to `main` (or merge Phase 0 cleanly), and prune the 14 merged `task/*` branches on `origin`.
 - **Consequences**:
-  - **Positive**: Zero broken commit hashes/tags and full preservation of contributor attribution.
+  - **Positive**: Keeps active `docs/` clean and focused on v4 while preserving v3 docs, AGPL-3.0 code, and contributor history intact on `legacy`.
   - **Negative / Trade-offs**: Historical `sample_files/` blobs remain in git pack history (~82 MiB), though removed from active `HEAD` in Sub-phase `0.1`.

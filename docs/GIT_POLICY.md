@@ -23,7 +23,7 @@ flowchart TD
 
 - **`main`**: Production and stable public releases only. Direct commits to `main` are strictly forbidden.
 - **`dev`**: Active integration branch. All completed `task/*` branches merge into `dev` via `--no-ff`.
-- **`legacy`**: Dedicated read-only archive branch preserving the pre-rebuild v3.12.3 snapshot (`4c9d519`) and full historical contributor attribution (`kaine-na`, `dutaav`). *(Pending owner creation from `main` plus pruning of the 14 merged `task/*` and local `pr-4`/`pr-5` branches.)*
+- **`legacy`**: Dedicated read-only archive branch preserving the pre-rebuild v3.12.3 snapshot (`4c9d519`), historical v3 analysis docs, AGPL-3.0 baseline, and contributor attribution (`kaine-na`, `dutaav`). *(Created locally from `main`; remote push and pruning of the 14 merged `task/*` branches await owner action.)*
 - **`task/*`**: Working branches branched from `dev`. All feature implementation, refactoring, tests, and documentation updates occur exclusively in task branches.
 
 ---
@@ -118,6 +118,8 @@ Before tagging a production release on `main`, Semantic Versioning (`X.Y.Z`) mus
    ```powershell
    git checkout dev
    git merge --no-ff task/<branch-name> -m "merge: branch 'task/<branch-name>' into dev"
+   git push origin dev
+   git branch -d task/<branch-name>
    ```
 4. Merge `dev` into `main` for the official release:
    ```powershell

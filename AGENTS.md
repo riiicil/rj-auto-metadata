@@ -66,7 +66,7 @@ Before doing any work, read these documents strictly in order (the repository an
 
 ## 4. Branch & Git Rules
 
-- **Branch Hierarchy**: `main` (stable releases only) <- `dev` (active integration) <- `task/<kebab-case-description>` (feature branches), plus `legacy` (read-only v3.12.3 archive created by owner).
+- **Branch Hierarchy**: `main` (stable releases only) <- `dev` (active integration) <- `task/<kebab-case-description>` (feature branches), plus `legacy` (read-only v3.12.3 archive at `4c9d519`).
 - **One `task/<kebab-case>` Branch per Phase (No Phase Prefixes)**:
   - Branch off `dev` using semantic kebab-case names (`git switch -c task/<kebab-case-scope> dev`, e.g., `task/repo-cleanup-governance`).
   - Never include phase numbers in branch names (`task/phase0-init` is invalid).
@@ -80,7 +80,7 @@ Before doing any work, read these documents strictly in order (the repository an
 ## 5. Hard Safety Rules
 
 1. **Never** commit API keys, secrets, `.env*`, `firebase_config.py`, `src/config/firebase_config.py`, `api_jikaperlu/`, `*config*.json`, `safe_storage*.bin`, `*.sqlite3*`, `*.db*`, `logs/`, `*.log`, `bahan/`, `scratch/`, `node_modules/`, `.venv/`, `dist_nuitka/`, `dist/`, `releases/`, `tools/`, `installers/`, `v*/`, or `*.zip`.
-2. **Never modify `docs/ANALISYS_REFACTORING.md`** — it is preserved strictly read-only per repository policy (alongside historical `docs/CODEBASE_ANALYSIS.md`).
+2. **Legacy Archive Boundary**: Historical v3.x analysis documents (`docs/ANALISYS_REFACTORING.md`, `docs/CODEBASE_ANALYSIS.md`) and the v3.12.3 AGPL-3.0 baseline are archived read-only on the `legacy` branch; never mutate or rewrite `legacy`.
 3. **Never** launch `python main.py` blindly in unattended agent sessions against live user configs without isolating config/output paths.
 4. **Never** push to `origin`, merge to `dev` or `main`, create or delete remote branches, or rewrite history without explicit owner instruction.
 5. Keep all temporary agent scripts inside `scratch/` and local reference materials inside `bahan/`.

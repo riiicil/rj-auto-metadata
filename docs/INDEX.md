@@ -24,7 +24,7 @@ Every AI coding agent and contributor must read these documents in order before 
 | **12** | [`docs/agent-logs/`](agent-logs/) | Daily chronological flight recorder logs (`YYYY-MM-DD.md`, newest entry at top). |
 
 > [!NOTE]
-> **Read-Only Legacy Historical Snapshots**: [`docs/ANALISYS_REFACTORING.md`](ANALISYS_REFACTORING.md) (preserved strictly read-only per `AGENTS.md` Rule #2) and [`docs/CODEBASE_ANALYSIS.md`](CODEBASE_ANALYSIS.md) are retained untouched as historical v3.x artifacts until explicitly archived by owner decision. Do not treat them as v4 architectural truth; [`docs/DECISIONS.md`](DECISIONS.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) supersede them.
+> **Archived Legacy Snapshots**: Historical v3.x documents (`docs/ANALISYS_REFACTORING.md` and `docs/CODEBASE_ANALYSIS.md`) have been archived on the read-only `legacy` branch (`4c9d519`). [`docs/DECISIONS.md`](DECISIONS.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) are the sole v4 architectural authorities.
 
 ---
 
@@ -37,7 +37,7 @@ RJ_Auto_Metadata/
 ├── DESIGN.md                        # Raycast Dark Precision design system reference
 ├── README.md                        # User & developer quickstart
 ├── CHANGELOG.md                     # Semantic Versioning release changelog
-├── LICENSE                          # Project license (see ADR-007)
+├── LICENSE                          # MIT License (see ADR-007)
 ├── THIRD_PARTY_LICENSES.md          # Generated dependency licenses [Phase 6]
 ├── package.json                     # Root workspace scripts (pnpm & Node >= 22)
 ├── pnpm-workspace.yaml              # Workspace packages (electron)

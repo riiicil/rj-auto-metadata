@@ -8,7 +8,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 | Phase | Branch (`dev` base) | Scope Summary | Status |
 | :---: | :--- | :--- | :---: |
-| **Phase 0** | `task/repo-cleanup-governance` | Git hygiene, governance suite, `DESIGN.md`, ADRs, platform specs & golden-master baseline tests | `[IN_PROGRESS]` |
+| **Phase 0** | `task/repo-cleanup-governance` | Git hygiene, governance suite, `DESIGN.md`, ADRs, platform specs & golden-master baseline tests | `[COMPLETE]` |
 | **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[PLANNED]` |
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[PLANNED]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[PLANNED]` |
@@ -20,10 +20,10 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ## Phase Breakdown
 
-### Phase 0: Git Hygiene, Governance & Characterization Baseline (`task/repo-cleanup-governance`) `[IN_PROGRESS]`
+### Phase 0: Git Hygiene, Governance & Characterization Baseline (`task/repo-cleanup-governance`) `[COMPLETE]`
 
 #### Sub-Phase 0.1 — `chore(repo): clean baseline, fix gitignore/eol, and scaffold workspace` `[COMPLETE]`
-- [x] Create `task/repo-cleanup-governance` from `dev` (`017c2d8`); leave owner branch hygiene (`legacy` from `main` `4c9d519`, `dev` ff to `main`, pruning 14 merged `task/*` and local `pr-4`/`pr-5`) documented as owner prerequisite.
+- [x] Create `task/repo-cleanup-governance` from `dev` (`017c2d8`); create local `legacy` archive branch from `main` (`4c9d519`) while leaving remote push/pruning (`origin/task/*`) for owner confirmation.
 - [x] Restore `.gitattributes` and replace `.gitignore` (root-anchored `/v[0-9]*/`, `/v.[0-9]*/`, `/tools/`, `/installers/`, `*config*.json`, `safe_storage*.bin`; eliminating unanchored `v*/` match on `src/processing/vector_processing/`).
 - [x] Remove bloated tracked `sample_files/` (77 MB) and stale `licenses/` (94 template files) via `git rm -r`.
 - [x] Scaffold root `package.json`, `pnpm-workspace.yaml`, and `backend/pyproject.toml`.
@@ -31,13 +31,13 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 #### Sub-Phase 0.2 — `docs(governance): mirror RJ governance docs, DESIGN.md, and v4 ADRs` `[COMPLETE]`
 - [x] Mirror & adapt `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/DOCS_STYLE.md`, `docs/GIT_POLICY.md`, `docs/INDEX.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, and `docs/agent-logs/`.
-- [x] Leave read-only legacy `docs/ANALISYS_REFACTORING.md` & `docs/CODEBASE_ANALYSIS.md` untouched in place; add `docs/references/platform_csv_schemas.md` and `docs/references/exiftool_format_matrix.md`.
-- [x] Record formal v4 Architectural Decision Records (`ADR-001`..`ADR-008`) in `docs/DECISIONS.md` (Electron+FastAPI stack, universal OpenAI-compat vision client, on-demand tools + `resvg-py` + AGPL-3.0 vs MIT decision, non-destructive default, Adobe Stock CSV `1..21` vs DOM `10001..10988`).
-- [x] Gate: All internal markdown links valid, zero native emoji across governance docs, `docs/ANALISYS_REFACTORING.md` untouched.
+- [x] Archive legacy `docs/ANALISYS_REFACTORING.md` & `docs/CODEBASE_ANALYSIS.md` onto `legacy` (`git rm` on v4 branch); add `docs/references/platform_csv_schemas.md` and `docs/references/exiftool_format_matrix.md`.
+- [x] Switch v4 `LICENSE` to MIT (`ADR-007`), finalize Depositphotos 5-col & Shutterstock `RJ_AIO_Metadata` 26/19 specs (`ADR-006`), and record `ADR-001`..`ADR-008` in `docs/DECISIONS.md`.
+- [x] Gate: All internal markdown links valid, zero native emoji across governance docs.
 
-#### Sub-Phase 0.3 — `test(baseline): add golden-master tests for categories, csv schemas, and sanitizers` `[PLANNED]`
-- [ ] Build initial `tests/backend/unit/` characterization `pytest` suites locking Adobe Stock 21 categories, Shutterstock 26/20 image & 19 video categories, all 6 platform CSV schemas/headers/caps, and keyword/title sanitization invariants before rewriting backend modules.
-- [ ] Gate: `pytest tests/backend/unit/` passes with 0 failures + inline docs updated & committed.
+#### Sub-Phase 0.3 — `test(baseline): add golden-master tests for categories, csv schemas, and sanitizers` `[COMPLETE]`
+- [x] Build initial `tests/backend/unit/` characterization `pytest` suites locking Adobe Stock 21 categories, Shutterstock 26/20 image & 19 video categories, all 6 platform CSV schemas/headers/caps, and keyword/title sanitization invariants before rewriting backend modules.
+- [x] Gate: `pytest tests/backend/unit/` passes with 0 failures + inline docs updated & committed.
 
 ---
 
