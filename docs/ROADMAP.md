@@ -1,166 +1,128 @@
-# Roadmap — RJ Auto Metadata v4 Refactor
+# Project Roadmap — RJ Auto Metadata v4
 
-## Phase 0: Docs Governance — Complete
+This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across **7 Phases (0-6) / 19 Atomic Sub-Phases (`0.1`-`6.2`)**, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
 
-- Updated `.gitignore` for build artifacts, release archives, logs, API keys, env files
-- Created `dev` branch from `main`
-- Created `AGENTS.md` at repository root
-- Created `docs/ARCHITECTURE.md`, `docs/GIT_POLICY.md`, `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, `docs/ROADMAP.md`
+---
 
-## Phase 1: Backend Refactor (`task/refactor-backend`) — Complete
+## Milestone Overview
 
-| # | Item | Status |
-|---|---|---|
-| B1 | Gemini → OpenAI compat | ✅ Done — ~470 lines removed, OpenAI SDK with `v1beta/openai/` |
-| B2 | Dead code cleanup | ✅ Done — removed debug blocks from 3 files |
-| B3 | Remove hardcoded model presets | ✅ Done — removed from all 5 API files |
-| B4 | Centralize `_clean_json_text()` | ✅ Done — moved to `src/utils/json_utils.py` |
-| B5 | Remove Gemini Auto Rotation | ✅ Done — part of B1 |
-| B6 | Add `PROVIDER_BASE_URLS` | ✅ Done — added to `provider_manager.py` |
-| B7 | Add Custom provider handler | ✅ Done — dispatches via openrouter handler |
-| B8 | Refactor dispatch chain | ✅ Done — added `base_url_override`, guarded `None` modules |
-| B9 | Fix duplicate `gpt-4o` | ✅ Done |
-| U1 | Terminal log severity filter | ✅ Done — `_TERMINAL_PRINT_TAGS` in `logging.py` |
-| U2 | Create `json_utils.py` | ✅ Done |
+| Phase | Branch (`dev` base) | Scope Summary | Status |
+| :---: | :--- | :--- | :---: |
+| **Phase 0** | `task/repo-cleanup-governance` | Git hygiene, governance suite, `DESIGN.md`, ADRs, platform specs & golden-master baseline tests | `[IN_PROGRESS]` |
+| **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[PLANNED]` |
+| **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[PLANNED]` |
+| **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[PLANNED]` |
+| **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[PLANNED]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, Raycast dark shell, Workspace/Results/Settings pages & `node --test` suites | `[PLANNED]` |
+| **Phase 6** | `task/packaging-release-v4` | `dev`/`app`/`build` PowerShell scripts, PyInstaller + `electron-builder`, legacy removal, `THIRD_PARTY_LICENSES.md` & v4.0.0 release | `[PLANNED]` |
 
-## Phase 2: UI Refactor (`task/refactor-ui`) — Complete
+---
 
-| # | Item | Status |
-|---|---|---|
-| UI-1 | Remove Load + Delete buttons and dead methods | ✅ Done |
-| UI-2 | Hardcode auto_retry=True, remove Auto Retry switch | ✅ Done |
-| UI-3 | Save → Fetch button, threaded `_fetch_models()` | ✅ Done |
-| UI-4 | Add Base URL field (visible only for Custom) | ✅ Done |
-| UI-5 | Per-provider model state (`_models_by_provider`) | ✅ Done |
-| UI-6 | Add "Custom" to provider dropdown | ✅ Done |
-| UI-7 | Persist `models_by_provider` + `custom_base_url` in config | ✅ Done |
+## Phase Breakdown
 
-Note: `fetch_models()` in `provider_manager.py` is a stub returning `[]`. Real API fetch deferred to Phase 3.
+### Phase 0: Git Hygiene, Governance & Characterization Baseline (`task/repo-cleanup-governance`) `[IN_PROGRESS]`
 
-## Phase 3: Integration & Release — Complete
+#### Sub-Phase 0.1 — `chore(repo): clean baseline, fix gitignore/eol, and scaffold workspace` `[COMPLETE]`
+- [x] Create `task/repo-cleanup-governance` from `dev` (`017c2d8`); leave owner branch hygiene (`legacy` from `main` `4c9d519`, `dev` ff to `main`, pruning 14 merged `task/*` and local `pr-4`/`pr-5`) documented as owner prerequisite.
+- [x] Restore `.gitattributes` and replace `.gitignore` (root-anchored `/v[0-9]*/`, `/v.[0-9]*/`, `/tools/`, `/installers/`, `*config*.json`, `safe_storage*.bin`; eliminating unanchored `v*/` match on `src/processing/vector_processing/`).
+- [x] Remove bloated tracked `sample_files/` (77 MB) and stale `licenses/` (94 template files) via `git rm -r`.
+- [x] Scaffold root `package.json`, `pnpm-workspace.yaml`, and `backend/pyproject.toml`.
+- [x] Gate: `git ls-files -i -c --exclude-standard` returns empty; `backend/pyproject.toml` & `package.json` parse cleanly; `pytest tests/api/` passes (`13/13`).
 
-| # | Item | Status |
-|---|---|---|
-| P3-1 | Implement `fetch_models()` with OpenAI SDK | ✅ Done |
-| P3-2 | Vendor CTkScrollableDropdown, attach to all 5 dropdowns | ✅ Done |
-| P3-3 | Pass `command` callbacks through scrollable dropdowns | ✅ Done |
-| P3-4 | Per-provider API key sync on provider switch | ✅ Done |
-| P3-5 | Per-provider model selection persistence | ✅ Done |
-| P3-6 | Readonly dropdowns (`state='readonly'`) | ✅ Done |
-| P3-7 | Auto-fetch models on startup and provider switch | ✅ Done |
+#### Sub-Phase 0.2 — `docs(governance): mirror RJ governance docs, DESIGN.md, and v4 ADRs` `[COMPLETE]`
+- [x] Mirror & adapt `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/DOCS_STYLE.md`, `docs/GIT_POLICY.md`, `docs/INDEX.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, and `docs/agent-logs/`.
+- [x] Leave read-only legacy `docs/ANALISYS_REFACTORING.md` & `docs/CODEBASE_ANALYSIS.md` untouched in place; add `docs/references/platform_csv_schemas.md` and `docs/references/exiftool_format_matrix.md`.
+- [x] Record formal v4 Architectural Decision Records (`ADR-001`..`ADR-008`) in `docs/DECISIONS.md` (Electron+FastAPI stack, universal OpenAI-compat vision client, on-demand tools + `resvg-py` + AGPL-3.0 vs MIT decision, non-destructive default, Adobe Stock CSV `1..21` vs DOM `10001..10988`).
+- [x] Gate: All internal markdown links valid, zero native emoji across governance docs, `docs/ANALISYS_REFACTORING.md` untouched.
 
-Remaining: merge `dev` → `main`, tag next version.
+#### Sub-Phase 0.3 — `test(baseline): add golden-master tests for categories, csv schemas, and sanitizers` `[PLANNED]`
+- [ ] Build initial `tests/backend/unit/` characterization `pytest` suites locking Adobe Stock 21 categories, Shutterstock 26/20 image & 19 video categories, all 6 platform CSV schemas/headers/caps, and keyword/title sanitization invariants before rewriting backend modules.
+- [ ] Gate: `pytest tests/backend/unit/` passes with 0 failures + inline docs updated & committed.
 
-## Phase 4A: Provider Expansion & UI Fix (`task/add-providers`) — Complete
+---
 
-| # | Item | Status |
-|---|---|---|
-| P4A-1 | Fix model dropdown clear when cache is empty | ✅ Done |
-| P4A-2 | Add `src/api/mistral_api.py` | ✅ Done |
-| P4A-3 | Add `src/api/blackbox_api.py` | ✅ Done |
-| P4A-4 | Register both providers in `provider_manager.py` | ✅ Done |
-| P4A-5 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) | ✅ Done |
+### Phase 1: Backend Core, Security, Persistence & On-Demand Tools (`task/backend-core-foundation`) `[PLANNED]`
 
-Notes:
-- Mistral and Blackbox use OpenAI-compatible routing via configured base URLs.
-- Live key/credit validation is deferred to provider-backed testing.
+#### Sub-Phase 1.1 — `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger` `[PLANNED]`
+- [ ] Implement `backend/app/main.py`, unauthenticated `GET /health`, per-launch `X-Bridge-Token` middleware + WebSocket token validation, `core/security.py` with `validate_ai_base_url` SSRF/redirect/private-IP guard, and date-foldered secret-redacting `core/logger.py` (`logs/YYYY-MM-DD/`); omit GA4 telemetry completely.
+- [ ] Gate: `pytest` passes for `/health`, `401`/`403` bridge auth, SSRF blocked hosts/ports/redirects, and log secret redaction + inline docs updated & committed.
 
-## Phase 4B: Dynamic Prompt Builder (`task/dynamic-prompt-builder`) — Complete
+#### Sub-Phase 1.2 — `feat(db): add SQLite WAL persistence, masked settings API, and crash recovery` `[PLANNED]`
+- [ ] Implement SQLite WAL models (`jobs`, `job_items`, `settings`) in `backend/app/db/`, startup crash recovery resetting stale `running` jobs/items to `interrupted`/`failed`, `GET/PUT /api/settings` with `safeStorage` `enc:v1:...` opaque ciphertext support + masked key responses + opt-in legacy `config.json` importer, dropping dead `processed_cache.json`, `completion_counter`, and cwd fallback writes.
+- [ ] Gate: `pytest` passes for schema creation, WAL mode, key masking, settings round-trip, and stale-job crash recovery + inline docs updated & committed.
 
-| # | Item | Status |
-|---|---|---|
-| P4B-1 | Replace 18 hardcoded prompt strings with dynamic builders in `src/api/prompts.py` | ✅ Done |
-| P4B-2 | Add `_PRIORITY_PARAMS` map (`Detailed`/`Balanced`/`Fast`) | ✅ Done |
-| P4B-3 | Extend `select_prompt()` with `user_hint` + `custom_instruction` defaults | ✅ Done |
-| P4B-4 | Add title hard-truncation safety net in `src/api/provider_manager.py` | ✅ Done |
-| P4B-5 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) | ✅ Done |
+#### Sub-Phase 1.3 — `feat(tools): add on-demand runtime downloader for ExifTool, Ghostscript, and FFmpeg` `[PLANNED]`
+- [ ] Implement `services/dependency_service.py` + `GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download` (`409 Conflict` lock, SHA-256 verification, install into `%LOCALAPPDATA%/RJ Auto Metadata/tools/`, `PATH`-first discovery, zero bundled CLI binaries).
+- [ ] Gate: `pytest` passes for `PATH`/AppData tool detection, mocked download + SHA-256 verification, and `409` lock conflict + inline docs updated & committed.
 
-Notes:
-- No UI changes in Phase 4B; new prompt inputs are backend-ready and will be wired in Phase 4C.
+---
 
-## Phase 4B.5: Stop Mechanism Fix (`task/fix-stop-mechanism`) — Complete
+### Phase 2: Universal AI Gateway, Prompt Engine & Sanitizer (`task/ai-gateway-sanitizer`) `[PLANNED]`
 
-| # | Item | Status |
-|---|---|---|
-| P4B5-1 | Create `src/utils/stop_flag.py` as single global stop flag | ✅ Done |
-| P4B5-2 | Remove per-module stop flags from all 7 `*_api.py` files | ✅ Done |
-| P4B5-3 | Update `provider_manager.py` to delegate to `stop_flag` | ✅ Done |
-| P4B5-4 | Fix premature UI reset timeout (2.5s → 30s) in `_check_thread_ended()` | ✅ Done |
-| P4B5-5 | Separate UI reset from stop flag reset (`_reset_ui_buttons_only()`) | ✅ Done |
-| P4B5-6 | Replace all `gemini_api` stop imports in `app.py` with `stop_flag` | ✅ Done |
-| P4B5-7 | Update `compression.py` and `exif_writer.py` imports | ✅ Done |
-| P4B5-8 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) | ✅ Done |
+#### Sub-Phase 2.1 — `feat(ai): build universal OpenAI-compat vision client, catalog filter, and key rotator` `[PLANNED]`
+- [ ] Implement single async vision gateway `core/ai_client.py` + `services/provider_service.py` (`GET /api/providers`, `POST /api/providers/models`, `POST /api/providers/verify-keys`) replacing all 8 `*_api.py` modules and `provider_manager.py`: 8 built-in presets + `Custom`, zero hardcoded fallback model IDs (`MODEL_SELECTION_REQUIRED`), multi-image frame payloads for video, self-healing HTTP `400` parameter retry, `429`/`5xx` `Retry-After` per-key cooldown rotation, fast-fail `401`/`402`/`403`/`404`, 4-tier vision model filter, OpenRouter attribution headers, and unified HTTP-code key checker.
+- [ ] Gate: Mock-transport `pytest` passes for 400 self-heal, 429 key rotation, 401/404 fast-fail, multi-frame video payload, async key verification, and 4-tier `/models` filtering + inline docs updated & committed.
 
-## Phase 4C: UI Tab Settings (`task/ui-tab-settings`) — Complete
+#### Sub-Phase 2.2 — `feat(ai): port AIO prompt engine, sanitizer, and case-insensitive JSON normalizer` `[PLANNED]`
+- [ ] Port prompt engine and sanitizer into `core/ai_prompt.py` & `core/sanitizer.py`: wire all Advanced prompt controls end-to-end (`hint`, `custom_instruction`, `inject_keywords`, `title_min_words`, `title_max_chars`, `desc_min_words`, `desc_max_chars`, `keyword_count`), fix `'Sports/Recreaction'` typo, add case-insensitive JSON key normalization + fence/reasoning/partial-JSON salvage, word-boundary `smartClamp` (fixing early-period truncation), trademark/spam/Vecteezy-only keyword filters, case-insensitive tag dedup, and Unicode+Windows-reserved-name filename sanitizer.
+- [ ] Gate: `pytest` passes for prompt override wiring, malformed/capitalized JSON parsing, `smartClamp`, trademark/Vecteezy filters, and reserved Windows filenames (`CON`/`NUL`) + inline docs updated & committed.
 
-| # | Item | Status |
-|---|---|---|
-| P4C-1 | Remove "Folder Input/Output" section header + tooltip | ✅ Done |
-| P4C-2 | Remove "Settings and API Keys" section header + tooltip | ✅ Done |
-| P4C-3 | Remove "Logs" label, promote log textbox to row=0 | ✅ Done |
-| P4C-4 | Replace `settings_row` with `CTkTabview` (Settings + Advanced) | ✅ Done |
-| P4C-5 | Reparent 3 settings columns into Settings tab | ✅ Done |
-| P4C-6 | Add blank Advanced tab with placeholder label | ✅ Done |
-| P4C-7 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) | ✅ Done |
+---
 
-## Phase 4C Step 2: Advanced Tab Content (`task/ui-advanced-tab`) — Complete
+### Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export (`task/media-metadata-pipeline`) `[PLANNED]`
 
-| # | Item | Status |
-|---|---|---|
-| P4C2-1 | Add 7 Advanced tab StringVars in `__init__` | ✅ Done |
-| P4C2-2 | Replace placeholder with Option B 3-column layout | ✅ Done |
-| P4C2-3 | Config persistence for all 7 new keys | ✅ Done |
-| P4C2-4 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) | ✅ Done |
+#### Sub-Phase 3.1 — `feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames` `[PLANNED]`
+- [ ] Implement `services/media_prep_service.py`: raise vision preview from `300px/q20` to `1024px/q82` single-pass (no double compression), replace `CairoSVG + svglib + GTK3` with `resvg-py` (no external URI fetches), enforce `-dSAFER`, `--`, and bounded timeout on Ghostscript `.eps`/`.ai` rasterization, implement multi-frame video sampling via FFmpeg (or OpenCV fallback), and use per-job scoped `temp_dir` with `try/finally` cleanup.
+- [ ] Gate: `pytest` with tiny synthetic `.jpg`, `.png`, `.svg`, `.eps`, `.mp4` fixtures verifies output dimensions/quality, `-dSAFER`/`--` args, SVG external-URL blocking, and temp cleanup + inline docs updated & committed.
 
-Notes:
-- Backend wiring (passing values to `batch_processing` / `select_prompt()`) deferred to Phase 4C Step 3.
+#### Sub-Phase 3.2 — `feat(metadata): rebuild declarative ExifTool embedder with bounded worker` `[PLANNED]`
+- [ ] Implement `services/exif_service.py` with declarative `EMBED_PROFILES` matrix (`.jpg/.jpeg` XMP+IPTC, `.png` optional XMP or CSV-only per setting, `.ai` XMP, `.eps` PostScript/XMP without JPEG EXIF tags, `.mp4/.mov` QuickTime/XMP, `.svg/.mkv/.avi/.flv/.wmv` explicit `skipped_unsupported`), persistent `-stay_open True -@ -` worker (or bounded `asyncio` subprocess with `--` + timeout + process-tree kill), and zero `sqlalchemy`/`gemini_api` imports.
+- [ ] Gate: `pytest` verifies exact ExifTool arg lists per extension, unsupported-format skip without spawning process, timeout/cancel kill, and IPTC char caps + inline docs updated & committed.
 
-## Phase 4C Step 3: Wire Advanced Params (`task/wire-advanced-params`) — Complete
+#### Sub-Phase 3.3 — `feat(export): rebuild 6-platform CSV exporter and AI-first category resolver` `[PLANNED]`
+- [ ] Port Adobe Stock (`1..21` CSV IDs) and Shutterstock (image/video allowlists) into `services/category_service.py` using AI-predicted category first with weighted-keyword fallback; build `services/csv_service.py` using `csv.writer` for all 6 platforms (`Adobe Stock`, `Shutterstock`, `123RF`, `Vecteezy`, `Depositphotos`, `Miri Canvas`), surfaced write/lock errors, atomic write/export from SQLite `job_items`, and CSV `Title` decoupled from filesystem rename.
+- [ ] Gate: `pytest` verifies all 6 platform CSV headers, quoting, limits, vector `illustration="yes"`, AI-first category fallback, and surfaced `PermissionError` + inline docs updated & committed.
 
-| # | Item | Status |
-|---|---|---|
-| P4C3-1 | Add `min_words_override`, `max_chars_override` to `select_prompt()` | ✅ Done |
-| P4C3-2 | Add thread-local override mechanism in `prompts.py` for pipeline injection | ✅ Done |
-| P4C3-3 | Build `prompt_config` dict in `app.py` `_run_processing()` from Advanced tab vars | ✅ Done |
-| P4C3-4 | Thread `prompt_config` through `batch_process_files()` → `process_single_file()` | ✅ Done |
-| P4C3-5 | Set thread-local overrides in `process_single_file()` so `select_prompt()` picks up values | ✅ Done |
-| P4C3-6 | Add `inject_keywords` post-processing in `process_single_file()` | ✅ Done |
-| P4C3-7 | Add "Custom" option to Quality dropdown and dynamic entry locking sync | ✅ Done |
-| P4C3-8 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) | ✅ Done |
+---
 
-Notes:
-- Thread-local pattern avoids modifying format processors or `*_api.py` files.
-- Injected keywords affect CSV output; EXIF was already written inside format processors.
+### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[PLANNED]`
 
-## Phase 4E: Custom Provider Hotfix (`kaine-na:task/fix-custom-provider-base-url`) — Complete
+#### Sub-Phase 4.1 — `feat(queue): implement Curator-style job queue, non-destructive pipeline, and circuit breaker` `[PLANNED]`
+- [ ] Implement `services/queue_service.py` + `services/pipeline_service.py` replacing `batch_processing.py` and `stop_flag.py`: typed `ItemStatus` enum (`pending`/`running`/`completed`/`failed`/`skipped`/`cancelled`), non-destructive copy default (opt-in `"Move/Delete originals"` only after verified file + DB + CSV commit), 3-consecutive-failure & fatal-auth circuit breaker, two-stage Graceful/Force Stop cancelling `asyncio` tasks + child processes cleanly, and partial retry of failed items.
+- [ ] Gate: `pytest` verifies circuit breaker trip after 3 consecutive/fatal errors, graceful vs force stop status accounting, non-destructive default, and partial retry + inline docs updated & committed.
 
-| # | Item | Status |
-|---|---|---|
-| P4E-1 | Thread `base_url_override` end-to-end: `app.py` → `batch_process_files()` → `process_single_file()` → all format processors | ✅ Done |
-| P4E-2 | Add `_resolve_chat_endpoint()` to `openrouter_api.py` replacing hardcoded `API_ENDPOINT` | ✅ Done |
-| P4E-3 | Fix `_cek_api_keys()` in `app.py` to forward `base_url_override` for Custom | ✅ Done |
-| P4E-4 | Add early model guard in `provider_manager` and `openrouter_api` for Custom | ✅ Done |
-| P4E-5 | Isolate OpenRouter proprietary headers from Custom endpoint requests | ✅ Done |
-| P4E-6 | Add `src/processing/error_classifier.py` (`failed_config` non-retryable status) | ✅ Done |
-| P4E-7 | Add `tests/api/test_custom_provider_smoke.py` (11 smoke tests, no network) | ✅ Done |
-| P4E-8 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`, `ARCHITECTURE`) + bump version to 3.12.2 | ✅ Done |
+#### Sub-Phase 4.2 — `feat(api): wire jobs, assets, folder validation, and WebSocket progress stream` `[PLANNED]`
+- [ ] Implement FastAPI routers (`jobs`, `assets`, `exports`, `system/validate-folders` with output writability + media inventory preflight) and `WS /ws/jobs` streaming structured per-file state transitions, progress counts, logs, and circuit-breaker alerts; add end-to-end mocked backend integration tests.
+- [ ] Gate: Full `pytest tests/backend/` (unit + integration) passes 0 failures with 0 live network calls + inline docs updated & committed.
 
-Notes:
-- Merged via PR #4 from `kaine-na:task/fix-custom-provider-base-url` directly into `main`.
-- Backward compatible: `base_url_override=None` keeps all non-Custom providers bit-for-bit identical.
+---
 
-## Phase 4F: iLabs Integration & Spaces Fix (`task/integrate-ilabs-and-fix-spaces`) — Complete
+### Phase 5: Electron Shell & Zero-Build Vanilla ESM Frontend (`task/electron-vanilla-ui`) `[PLANNED]`
 
-| # | Item | Status |
-|---|---|---|
-| P4F-1 | Create `src/api/ilabs_api.py` and register it in `provider_manager.py` | ✅ Done |
-| P4F-2 | Remove the space-stripping block inside `provider_manager.py` to preserve multi-word keywords | ✅ Done |
-| P4F-3 | Create `tests/api/test_ilabs_and_spaces.py` to verify the provider and space-preservation behavior | ✅ Done |
-| P4F-4 | Update docs (`CURRENT_STATE`, `HANDOFF`, `ROADMAP`) + bump version to 3.12.3 | ✅ Done |
+#### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[PLANNED]`
+- [ ] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
+- [ ] Gate: `pnpm --filter @rj-auto-metadata/electron exec tsc --noEmit` exits 0 + security IPC checklist verified + inline docs updated & committed.
 
-## Out of Scope
+#### Sub-Phase 5.2 — `feat(ui): build Raycast dark shell, sidebar, API bridge, WS client, and shared components` `[PLANNED]`
+- [ ] Scaffold zero-build Vanilla HTML/CSS/ESM `frontend/` (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled fonts, zero native emojis / Lucide SVGs, `CustomSelect`, `toast`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`) following `DESIGN.md`.
+- [ ] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
 
-- No new providers beyond Custom
-- No UI theme changes
-- No new file format support
-- No changes to ExifTool integration or CSV export logic
+#### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[PLANNED]`
+- [ ] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
+- [ ] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings (provider switch preserves custom URL/model, stop works, tool status renders) + inline docs updated & committed.
+
+#### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[PLANNED]`
+- [ ] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.
+- [ ] Gate: `node --test tests/frontend/*.test.mjs` exits 0 with all assertions passing + inline docs updated & committed.
+
+---
+
+### Phase 6: Packaging, Licensing & v4.0.0 Release Readiness (`task/packaging-release-v4`) `[PLANNED]`
+
+#### Sub-Phase 6.1 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[PLANNED]`
+- [ ] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
+- [ ] Gate: `scripts/build.ps1` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
+
+#### Sub-Phase 6.2 — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[PLANNED]`
+- [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update all repo URLs to `https://github.com/riiicil/rj-auto-metadata`; regenerate accurate `README.md` and `CONTRIBUTING.md`; run complete verification suite (`pytest tests/backend/`, `node --test`, `tsc --noEmit`, packaged smoke test); prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
+- [ ] Gate: Full verification matrix passes 0 failures; all manifests/docs show `4.0.0`; `git status -sb` clean.

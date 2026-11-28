@@ -1,124 +1,134 @@
-# Architecture — RJ Auto Metadata
+# Architecture Specification — RJ Auto Metadata
 
-## Application Type
+## 1. System Overview
 
-Standalone Python desktop application. No server, no frontend build step. Single-process with threaded batch processing. Launched via `python main.py`.
+**RJ Auto Metadata** (v4 target architecture) is a local-first, AI-powered microstock metadata generator, ExifTool embedder, and 6-platform CSV exporter. It replaces the legacy v3.12.3 single-process CustomTkinter monolith (`src/ui/app.py` + 9 `src/api/*_api.py` modules) with a hardened **Electron (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `X-Bridge-Token`, `app://rjam/`) + Zero-Build Vanilla HTML/CSS/ESM + FastAPI (Python 3.11+) + SQLModel/SQLite WAL** stack styled via **Raycast Dark Precision** ([`DESIGN.md`](../DESIGN.md)).
 
-## Layer Overview
+```mermaid
+flowchart LR
+  subgraph Shell["Electron Shell (sandbox: true, offline CSP)"]
+    Main["electron/src/main.ts (X-Bridge-Token, safeStorage, RJ_TOOLS_DIR, taskkill /T /F)"]
+    Preload["electron/src/preload.ts (contextBridge window.rjMeta)"]
+    UI["Zero-Build Vanilla ESM UI (app://rjam/ - Workspace / Results / Settings)"]
+  end
 
-### UI Layer
+  subgraph Backend["FastAPI Local Bridge (127.0.0.1 via backend/run.py)"]
+    Sec["BridgeAuthMiddleware (X-Bridge-Token HTTP + WS)"]
+    API["REST and WS Routers (/health, /api/settings, /providers, /folders, /jobs, /exports, /system, /ws/jobs)"]
+    Queue["QueueService + Circuit Breaker (Per-Transition SQLite Sessions, Graceful/Force Stop, Partial Retry)"]
+    AI["Universal Async AI Gateway (httpx max_retries=0, 4-Tier Filter, SSRF Guard, Sanitizer)"]
+    Media["MediaPrepService (1024px/q82 single-pass, resvg-py, Ghostscript -dSAFER, Video Frames)"]
+    Meta["ExifService + CategoryService + CsvService (Declarative Profiles, 6 Platforms)"]
+    DB["SQLite WAL (%LOCALAPPDATA%/.rjautometadata/metadata.sqlite3)"]
+    Tools["On-Demand Tools (%LOCALAPPDATA%/RJ Auto Metadata/tools/ via dependency_service.py)"]
+    Logs["Date-Foldered Logs (logs/YYYY-MM-DD/ with secret redaction)"]
+  end
 
-- **File**: `src/ui/app.py` (~1738 lines)
-- **Framework**: CustomTkinter
-- **Role**: Single-file GUI — folder selection, API key input, provider/model dropdowns, processing controls, real-time log display
-- **Entry class**: `MetadataApp(ctk.CTk)`
-
-### API Layer
-
-- **Directory**: `src/api/`
-- **Dispatcher**: `provider_manager.py` — routes requests to the correct provider module, fills keywords if short, handles stop events
-- **Provider modules**: One file per provider (`gemini_api.py`, `openai_api.py`, `openrouter_api.py`, `groq_api.py`, `koboillm_api.py`, `mistral_api.py`, `blackbox_api.py`); Custom provider dispatches via `openrouter_api.py` with `base_url_override`
-
-### Processing Layer
-
-- **Directory**: `src/processing/`
-- **File**: `src/processing/batch_processing.py`
-- **Role**: Threaded batch processor using `concurrent.futures.ThreadPoolExecutor`
-- **Sub-processors**: `image_processing/`, `vector_processing/`, `video_processing.py` — format-specific preprocessing before API calls
-- **Error classification**: `src/processing/error_classifier.py` — maps provider error codes to non-retryable `failed_config` pipeline status
-
-### Utils
-
-- **Directory**: `src/utils/`
-- `logging.py` — log message routing (UI + terminal)
-- `file_utils.py` — file discovery, API key reading, directory validation
-- `system_checks.py` — ExifTool/Ghostscript/FFmpeg/GTK3 availability checks
-- `analytics.py` — anonymous usage analytics via GA Measurement Protocol
-- `compression.py` — image compression before API upload
-
-### Config
-
-- **Directory**: `src/config/`
-- `config.py` — measurement IDs, API secrets, analytics URL constants
-- `constants.py` — app-wide constants
-
-### Metadata
-
-- **Directory**: `src/metadata/`
-- `exif_writer.py` — ExifTool integration for embedding metadata into files
-- `categories/` — platform-specific category mapping (Adobe Stock, Shutterstock, etc.)
-
-## Provider Table
-
-| Provider | Endpoint | Format |
-|---|---|---|
-| **Gemini** | `v1beta/openai/` (compat) | OpenAI SDK |
-| **OpenAI** | `api.openai.com/v1/responses` | Responses API |
-| **OpenRouter** | `openrouter.ai/api/v1/chat/completions` | Chat Completions |
-| **Groq** | `api.groq.com/openai/v1/chat/completions` | Chat Completions |
-| **KoboiLLM** | `litellm.koboi2026.biz.id/chat/completions` | Chat Completions |
-| **Mistral** | `api.mistral.ai/v1` | OpenAI compat |
-| **Blackbox** | `api.blackbox.ai` | OpenAI compat |
-| **Custom** | User-defined base URL | OpenAI compat (via `openrouter_api` + `base_url_override`) |
-
-## Request Flow
-
-```
-User
-  │
-  ▼
-UI (app.py)
-  │  _run_processing() → batch_process_files()
-  ▼
-batch_processing.py
-  │  ThreadPoolExecutor → per-file worker
-  ▼
-provider_manager.py
-  │  get_metadata() → dispatch by provider_key
-  ▼
-*_api.py (provider module)
-  │  Build request → POST to API endpoint
-  ▼
-AI API Endpoint
-  │  Response JSON
-  ▼
-*_api.py
-  │  Parse response → extract title/description/tags
-  ▼
-provider_manager.py
-  │  _fill_keywords_if_short() → return metadata dict
-  ▼
-batch_processing.py
-  │  Copy file → exif_writer.py → write metadata → CSV export
-  ▼
-Output folder + CSV files
+  Main -->|"spawns & injects token/key/paths"| Backend
+  Main -->|"loads app://rjam/"| UI
+  UI -->|"REST + WS + X-Bridge-Token"| Sec
+  Sec --> API
+  API --> Queue
+  API --> AI
+  API --> Tools
+  Queue --> DB
+  Queue --> Logs
+  Queue --> Media
+  Queue --> AI
+  Queue --> Meta
 ```
 
-## Config Storage
+---
 
-**Location**: `config.json` in Windows `Documents/RJ Auto Metadata/`
+## 2. Target Repository Layout (v4 Rebuild)
 
-**Current fields**:
-- `input_dir`, `output_dir` — folder paths
-- `delay`, `workers` — performance settings
-- `rename`, `auto_kategori`, `auto_foldering` — file handling toggles
-- `api_keys` — per-provider key storage
-- `provider` — last used provider name
-- `model` — last selected model ID
-- `priority` — prompt detail level (Detailed/Balanced/Less/Custom)
-- `keyword_count` — max keywords (8–49)
-- `theme` — light/dark/system
-- `installation_id`, `analytics_enabled` — anonymous analytics
-- `models_by_provider` — cached model lists per provider `{provider: [model_ids]}`
-- `selected_model_by_provider` — last selected model per provider `{provider: model_id}`
-- `custom_base_url` — Custom provider base URL
+> During Phase 0-5 migration, legacy v3.12.3 modules remain under `src/` and `tests/api/` so characterization baselines stay green until legacy retirement in Sub-Phase `6.1`.
 
-## Planned Changes Summary
+```text
+RJ_Auto_Metadata/
+├── AGENTS.md, CLAUDE.md, DESIGN.md, README.md, CHANGELOG.md, LICENSE
+├── package.json, pnpm-workspace.yaml, .gitattributes, .gitignore
+├── resources/icons/{app.ico,app.png}
+├── docs/
+│   ├── INDEX.md, DOCS_STYLE.md, ARCHITECTURE.md, GIT_POLICY.md
+│   ├── CURRENT_STATE.md, HANDOFF.md, ROADMAP.md, DECISIONS.md
+│   ├── references/{platform_csv_schemas,exiftool_format_matrix}.md
+│   └── agent-logs/YYYY-MM-DD.md
+├── electron/src/{main.ts,preload.ts}
+├── frontend/
+│   ├── index.html, app.js, router.js, state.js
+│   ├── assets/{logo_rj.png,fonts/}
+│   ├── styles/{tokens,reset,layout,components,pages}.css
+│   ├── components/{icons,custom_select,custom_controls,toast,item_detail_modal}.js
+│   ├── services/{api_bridge,ws_client,settings_autosave,validators}.js
+│   └── pages/{workspace,results,settings}.js
+├── backend/
+│   ├── pyproject.toml, run.py
+│   └── app/
+│       ├── main.py
+│       ├── core/{config,database,security,logger,ai_client,ai_prompt,provider_presets,sanitizer,errors}.py
+│       ├── models/models.py
+│       ├── schemas/schemas.py
+│       ├── api/{health,settings,providers,folders,jobs,exports,system}.py
+│       └── services/{dependency_service,media_prep_service,exif_service,category_service,csv_service,queue_service,pipeline_service}.py
+├── tests/
+│   ├── backend/{conftest.py,fixtures/,unit/,integration/}
+│   └── frontend/{_dom_shim.mjs,*.test.mjs}
+└── scripts/{dev,app,build,check}.ps1, app.bat
+```
 
-See `docs/ANALISYS_REFACTORING.md` for full details. High-level:
+---
 
-1. **OpenAI compat migration** — Gemini moves from native REST to OpenAI-compatible endpoint (`v1beta/openai/`), unifying request/response format across all providers
-2. **Dynamic model fetch** — Replace hardcoded model presets with `GET /v1/models` calls; models cached per-provider in config
-3. **UI restructure** — Remove Load/Delete/Save buttons, add Fetch button, add Custom URL field, restructure provider/model dropdown layout
-4. **Dead code removal** — ~600 lines from Gemini alone (SDK/REST dual path, auto rotation, thinking config)
-5. **Shared utilities** — Centralize `_clean_json_text()` to `src/utils/json_utils.py`
+## 3. End-to-End Processing Pipeline (v4 Target)
+
+1. **Stage 1 — Pre-Flight Validation & Job Materialization (`api/folders.py`, `queue_service.py`):**
+   - Validates `input_dir` inventory (`.jpg`, `.jpeg`, `.png`, `.ai`, `.eps`, `.svg`, `.mp4`, `.mov`, `.mkv`, `.avi`, `.flv`, `.wmv`, `.mpeg`, `.3gp`) and verifies `output_dir` writability **before** dispatching any AI call.
+   - Creates a `Job` row and 1 `JobItem` row per asset (`status=pending`), storing effective snapshot settings in SQLite WAL.
+2. **Stage 2 — Single-Pass Media Prep (`services/media_prep_service.py`):**
+   - Allocates a per-job scratch directory inside `%LOCALAPPDATA%\.rjautometadata\temp\<job_id>` cleaned up in `try/finally` and startup recovery.
+   - **Images (`.jpg`/`.jpeg`/`.png`)**: Single-pass context-managed resize (`1024px` longest edge, JPEG quality `82`, configurable) using atomic temp replace.
+   - **Vectors (`.svg`, `.eps`, `.ai`)**: `.svg` via `resvg-py` with external URI fetches disabled (no GTK3/CairoSVG); `.eps`/`.ai` via Ghostscript strictly with `-dSAFER`, `--`, and bounded timeout, followed by single-pass resize.
+   - **Videos (`.mp4`, `.mov`, etc.)**: Extracts 3 representative frames via FFmpeg (or OpenCV fallback) normalized uniformly as `list[Path]`.
+3. **Stage 3 — Universal OpenAI-Compat Vision Gateway (`core/ai_client.py`, `core/ai_prompt.py`, `core/sanitizer.py`):**
+   - Dispatches multimodal Chat Completions payloads (`httpx`, `max_retries=0`) to the selected provider (`Gemini`, `OpenAI`, `OpenRouter`, `Groq`, `Mistral`, `Blackbox`, `KoboiLLM`, `iLabs`, or SSRF-guarded `Custom`), requiring a user-selected model (`MODEL_SELECTION_REQUIRED` if empty; zero hardcoded fallback models).
+   - Wires all prompt controls (`hint`, `custom_instruction`, `inject_keywords`, `title_min_words`, `title_max_chars`, `desc_min_words`, `desc_max_chars`, `keyword_count`, quality presets `Detailed`/`Balanced`/`Less`/`Custom`).
+   - Performs HTTP `400` parameter self-healing (`response_format`, `temperature`, `max_tokens`/`max_completion_tokens`), `Retry-After` key cooldown rotation on `429`/`5xx`, fast-fail on `401`/`402`/`403`/`404`, case-insensitive JSON repair, word-boundary `smartClamp`, trademark/spam/Vecteezy-only keyword filtering, and pre-EXIF `inject_keywords` merging.
+4. **Stage 4 — Non-Destructive Copy, Rename & Declarative ExifTool Embedding (`services/exif_service.py`):**
+   - Copies asset to output (optional auto-foldering into `Images/` / `Vectors/` / `Videos/` and collision-safe Unicode + Windows-reserved-name-safe filename sanitization while keeping CSV `Title` decoupled). Original input files are **never deleted by default**.
+   - Applies declarative `EMBED_PROFILES` rules (`-@` UTF-8 argfile or `--` end-of-options, bounded timeout + process-tree kill on cancel) and returns `skipped_unsupported` cleanly for `.svg`, `.mkv`, `.avi`, `.flv`, and `.wmv`.
+5. **Stage 5 — AI-First Category Resolution & 6-Platform CSV Export (`services/category_service.py`, `services/csv_service.py`):**
+   - Validates AI-returned `adobe_stock_category` (`1..21`) and `shutterstock_category` first, falling back to weighted keyword scoring when invalid or missing, and honors `auto_category` consistently across both platforms.
+   - Persists finalized metadata in SQLite `job_items` and exports via `csv.writer` across all 6 platform files (`Adobe Stock`, `Shutterstock`, `123RF`, `Vecteezy`, `Depositphotos`, `Miri Canvas`), surfacing `PermissionError` / write failures directly to the job item and UI.
+6. **Stage 6 — Circuit Breaker, Stop Control & Crash Recovery (`queue_service.py`):**
+   - Trips circuit breaker after 3 consecutive transient errors or immediately on fatal auth/config errors (`401`/`403`/`MODEL_SELECTION_REQUIRED`).
+   - Supports two-stage **Graceful Stop** (drain active files + flush exports) and **Force Stop** (cooperative cancel + child process termination), partial retry of `failed` items only, and startup recovery marking stale `running` jobs/items `interrupted`/`failed`.
+
+---
+
+## 4. REST, WebSocket & Security Boundaries
+
+- **Per-Launch `X-Bridge-Token`**: Required on all `/api/*` and `/ws/*` routes (`401`/`403` otherwise); `GET /health` stays unauthenticated for readiness probes.
+- **Core Endpoints**:
+  - `GET /health`
+  - `POST /api/system/shutdown`, `GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download`, `POST /api/folders/validate`
+  - `GET /api/settings`, `PUT /api/settings` (with `safeStorage` `enc:v1:...` + masked responses + opt-in legacy `config.json` migration)
+  - `GET /api/providers`, `POST /api/providers/models` (4-tier filter + `Show all`), `POST /api/providers/verify-keys`
+  - `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/items`, `PATCH /api/jobs/{id}/items/{item_id}`, `POST /api/jobs/{id}/stop`, `POST /api/jobs/{id}/retry-failed`, `POST /api/exports/{job_id}`
+  - `WS /ws/jobs` (per-file state transitions, progress counts, structured logs, circuit-breaker alerts)
+- **SSRF & Secret Safety**: `validate_ai_base_url()` and `is_blocked_hostname()` guard every HTTP probe/completion; zero GA4/Firebase telemetry; zero secret suffixes in stdout or date-foldered logs (`logs/YYYY-MM-DD/`).
+
+---
+
+## 5. UI Architecture & 3-Layer Offline Testing Strategy
+
+### UI Architecture (`frontend/` + `electron/`)
+- **Shell**: `36px` frameless titlebar + `48px` fixed icon-only sidebar + `46px` docked `.hud-footer` action bar.
+- **Pages**:
+  - **Workspace (`#/`)**: Split Studio with folder preflight, media inventory, batch & Advanced prompt controls, live WebSocket item status rows + log drawer, Graceful/Force Stop, and Retry Failed.
+  - **Results (`#/results`)**: Browse/edit persisted SQLite `job_items` metadata and one-click re-export for all 6 stock CSV formats.
+  - **Settings (`#/settings`)**: Imperative DOM hydration for provider presets, multi-key input + verify, live 4-tier Fetch Models, Custom URL with SSRF errors, vision resize defaults, and on-demand Tool Downloader (`ExifTool`, `Ghostscript`, optional `FFmpeg`).
+
+### 3-Layer Offline Testing Strategy
+1. **Layer 1 — Golden-Master & Backend Unit Tests (`pytest tests/backend/unit/`)**: Offline characterization tests locking categories, 6 CSV schemas, sanitizers, ExifTool arg lists, prompt engine, SSRF/auth security, and SQLite recovery.
+2. **Layer 2 — Mocked Backend Integration Tests (`pytest tests/backend/integration/`)**: End-to-end FastAPI + `QueueService` + `httpx` MockTransport tests with zero live network calls.
+3. **Layer 3 — Frontend & Preload Contract Tests (`node --test tests/frontend/*.test.mjs` + `tsc --noEmit`)**: DOM-shimmed ESM tests, CSS `@layer` / zero-nested-comment lint, zero-emoji audit, and Electron `preload.ts` / `main.ts` contract assertions.
