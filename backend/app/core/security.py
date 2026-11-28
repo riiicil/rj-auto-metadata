@@ -28,6 +28,8 @@ LOCAL_LLM_ALLOWED_PORTS = frozenset({11434, 1234})
 
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 _SECRET_FIELD_KEYS = frozenset({"api_key", "api_keys", "api_keys_by_provider"})
+SECRET_FIELD_KEYS = _SECRET_FIELD_KEYS
+_NON_CANONICAL_NUMERIC_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
 
 _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Authorization\s*[:=]\s*Bearer\s+)[^\s,;\"']+", re.IGNORECASE), r"\1[REDACTED]"),
@@ -434,7 +436,9 @@ def is_blocked_hostname(hostname: str) -> bool:
     except ValueError:
         pass
 
-    return False
+    # Reject non-canonical numeric/hex/octal IPv4 literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1, 127.1)
+    labels = host.split(".")
+    return bool(labels and all(_NON_CANONICAL_NUMERIC_LABEL_RE.match(label) for label in labels))
 
 
 def _validate_resolved_dns(hostname: str, port: int) -> None:

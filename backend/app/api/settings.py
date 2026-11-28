@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 
 from app.core.logger import emit_system_log
 from app.core.security import (
+    SECRET_FIELD_KEYS,
     decrypt_settings_secrets,
     encrypt_settings_secrets,
     mask_settings_secrets,
@@ -51,14 +52,35 @@ _LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
 }
 
 
-def _clamp_legacy_value(key: str, value: Any) -> Any:
+_LEGACY_PRIORITY_ALIASES: dict[str, str] = {
+    "detailed": "Detailed",
+    "details": "Detailed",
+    "kualitas": "Detailed",
+    "balanced": "Balanced",
+    "less": "Less",
+    "fast": "Less",
+    "custom": "Custom",
+}
+_SKIP_LEGACY_VALUE = object()
+
+
+def _normalize_legacy_value(key: str, value: Any) -> Any:
+    if key == "priority":
+        alias = _LEGACY_PRIORITY_ALIASES.get(str(value or "").strip().lower())
+        return alias if alias is not None else _SKIP_LEGACY_VALUE
+
     bounds = _LEGACY_INT_BOUNDS.get(key)
-    if bounds is None or isinstance(value, bool):
+    if bounds is None:
         return value
+    if isinstance(value, bool) or value is None:
+        return _SKIP_LEGACY_VALUE
+    raw = str(value).strip()
+    if not raw:
+        return _SKIP_LEGACY_VALUE
     try:
-        parsed = int(str(value).strip())
-    except (TypeError, ValueError):
-        return value
+        parsed = int(raw)
+    except ValueError:
+        return _SKIP_LEGACY_VALUE
     low, high = bounds
     return max(low, min(high, parsed))
 
@@ -110,7 +132,7 @@ def _persist_validated_settings(
 
     prepared: dict[str, Any] = {}
     for key, value in updates.items():
-        if key in current_decrypted:
+        if key in SECRET_FIELD_KEYS and key in current_decrypted:
             prepared[key] = unmask_preserved_secrets(value, current_decrypted[key])
         else:
             prepared[key] = value
@@ -235,7 +257,10 @@ def import_legacy_config_endpoint(
             continue
         if not req.overwrite and key in existing_records:
             continue
-        updates[key] = _clamp_legacy_value(key, value)
+        normalized_value = _normalize_legacy_value(key, value)
+        if normalized_value is _SKIP_LEGACY_VALUE:
+            continue
+        updates[key] = normalized_value
 
     # Fold flat legacy `api_keys` into `api_keys_by_provider[provider]` when no provider pool exists.
     legacy_flat_keys = legacy_data.get("api_keys")

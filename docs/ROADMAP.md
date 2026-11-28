@@ -9,7 +9,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | Phase | Branch (`dev` base) | Scope Summary | Status |
 | :---: | :--- | :--- | :---: |
 | **Phase 0** | `task/repo-cleanup-governance` | Git hygiene, governance suite, `DESIGN.md`, ADRs, platform specs & golden-master baseline tests | `[COMPLETE]` |
-| **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[PLANNED]` |
+| **Phase 1** | `task/backend-core-foundation` | FastAPI bridge, `X-Bridge-Token`, SSRF guard, secret-redacting logger, SQLite WAL & on-demand tool downloader | `[COMPLETE]` |
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[PLANNED]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[PLANNED]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[PLANNED]` |

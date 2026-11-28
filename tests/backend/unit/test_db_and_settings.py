@@ -205,6 +205,11 @@ def test_settings_secret_encryption_opaque_blobs_and_dead_key_drop(
             "sk-n...9999",
         ]
 
+        # Non-secret fields set to literal "****" must save verbatim instead of reverting
+        non_secret_stars = client.put("/api/settings", json={"hint": "****"})
+        assert non_secret_stars.status_code == 200
+        assert non_secret_stars.json()["settings"]["hint"] == "****"
+
         # Case 2: Without RJ_SAFE_STORAGE_KEY, opaque enc:v1:... from Electron stays intact & masked
         monkeypatch.delenv("RJ_SAFE_STORAGE_KEY")
         opaque_blob = "enc:v1:ElectronSafeStorageCiphertextABC=="
@@ -321,6 +326,26 @@ def test_opt_in_legacy_config_importer(
         assert clamped_settings["keyword_count"] == 5
         assert clamped_settings["delay"] == 0
         assert clamped_settings["title_max_chars"] == 300
+
+        # Legacy priority typos/aliases and blank numeric strings do not trigger HTTP 422
+        alias_file = tmp_path / "legacy_aliases_config.json"
+        for raw_priority, expected_priority in (
+            ("Details", "Detailed"),
+            ("Kualitas", "Detailed"),
+            ("Fast", "Less"),
+        ):
+            alias_file.write_text(
+                json.dumps({"priority": raw_priority, "delay": ""}),
+                encoding="utf-8",
+            )
+            alias_resp = client.post(
+                "/api/settings/import-legacy",
+                json={"source_path": str(alias_file), "overwrite": True},
+            )
+            assert alias_resp.status_code == 200
+            alias_settings = alias_resp.json()["settings"]
+            assert alias_settings["priority"] == expected_priority
+            assert alias_settings["delay"] == 0
     finally:
         reset_engine()
 

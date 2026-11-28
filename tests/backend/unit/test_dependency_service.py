@@ -414,3 +414,20 @@ def test_ghostscript_exe_silent_installer_runs_safely(
     )
     with pytest.raises(dependency_service.DownloadVerificationError, match="exited with code 2"):
         dependency_service.download_tool("ghostscript", spec=spec, transport=transport)
+
+
+def test_live_download_enforces_dns_resolution_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    def fake_private_dns(host, port, type=0):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_private_dns)
+    spec = dependency_service.ToolDownloadSpec(
+        tool="exiftool",
+        url="https://rebinding.example.com/exiftool.zip",
+    )
+    with pytest.raises(ValueError, match="Blocked"):
+        dependency_service.download_tool("exiftool", spec=spec, transport=None)
