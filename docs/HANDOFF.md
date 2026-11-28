@@ -6,27 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 2 Complete (`task/ai-gateway-sanitizer`, Ready for Owner Review & Merge to `dev`)
-- **Active Branch**: `task/ai-gateway-sanitizer` (branched from `dev` `3795b83`)
-- **Latest Commit**: *(this commit)* `feat(ai): port prompt engine, sanitizer, and JSON normalizer`
-- **Working Tree**: Clean on Sub-Phase 2.2 commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`186 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Current Milestone**: Phase 3 Started (`task/media-metadata-pipeline` — Phase 0-2 Verification Hardening Complete)
+- **Active Branch**: `task/media-metadata-pipeline` (branched from `dev` `5551590`)
+- **Latest Commit**: *(this commit)* `fix(backend): harden redirect auth strip, 400 heal, and tool staging`
+- **Working Tree**: Clean on Phase 0-2 audit remediation commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`187 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 2 (`task/ai-gateway-sanitizer`) is complete across both Sub-Phases (`2.1` and `2.2`), plus Phase 0-1 verification fixes (`56c8f2b`):
-- **Phase 0-1 Audit Fixes (`56c8f2b`)**: Hardened non-secret `"****"` save behavior in `settings.py`, added legacy `priority` alias (`Details`/`Kualitas`/`Fast`) and blank numeric handling in `import-legacy`, blocked decimal/hex/octal IPv4 literals in `is_blocked_hostname`, enabled `resolve_dns=True` for live tool downloads, and synced `ROADMAP.md` (`158 passed`).
-- **Sub-Phase 2.1 (`073748a`)**: Implemented `backend/app/core/{errors,provider_presets,ai_client}.py`, `backend/app/services/provider_service.py`, `backend/app/api/providers.py` (`GET /api/providers`, `POST /api/providers/models`, `POST /api/providers/verify-keys`), schemas, and `13` offline tests (`171` total passed).
-- **Sub-Phase 2.2 *(this commit)***: Implemented stateless `PromptConfig` + `build_metadata_prompt()` in `backend/app/core/ai_prompt.py` (all Advanced bounds wired independently, Adobe Stock `1..21`, Shutterstock `26`/`19`, fixed `'Sports/Recreation'` and `'The Arts'`) and `backend/app/core/sanitizer.py` (`extract_and_parse_json` with fence/`<think>`/trailing-comma/partial salvage, `normalize_llm_metadata_keys`, `smart_clamp` avoiding `"Dr."`/`"No."` cuts, Vecteezy-only filetype filter, trademark/spam filters, case-insensitive dedup preserving first case, pre-EXIF `inject_keywords`, and Unicode+Windows-reserved-name `sanitize_filename`) with `15` unit tests (`186` total passed).
+Phase 2 (`task/ai-gateway-sanitizer`) was merged `--no-ff` into `dev` (`5551590`). Before starting Phase 3 implementation on `task/media-metadata-pipeline`, a line-by-line audit of Phases 0-2 identified and fixed three hardening gaps:
+- **Cross-origin redirect auth stripping & broader 400 healing (`backend/app/core/ai_client.py`)**: `_send_with_safe_redirects()` now strips `Authorization` and `x-goog-api-key` when following a public redirect to a different `(scheme, netloc)` origin, and `adapt_payload_for_400()` now strips `response_format` for `"json_object"` / `"json mode"` / `"structured output"` errors.
+- **Tool staging cleanup & legacy `embedding` import (`backend/app/services/dependency_service.py`, `backend/app/api/settings.py`)**: Wrapped staging install copies/replacements in cleanup guards so `.staging_install_*` folders are never orphaned on error, and normalized legacy boolean/lowercase `embedding` values (`false` -> `"Disable"`, `"enable"` -> `"Enable"`) in `POST /api/settings/import-legacy`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Merge Phase 2 (When Owner Confirms)**: Merge `task/ai-gateway-sanitizer` into `dev` via `git merge --no-ff` following `docs/GIT_POLICY.md`.
-2. **Start Phase 3 (`task/media-metadata-pipeline`)**: Branch from `dev` and implement **Sub-Phase 3.1** (`feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames`).
+1. **Sub-Phase 3.1 (`backend/app/services/media_prep_service.py`)**: Implement single-pass `1024px/q82` image prep, SSRF-safe `resvg-py` SVG rasterization, `-dSAFER` + `--` Ghostscript `.eps`/`.ai` rasterization, video frame sampling, and per-job scoped `temp_dir` cleanup.
+2. **Sub-Phase 3.2 & 3.3**: Implement declarative `exif_service.py` and `category_service.py` + `csv_service.py`.
 3. **Keep Inline Doc Discipline**: Bundle code + tests + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit.
 
 ---
@@ -53,7 +52,8 @@ Phase 2 (`task/ai-gateway-sanitizer`) is complete across both Sub-Phases (`2.1` 
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 11 | 2026-11-28 | `task/ai-gateway-sanitizer` | *(this commit)* | Sub-Phase `2.2`: stateless `ai_prompt.py`, `sanitizer.py` (JSON normalizer/salvage, `smart_clamp`, Vecteezy/trademark filters, reserved filenames) (`186` passed) | Owner review & merge `-> dev`, then Phase 3 (`task/media-metadata-pipeline`) |
+| 12 | 2026-11-28 | `task/media-metadata-pipeline` | *(this commit)* | Phase 0-2 audit fixes: cross-origin redirect header strip, `json_object` 400 heal, staging dir cleanup, legacy `embedding` import (`187` passed) | Sub-Phase `3.1`: single-pass media prep (`media_prep_service.py`) |
+| 11 | 2026-11-28 | `task/ai-gateway-sanitizer` -> `dev` | `5be72be` | Sub-Phase `2.2`: stateless `ai_prompt.py`, `sanitizer.py` (JSON normalizer/salvage, `smart_clamp`, Vecteezy/trademark filters, reserved filenames) (`186` passed); merged `-> dev` (`5551590`) | Phase 3 (`task/media-metadata-pipeline`), Sub-Phase `3.1` |
 | 10 | 2026-11-28 | `task/ai-gateway-sanitizer` | `073748a` | Phase 0-1 verification fixes (`56c8f2b`) + Sub-Phase `2.1`: universal async vision client, 4-tier filter, `Retry-After` rotator, `/api/providers/*` (`171` passed) | Sub-Phase `2.2`: prompt engine, sanitizer, JSON normalizer |
 | 09 | 2026-11-28 | `task/backend-core-foundation` -> `dev` | `07e41d1` | Added `tools_manifest.json` (`ExifTool 13.64`, `Ghostscript 10.08.0` `.exe`, `FFmpeg` `sha256_url`), silent GS Option A installer, legacy import clamping, and single-line commit policy (`149` passed); merged `-> dev` (`3795b83`) | Phase 2 (`task/ai-gateway-sanitizer`), Sub-Phase `2.1` |
 | 08 | 2026-11-28 | `task/backend-core-foundation` | `5715d07` | Sub-Phase `1.3`: On-demand runtime tool downloader (`ExifTool`, `Ghostscript`, `FFmpeg`), PATH/AppData discovery, SHA-256 + Zip Slip + SSRF checks, `409` lock (`146` passed) | Owner review & merge `task/backend-core-foundation` -> `dev`, then Phase 2 (`task/ai-gateway-sanitizer`) |

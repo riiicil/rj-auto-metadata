@@ -349,17 +349,20 @@ def _install_exiftool_from_staging(staging_dir: Path, dest_dir: Path) -> Path:
     if tmp_target.exists():
         shutil.rmtree(tmp_target, ignore_errors=True)
     tmp_target.mkdir(parents=True, exist_ok=True)
+    try:
+        final_exe = tmp_target / "exiftool.exe"
+        shutil.copy2(exe_src, final_exe)
 
-    final_exe = tmp_target / "exiftool.exe"
-    shutil.copy2(exe_src, final_exe)
+        sibling_files = exe_src.parent / "exiftool_files"
+        if sibling_files.is_dir():
+            shutil.copytree(sibling_files, tmp_target / "exiftool_files", dirs_exist_ok=True)
 
-    sibling_files = exe_src.parent / "exiftool_files"
-    if sibling_files.is_dir():
-        shutil.copytree(sibling_files, tmp_target / "exiftool_files", dirs_exist_ok=True)
-
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir, ignore_errors=True)
-    tmp_target.replace(dest_dir)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        tmp_target.replace(dest_dir)
+    except Exception:
+        shutil.rmtree(tmp_target, ignore_errors=True)
+        raise
     return dest_dir / "exiftool.exe"
 
 
@@ -381,20 +384,23 @@ def _install_ghostscript_from_staging(staging_dir: Path, dest_dir: Path) -> Path
         shutil.rmtree(tmp_target, ignore_errors=True)
     bin_dir = tmp_target / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(exe_src, bin_dir / exe_src.name)
+        for dll_name in ("gsdll64.dll", "gsdll32.dll"):
+            dll_src = exe_src.parent / dll_name
+            if dll_src.is_file():
+                shutil.copy2(dll_src, bin_dir / dll_name)
 
-    shutil.copy2(exe_src, bin_dir / exe_src.name)
-    for dll_name in ("gsdll64.dll", "gsdll32.dll"):
-        dll_src = exe_src.parent / dll_name
-        if dll_src.is_file():
-            shutil.copy2(dll_src, bin_dir / dll_name)
+        lib_dir = exe_src.parent.parent / "lib"
+        if lib_dir.is_dir():
+            shutil.copytree(lib_dir, tmp_target / "lib", dirs_exist_ok=True)
 
-    lib_dir = exe_src.parent.parent / "lib"
-    if lib_dir.is_dir():
-        shutil.copytree(lib_dir, tmp_target / "lib", dirs_exist_ok=True)
-
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir, ignore_errors=True)
-    tmp_target.replace(dest_dir)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        tmp_target.replace(dest_dir)
+    except Exception:
+        shutil.rmtree(tmp_target, ignore_errors=True)
+        raise
     return dest_dir / "bin" / exe_src.name
 
 
@@ -415,14 +421,17 @@ def _install_ffmpeg_from_staging(staging_dir: Path, dest_dir: Path) -> Path:
         shutil.rmtree(tmp_target, ignore_errors=True)
     bin_dir = tmp_target / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(ffmpeg_src, bin_dir / "ffmpeg.exe")
+        if ffprobe_candidates:
+            shutil.copy2(ffprobe_candidates[0], bin_dir / "ffprobe.exe")
 
-    shutil.copy2(ffmpeg_src, bin_dir / "ffmpeg.exe")
-    if ffprobe_candidates:
-        shutil.copy2(ffprobe_candidates[0], bin_dir / "ffprobe.exe")
-
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir, ignore_errors=True)
-    tmp_target.replace(dest_dir)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        tmp_target.replace(dest_dir)
+    except Exception:
+        shutil.rmtree(tmp_target, ignore_errors=True)
+        raise
     return dest_dir / "bin" / "ffmpeg.exe"
 
 

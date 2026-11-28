@@ -252,6 +252,35 @@ async def test_http_400_parameter_self_healing_retries_cleanly() -> None:
     assert any("Swapped max_tokens" in note for note in res["adaptations"])
     assert any("Clamped max_completion_tokens" in note for note in res["adaptations"])
 
+    # Also strip response_format when provider complains about json_object / json mode
+    rf_calls: list[dict[str, Any]] = []
+
+    def json_mode_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        rf_calls.append(body)
+        if len(rf_calls) == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "json_object is not supported by this model"}},
+                request=request,
+            )
+        return httpx.Response(200, json=_chat_ok_response('{"ok": true}'), request=request)
+
+    rf_client = AsyncAiClient(
+        provider="OpenRouter",
+        model="vision-model",
+        api_keys=["sk-test-json-mode"],
+        max_retries=2,
+        transport=httpx.MockTransport(json_mode_handler),
+    )
+    rf_res = await rf_client.chat_completion(
+        messages=[{"role": "user", "content": "describe"}],
+        response_format={"type": "json_object"},
+    )
+    assert rf_res["raw_content"] == '{"ok": true}'
+    assert "response_format" in rf_calls[0]
+    assert "response_format" not in rf_calls[1]
+
 
 @pytest.mark.asyncio
 async def test_rate_limit_rotates_keys_with_retry_after_and_sleeps_when_all_cooled() -> None:
@@ -394,6 +423,45 @@ async def test_cancel_event_and_redirect_ssrf_guard() -> None:
     with pytest.raises(AiClientError) as exc_ssrf:
         await redirect_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
     assert exc_ssrf.value.code == "SSRF_BLOCKED"
+
+    # Cross-origin public redirect strips auth headers; same-origin preserves them
+    seen_redirect_auth: list[tuple[str, str, str]] = []
+
+    def auth_redirect_handler(request: httpx.Request) -> httpx.Response:
+        seen_redirect_auth.append(
+            (
+                str(request.url),
+                request.headers.get("authorization", ""),
+                request.headers.get("x-goog-api-key", ""),
+            )
+        )
+        if str(request.url) == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions":
+            return httpx.Response(
+                307,
+                headers={"Location": "https://generativelanguage.googleapis.com/v2/chat/completions"},
+                request=request,
+            )
+        if str(request.url) == "https://generativelanguage.googleapis.com/v2/chat/completions":
+            return httpx.Response(
+                307,
+                headers={"Location": "https://cdn.other-host.example/v2/chat/completions"},
+                request=request,
+            )
+        return httpx.Response(200, json=_chat_ok_response('{"ok": true}'), request=request)
+
+    redir_auth_client = AsyncAiClient(
+        provider="Gemini",
+        model="gemini-2.5-flash",
+        api_keys=["AIza-secret-redirect-key"],
+        transport=httpx.MockTransport(auth_redirect_handler),
+    )
+    redir_res = await redir_auth_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert redir_res["raw_content"] == '{"ok": true}'
+    assert seen_redirect_auth[0][1] == "Bearer AIza-secret-redirect-key"
+    assert seen_redirect_auth[1][1] == "Bearer AIza-secret-redirect-key"
+    assert seen_redirect_auth[1][2] == "AIza-secret-redirect-key"
+    assert seen_redirect_auth[2][1] == ""
+    assert seen_redirect_auth[2][2] == ""
 
 
 def test_parse_model_list_4_tier_vision_filter() -> None:

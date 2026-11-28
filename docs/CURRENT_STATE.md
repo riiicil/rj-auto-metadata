@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
 *Last Updated: 2026-11-28*  
-*Active Branch: `task/ai-gateway-sanitizer`*  
-*Current Milestone: Phase 2 Complete (Universal AI Gateway, Prompt Engine & Sanitizer)*
+*Active Branch: `task/media-metadata-pipeline`*  
+*Current Milestone: Phase 3 Started (Phase 0-2 Verification Hardening)*
 
 ---
 
@@ -11,7 +11,7 @@
 - **Phase 0 — Git Hygiene, Governance & Characterization Baseline**: `[COMPLETE]` (`Sub-Phase 0.1` `[COMPLETE]`, `Sub-Phase 0.2` `[COMPLETE]`, `Sub-Phase 0.3` `[COMPLETE]`)
 - **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[COMPLETE]` (`Sub-Phase 1.1` `[COMPLETE]`, `Sub-Phase 1.2` `[COMPLETE]`, `Sub-Phase 1.3` `[COMPLETE]`)
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
-- **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[PLANNED]` (`Sub-Phases 3.1`-`3.3`)
+- **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[IN_PROGRESS]` (`Sub-Phases 3.1`-`3.3` pending)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[PLANNED]` (`Sub-Phases 4.1`-`4.2`)
 - **Phase 5 — Electron Shell & Zero-Build Vanilla ESM Frontend**: `[PLANNED]` (`Sub-Phases 5.1`-`5.4`)
 - **Phase 6 — Packaging, Licensing & v4.0.0 Release Readiness**: `[PLANNED]` (`Sub-Phases 6.1`-`6.2`)
@@ -23,8 +23,8 @@
 | Branch | Status | Purpose |
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
-| `dev` | Active Integration | Integration branch with Phase 0 and Phase 1 merged `--no-ff` |
-| `task/ai-gateway-sanitizer` | Active | Phase 2: Universal AI Gateway, Prompt Engine & Sanitizer |
+| `dev` | Active Integration (`5551590`) | Integration branch with Phases 0, 1, and 2 merged `--no-ff` |
+| `task/media-metadata-pipeline` | Active | Phase 3: Media Prep, ExifTool Embedding, Categories & CSV Export |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 *(Note: 14 merged historical `task/*` branches and local `pr-4`/`pr-5` remain awaiting owner pruning; remote pushes await owner instruction.)*
@@ -75,10 +75,11 @@
 - **Phase 1 Post-Audit Polish (`07e41d1`)**: Added `backend/app/data/tools_manifest.json`, companion `sha256_url` support, Ghostscript Option A silent `.exe` installer (`/S /D=`), legacy numeric import clamping, and single-line `<= 72` char commit policy in `AGENTS.md`/`GIT_POLICY.md` (`149 passed`).
 - **Phase 0-1 Audit Fixes (`56c8f2b`)**: Hardened non-secret field preservation, legacy `priority` alias & empty numeric import handling, non-canonical IPv4 SSRF literals, live download DNS rebinding checks, and roadmap sync (`158 passed`).
 - **Sub-Phase 2.1 (`073748a`)**: Implemented `errors.py`, `provider_presets.py`, `ai_client.py`, `provider_service.py`, `api/providers.py`, and `tests/backend/unit/test_ai_client.py` (`171 passed`, Ruff `All checks passed`).
-- **Sub-Phase 2.2 *(this commit)***: Implemented `ai_prompt.py`, `sanitizer.py`, and `tests/backend/unit/test_ai_prompt_and_sanitizer.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`186 passed`), Ruff `All checks passed`.
+- **Sub-Phase 2.2 (`5be72be`)**: Implemented `ai_prompt.py`, `sanitizer.py`, and `tests/backend/unit/test_ai_prompt_and_sanitizer.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`186 passed`), Ruff `All checks passed`.
+- **Phase 0-2 Verification Hardening *(this commit)***: Hardened cross-origin redirect header stripping and `json_object` HTTP 400 healing in `ai_client.py`, `.staging_install_*` cleanup on installer failure in `dependency_service.py`, and legacy `embedding` boolean/case normalization in `settings.py`; `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`187 passed`), Ruff `All checks passed`.
 
 ---
 
 ## 7. Immediate Next Step
 
-- Await owner confirmation to merge `task/ai-gateway-sanitizer` into `dev` (`--no-ff`), then start **Phase 3, Sub-Phase 3.1** (`task/media-metadata-pipeline`): `feat(media): build single-pass media prep with 1024px vision resize, resvg-py, and video frames`.
+- Implement **Phase 3, Sub-Phase 3.1** on `task/media-metadata-pipeline`: `feat(media): add single-pass media prep with resvg-py and video frames`.
