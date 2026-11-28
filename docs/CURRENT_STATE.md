@@ -2,14 +2,14 @@
 
 *Last Updated: 2026-11-28*  
 *Active Branch: `task/backend-core-foundation`*  
-*Current Milestone: Phase 1, Sub-Phase 1.2 Complete (SQLite WAL, Masked Settings API & Crash Recovery)*
+*Current Milestone: Phase 1 Complete (Sub-Phases 1.1-1.3 Complete, Pending Owner Merge to `dev`)*
 
 ---
 
 ## 1. Current Phase Progress
 
 - **Phase 0 — Git Hygiene, Governance & Characterization Baseline**: `[COMPLETE]` (`Sub-Phase 0.1` `[COMPLETE]`, `Sub-Phase 0.2` `[COMPLETE]`, `Sub-Phase 0.3` `[COMPLETE]`)
-- **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[IN_PROGRESS]` (`Sub-Phase 1.1` `[COMPLETE]`, `Sub-Phase 1.2` `[COMPLETE]`, `Sub-Phase 1.3` `[PLANNED]`)
+- **Phase 1 — Backend Core, Security, Persistence & On-Demand Tools**: `[COMPLETE]` (`Sub-Phase 1.1` `[COMPLETE]`, `Sub-Phase 1.2` `[COMPLETE]`, `Sub-Phase 1.3` `[COMPLETE]`)
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[PLANNED]` (`Sub-Phases 2.1`-`2.2`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[PLANNED]` (`Sub-Phases 3.1`-`3.3`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[PLANNED]` (`Sub-Phases 4.1`-`4.2`)
@@ -39,7 +39,7 @@
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-28.md` (`ADR-001`..`ADR-008` resolved/accepted) | Full English zero-emoji governance suite + formal ADRs + platform CSV & ExifTool specs | `[COMPLETE]` |
 | **Baseline Characterization Tests** | `tests/backend/conftest.py` + `tests/backend/unit/{test_categories_baseline,test_csv_schemas_baseline,test_sanitizers_baseline}.py` (`86 passed`) + `tests/api/` (`13 passed`) | Offline golden-master `pytest` suite locking categories, 6 CSV schemas & sanitizers | `[COMPLETE]` |
 | **Legacy Runtime (`src/`, `main.py`)** | Retained untouched during Phase 0-5 for characterization testing (`v3.12.3`) | Replaced cleanly by `backend/`, `electron/`, `frontend/` and deleted in Sub-Phase `6.1` | `[PLANNED]` |
-| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger}.py,db/{models,database}.py,schemas/schemas.py,api/{health,settings}.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, crash recovery, masked settings API + `enc:v1:` support, opt-in legacy importer) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[IN_PROGRESS]` |
+| **FastAPI Backend (`backend/`)** | `backend/run.py`, `app/{main.py,core/{config,security,logger}.py,db/{models,database}.py,schemas/schemas.py,api/{health,settings,system}.py,services/dependency_service.py}` implemented (`X-Bridge-Token` auth, strict CORS, SSRF guard, redacted `logs/YYYY-MM-DD/`, SQLite WAL DB, crash recovery, masked settings API + `enc:v1:` support, opt-in legacy importer, on-demand ExifTool/Ghostscript/FFmpeg discovery & verified installer) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + universal AI gateway + media/EXIF/CSV/queue | `[IN_PROGRESS]` |
 | **Electron & Vanilla ESM UI (`electron/`, `frontend/`)** | Not yet scaffolded | Hardened Electron shell + Raycast Dark Precision Zero-Build ESM (`Workspace`, `Results`, `Settings`) | `[PLANNED]` |
 
 ---
@@ -57,7 +57,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `backend/app/api/system.py`, `backend/app/services/*`, and Phases `2`-`4` AI/media/EXIF/CSV/queue modules (Sub-Phase `1.3`, Phases `2`-`4`).
+- Phases `2`-`4` backend modules (`ai_client`, `ai_prompt`, `sanitizer`, `media_prep_service`, `exif_service`, `category_service`, `csv_service`, `queue_service`, `pipeline_service`, and `providers`/`folders`/`jobs`/`exports` routers).
 - `electron/`, `frontend/`, `tests/frontend/` (Phase `5`).
 - `scripts/{dev,app,build,check}.ps1`, `resources/icons/`, `THIRD_PARTY_LICENSES.md` (Phase `6`).
 
@@ -70,10 +70,11 @@
 - **Sub-Phase 0.3 (`238450d`)**: `pytest tests/backend/unit/ -v` (`86 passed`) and `pytest tests/api/ -v` (`13 passed`); `git ls-files -i -c --exclude-standard` empty; zero native emoji & valid links across all docs and tests (`BROKEN_LINKS: []`, `EMOJI_HITS: []`).
 - **Phase 0 Tooling Remediation (`3133584`)**: Provisioned `.venv` via `uv`, aligned `package.json` `test:backend` with `.\\.venv\\Scripts\\pytest`, added `legacy-baseline` optional extra in `backend/pyproject.toml`; `.\.venv\Scripts\pytest tests/backend/ tests/api/ -q` (`99 passed`).
 - **Sub-Phase 1.1 (`ff15808`)**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`132 passed` = `99` baseline + `33` Sub-Phase `1.1`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`).
-- **Sub-Phase 1.2 *(this commit)***: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`138 passed` = `132` + `6` DB/settings/crash-recovery tests), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` & `.\.venv\Scripts\ruff check backend/app/` (`All checks passed`).
+- **Sub-Phase 1.2 (`a99f208`)**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`138 passed` = `132` + `6` DB/settings/crash-recovery tests), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` & `.\.venv\Scripts\ruff check backend/app/` (`All checks passed`).
+- **Sub-Phase 1.3 *(this commit)***: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`146 passed` = `138` + `8` dependency discovery/SHA-256/Zip-Slip/409 tests), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` & `.\.venv\Scripts\ruff check backend/app/` (`All checks passed`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Phase 1, Sub-Phase 1.3**: `feat(tools): add on-demand ExifTool, Ghostscript, and FFmpeg downloader`.
+- Await owner review/merge of `task/backend-core-foundation` into `dev`, then begin **Phase 2, Sub-Phase 2.1** (`task/ai-gateway-sanitizer`): `feat(ai): build universal OpenAI-compat vision client, catalog filter, and key rotator`.

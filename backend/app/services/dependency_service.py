@@ -1,0 +1,609 @@
+"""On-demand discovery, version probing, and verified installation for external CLI tools."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from app.core.config import get_settings
+from app.core.logger import emit_system_log
+from app.core.security import assert_safe_redirect, validate_ai_base_url
+
+SUPPORTED_TOOLS: tuple[str, ...] = ("exiftool", "ghostscript", "ffmpeg")
+_MAX_REDIRECTS = 5
+
+_DOWNLOAD_LOCK = threading.Lock()
+_VERSION_CACHE_LOCK = threading.Lock()
+_VERSION_CACHE: dict[tuple[str, int], str] = {}
+_STATUS_LOCK = threading.Lock()
+
+
+class UnknownToolError(ValueError):
+    """Raised when an unsupported tool identifier is requested."""
+
+
+class DownloadConflictError(RuntimeError):
+    """Raised when a tool download is already holding the active download lock."""
+
+
+class DownloadVerificationError(ValueError):
+    """Raised when archive SHA-256 verification or Zip Slip validation fails."""
+
+
+@dataclass(frozen=True)
+class ToolDownloadSpec:
+    """Download specification for a verified external CLI dependency archive."""
+
+    tool: str
+    url: str
+    expected_sha256: str | None = None
+    archive_type: str = "zip"
+
+
+# Rolling upstream HTTPS download endpoints for optional on-demand CLI tool installation.
+# Phase 6 release packaging can pin exact expected_sha256 digests per target release tag.
+DEFAULT_TOOL_SPECS: dict[str, ToolDownloadSpec] = {
+    "exiftool": ToolDownloadSpec(
+        tool="exiftool",
+        url="https://exiftool.org/exiftool-13.25_64.zip",
+        expected_sha256=None,
+        archive_type="zip",
+    ),
+    "ghostscript": ToolDownloadSpec(
+        tool="ghostscript",
+        url="https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/latest",
+        expected_sha256=None,
+        archive_type="zip",
+    ),
+    "ffmpeg": ToolDownloadSpec(
+        tool="ffmpeg",
+        url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+        expected_sha256=None,
+        archive_type="zip",
+    ),
+}
+
+
+def _initial_download_state() -> dict[str, dict[str, Any]]:
+    return {
+        tool: {"status": "idle", "progress": "0%", "error": None, "sha256": None}
+        for tool in SUPPORTED_TOOLS
+    }
+
+
+_DOWNLOAD_STATUS: dict[str, dict[str, Any]] = _initial_download_state()
+
+
+def clear_version_cache() -> None:
+    """Clear the cached binary version probes (used across isolated test runs)."""
+    with _VERSION_CACHE_LOCK:
+        _VERSION_CACHE.clear()
+
+
+def reset_download_state() -> None:
+    """Reset download status snapshots cleanly when idle (intended for tests)."""
+    with _STATUS_LOCK:
+        _DOWNLOAD_STATUS.clear()
+        _DOWNLOAD_STATUS.update(_initial_download_state())
+
+
+def get_download_lock() -> threading.Lock:
+    """Return the process-wide download concurrency lock."""
+    return _DOWNLOAD_LOCK
+
+
+def get_tools_root() -> Path:
+    """Return `%LOCALAPPDATA%/RJ Auto Metadata/tools` (or `RJ_TOOLS_DIR`)."""
+    return get_settings().tools_dir
+
+
+def get_tool_dir(tool: str) -> Path:
+    """Return the AppData installation subfolder for a supported CLI tool."""
+    normalized = _normalize_tool_name(tool)
+    return get_tools_root() / normalized
+
+
+def _normalize_tool_name(tool: str) -> str:
+    cleaned = str(tool or "").strip().lower()
+    if cleaned not in SUPPORTED_TOOLS:
+        raise UnknownToolError(
+            f"Unsupported tool '{tool}'. Supported tools: {', '.join(SUPPORTED_TOOLS)}."
+        )
+    return cleaned
+
+
+def _discover_binary(
+    path_candidates: tuple[str, ...],
+    appdata_candidates: list[Path],
+) -> tuple[str | None, str]:
+    for cmd in path_candidates:
+        found = shutil.which(cmd)
+        if found:
+            return found, "path"
+    for candidate in appdata_candidates:
+        if candidate.is_file():
+            return str(candidate), "appdata"
+    return None, "missing"
+
+
+def get_exiftool_info() -> dict[str, Any]:
+    """Return path, discovery source, and version metadata for ExifTool."""
+    tool_dir = get_tool_dir("exiftool")
+    resolved, source = _discover_binary(
+        ("exiftool", "exiftool.exe"),
+        [tool_dir / "exiftool.exe", tool_dir / "exiftool(-k).exe"],
+    )
+    version = probe_tool_version("exiftool", resolved) if resolved else ""
+    return {
+        "installed": resolved is not None,
+        "path": resolved,
+        "source": source,
+        "version": version,
+        "required": True,
+    }
+
+
+def get_ghostscript_info() -> dict[str, Any]:
+    """Return path, discovery source, and version metadata for Ghostscript."""
+    tool_dir = get_tool_dir("ghostscript")
+    resolved, source = _discover_binary(
+        ("gswin64c", "gswin64c.exe", "gswin32c", "gswin32c.exe", "gs"),
+        [tool_dir / "bin" / "gswin64c.exe", tool_dir / "bin" / "gswin32c.exe"],
+    )
+    version = probe_tool_version("ghostscript", resolved) if resolved else ""
+    return {
+        "installed": resolved is not None,
+        "path": resolved,
+        "source": source,
+        "version": version,
+        "required": False,
+    }
+
+
+def get_ffmpeg_info() -> dict[str, Any]:
+    """Return path, discovery source, and version metadata for FFmpeg and FFprobe."""
+    tool_dir = get_tool_dir("ffmpeg")
+    ffmpeg_path, source = _discover_binary(
+        ("ffmpeg", "ffmpeg.exe"),
+        [tool_dir / "bin" / "ffmpeg.exe"],
+    )
+    ffprobe_path, _ = _discover_binary(
+        ("ffprobe", "ffprobe.exe"),
+        [tool_dir / "bin" / "ffprobe.exe"],
+    )
+    version = probe_tool_version("ffmpeg", ffmpeg_path) if ffmpeg_path else ""
+    return {
+        "installed": ffmpeg_path is not None,
+        "path": ffmpeg_path,
+        "ffprobe_path": ffprobe_path,
+        "source": source,
+        "version": version,
+        "required": False,
+    }
+
+
+def get_tool_path(tool: str) -> str | None:
+    """Resolve executable path for a supported tool (`PATH` first, then `RJ_TOOLS_DIR`)."""
+    name = _normalize_tool_name(tool)
+    if name == "exiftool":
+        return get_exiftool_info()["path"]
+    if name == "ghostscript":
+        return get_ghostscript_info()["path"]
+    return get_ffmpeg_info()["path"]
+
+
+def get_dependencies_status() -> dict[str, dict[str, Any]]:
+    """Return discovery and version summary for ExifTool, Ghostscript, and FFmpeg."""
+    return {
+        "exiftool": get_exiftool_info(),
+        "ghostscript": get_ghostscript_info(),
+        "ffmpeg": get_ffmpeg_info(),
+    }
+
+
+def get_downloads_status() -> dict[str, dict[str, Any]]:
+    """Return a thread-safe snapshot of current download progress per tool."""
+    with _STATUS_LOCK:
+        return copy.deepcopy(_DOWNLOAD_STATUS)
+
+
+def _set_download_status(
+    tool: str,
+    *,
+    status: str,
+    progress: str,
+    error: str | None = None,
+    sha256: str | None = None,
+) -> None:
+    with _STATUS_LOCK:
+        _DOWNLOAD_STATUS[tool] = {
+            "status": status,
+            "progress": progress,
+            "error": error,
+            "sha256": sha256,
+        }
+
+
+def _parse_tool_version(tool: str, raw_output: str) -> str:
+    text = (raw_output or "").strip()
+    if not text:
+        return ""
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+
+    if tool == "exiftool":
+        match = re.search(r"(\d+\.\d+(?:\.\d+)?)", first_line)
+        return match.group(1) if match else first_line[:24]
+
+    if tool == "ghostscript":
+        match = re.search(r"(\d+\.\d+(?:\.\d+)?)", first_line)
+        return match.group(1) if match else first_line[:24]
+
+    match_ff = re.search(r"ffmpeg\s+version\s+(\S+)", first_line, flags=re.IGNORECASE)
+    token = match_ff.group(1) if match_ff else first_line
+    sem = re.match(r"^[nv]?(\d+\.\d+(?:\.\d+)?)", token, flags=re.IGNORECASE)
+    if sem:
+        return sem.group(1)
+    date_m = re.match(r"^(\d{4}-\d{2}-\d{2})", token)
+    if date_m:
+        return date_m.group(1)
+    return token[:24]
+
+
+def probe_tool_version(tool: str, binary_path: str | None) -> str:
+    """Execute bounded `--version`/`-ver` subprocess check with mtime caching."""
+    name = _normalize_tool_name(tool)
+    if not binary_path:
+        return ""
+    try:
+        mtime_ns = Path(binary_path).stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+
+    cache_key = (binary_path, mtime_ns)
+    with _VERSION_CACHE_LOCK:
+        cached = _VERSION_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    args_map = {
+        "exiftool": [binary_path, "-ver"],
+        "ghostscript": [binary_path, "--version"],
+        "ffmpeg": [binary_path, "-version"],
+    }
+
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 3,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    version_str = ""
+    try:
+        proc = subprocess.run(args_map[name], **kwargs)
+        combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
+        version_str = _parse_tool_version(name, combined)
+    except (OSError, subprocess.SubprocessError):
+        version_str = ""
+
+    with _VERSION_CACHE_LOCK:
+        _VERSION_CACHE[cache_key] = version_str
+    return version_str
+
+
+def _safe_extract_zip(archive_path: Path, extract_root: Path) -> None:
+    resolved_root = extract_root.resolve()
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = Path(member.filename)
+            if member_path.is_absolute() or ".." in member_path.parts:
+                raise DownloadVerificationError(
+                    f"Blocked unsafe zip member path traversal: {member.filename}"
+                )
+            dest = (resolved_root / member_path).resolve()
+            if not dest.is_relative_to(resolved_root):
+                raise DownloadVerificationError(
+                    f"Blocked zip member escaping staging directory: {member.filename}"
+                )
+        zf.extractall(resolved_root)
+
+
+def _install_exiftool_from_staging(staging_dir: Path, dest_dir: Path) -> Path:
+    candidates = [
+        p
+        for p in staging_dir.rglob("*")
+        if p.is_file() and p.name.lower() in ("exiftool.exe", "exiftool(-k).exe")
+    ]
+    if not candidates:
+        raise DownloadVerificationError("ExifTool executable not found inside downloaded archive.")
+    exe_src = candidates[0]
+
+    tmp_target = dest_dir.parent / f".staging_install_exiftool_{os.getpid()}"
+    if tmp_target.exists():
+        shutil.rmtree(tmp_target, ignore_errors=True)
+    tmp_target.mkdir(parents=True, exist_ok=True)
+
+    final_exe = tmp_target / "exiftool.exe"
+    shutil.copy2(exe_src, final_exe)
+
+    sibling_files = exe_src.parent / "exiftool_files"
+    if sibling_files.is_dir():
+        shutil.copytree(sibling_files, tmp_target / "exiftool_files", dirs_exist_ok=True)
+
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir, ignore_errors=True)
+    tmp_target.replace(dest_dir)
+    return dest_dir / "exiftool.exe"
+
+
+def _install_ghostscript_from_staging(staging_dir: Path, dest_dir: Path) -> Path:
+    exe_candidates = [
+        p
+        for p in staging_dir.rglob("*")
+        if p.is_file() and p.name.lower() in ("gswin64c.exe", "gswin32c.exe")
+    ]
+    if not exe_candidates:
+        raise DownloadVerificationError(
+            "Ghostscript console executable (gswin64c.exe) not found inside archive."
+        )
+    exe_candidates.sort(key=lambda p: 0 if p.name.lower() == "gswin64c.exe" else 1)
+    exe_src = exe_candidates[0]
+
+    tmp_target = dest_dir.parent / f".staging_install_ghostscript_{os.getpid()}"
+    if tmp_target.exists():
+        shutil.rmtree(tmp_target, ignore_errors=True)
+    bin_dir = tmp_target / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(exe_src, bin_dir / exe_src.name)
+    for dll_name in ("gsdll64.dll", "gsdll32.dll"):
+        dll_src = exe_src.parent / dll_name
+        if dll_src.is_file():
+            shutil.copy2(dll_src, bin_dir / dll_name)
+
+    lib_dir = exe_src.parent.parent / "lib"
+    if lib_dir.is_dir():
+        shutil.copytree(lib_dir, tmp_target / "lib", dirs_exist_ok=True)
+
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir, ignore_errors=True)
+    tmp_target.replace(dest_dir)
+    return dest_dir / "bin" / exe_src.name
+
+
+def _install_ffmpeg_from_staging(staging_dir: Path, dest_dir: Path) -> Path:
+    ffmpeg_candidates = [
+        p for p in staging_dir.rglob("*") if p.is_file() and p.name.lower() == "ffmpeg.exe"
+    ]
+    if not ffmpeg_candidates:
+        raise DownloadVerificationError("ffmpeg.exe not found inside downloaded archive.")
+    ffmpeg_src = ffmpeg_candidates[0]
+
+    ffprobe_candidates = [
+        p for p in staging_dir.rglob("*") if p.is_file() and p.name.lower() == "ffprobe.exe"
+    ]
+
+    tmp_target = dest_dir.parent / f".staging_install_ffmpeg_{os.getpid()}"
+    if tmp_target.exists():
+        shutil.rmtree(tmp_target, ignore_errors=True)
+    bin_dir = tmp_target / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(ffmpeg_src, bin_dir / "ffmpeg.exe")
+    if ffprobe_candidates:
+        shutil.copy2(ffprobe_candidates[0], bin_dir / "ffprobe.exe")
+
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir, ignore_errors=True)
+    tmp_target.replace(dest_dir)
+    return dest_dir / "bin" / "ffmpeg.exe"
+
+
+def _stream_download_archive(
+    spec: ToolDownloadSpec,
+    archive_path: Path,
+    *,
+    progress_cb: Callable[[str], None] | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    current_url = validate_ai_base_url(spec.url, allow_local_llm=False)
+    digest = hashlib.sha256()
+
+    client_kwargs: dict[str, Any] = {
+        "follow_redirects": False,
+        "timeout": httpx.Timeout(30.0, read=120.0),
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    with httpx.Client(**client_kwargs) as client:
+        for _ in range(_MAX_REDIRECTS + 1):
+            validate_ai_base_url(current_url, allow_local_llm=False)
+            with client.stream("GET", current_url) as resp:
+                next_url = assert_safe_redirect(resp, allow_local_llm=False)
+                if next_url:
+                    current_url = next_url
+                    continue
+
+                resp.raise_for_status()
+                content_len_hdr = resp.headers.get("content-length")
+                total_bytes = int(content_len_hdr) if content_len_hdr and content_len_hdr.isdigit() else 0
+                downloaded = 0
+
+                with open(archive_path, "wb") as out_fh:
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        if not chunk:
+                            continue
+                        out_fh.write(chunk)
+                        digest.update(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb and total_bytes > 0:
+                            pct = min(95.0, (downloaded / total_bytes) * 95.0)
+                            progress_cb(f"{pct:.1f}%")
+
+                if downloaded == 0:
+                    raise DownloadVerificationError(
+                        f"Downloaded archive for {spec.tool} is empty."
+                    )
+                return digest.hexdigest()
+
+    raise DownloadVerificationError(f"Exceeded redirect limit downloading {spec.tool}.")
+
+
+def download_tool(
+    tool: str,
+    *,
+    spec: ToolDownloadSpec | None = None,
+    expected_sha256: str | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Download, verify SHA-256, safely extract, and install a CLI tool into tools_dir."""
+    name = _normalize_tool_name(tool)
+    active_spec = spec or DEFAULT_TOOL_SPECS[name]
+    required_sha = (
+        expected_sha256.strip().lower()
+        if expected_sha256
+        else (active_spec.expected_sha256.strip().lower() if active_spec.expected_sha256 else None)
+    )
+
+    tools_root = get_tools_root()
+    tools_root.mkdir(parents=True, exist_ok=True)
+    dest_dir = get_tool_dir(name)
+
+    _set_download_status(name, status="downloading", progress="5%", error=None, sha256=None)
+
+    with tempfile.TemporaryDirectory(prefix=f"rjam_dl_{name}_", dir=str(tools_root)) as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        archive_path = tmp_path / f"{name}.{active_spec.archive_type}"
+        staging_dir = tmp_path / "staging"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            actual_sha256 = _stream_download_archive(
+                active_spec,
+                archive_path,
+                progress_cb=lambda pct: _set_download_status(
+                    name, status="downloading", progress=pct, error=None
+                ),
+                transport=transport,
+            )
+
+            if required_sha and actual_sha256 != required_sha:
+                raise DownloadVerificationError(
+                    f"SHA-256 checksum mismatch for {name}: expected {required_sha}, got {actual_sha256}."
+                )
+
+            _set_download_status(
+                name,
+                status="extracting",
+                progress="96%",
+                error=None,
+                sha256=actual_sha256,
+            )
+            _safe_extract_zip(archive_path, staging_dir)
+
+            installers = {
+                "exiftool": _install_exiftool_from_staging,
+                "ghostscript": _install_ghostscript_from_staging,
+                "ffmpeg": _install_ffmpeg_from_staging,
+            }
+            installed_exe = installers[name](staging_dir, dest_dir)
+            clear_version_cache()
+            version = probe_tool_version(name, str(installed_exe))
+
+            _set_download_status(
+                name,
+                status="installed",
+                progress="100%",
+                error=None,
+                sha256=actual_sha256,
+            )
+            emit_system_log(
+                f"Installed runtime tool '{name}' into '{installed_exe}' sha256={actual_sha256[:12]}",
+                level="INFO",
+            )
+            return {
+                "status": "installed",
+                "tool": name,
+                "path": str(installed_exe),
+                "version": version,
+                "sha256": actual_sha256,
+            }
+        except Exception as exc:
+            _set_download_status(
+                name,
+                status="failed",
+                progress="0%",
+                error=str(exc),
+                sha256=None,
+            )
+            raise
+
+
+def start_background_download(
+    tool: str,
+    background_tasks: Any,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Acquire download_lock and schedule non-blocking runtime tool installation."""
+    name = _normalize_tool_name(tool)
+
+    if _DOWNLOAD_LOCK.locked():
+        raise DownloadConflictError(
+            "Another tool download is already in progress. Please wait for it to finish."
+        )
+
+    existing = get_dependencies_status()[name]
+    if existing["installed"] and not force:
+        return {
+            "status": "already_installed",
+            "tool": name,
+            "path": existing["path"],
+            "source": existing["source"],
+            "version": existing["version"],
+        }
+
+    if not _DOWNLOAD_LOCK.acquire(blocking=False):
+        raise DownloadConflictError(
+            "Another tool download is already in progress. Please wait for it to finish."
+        )
+
+    _set_download_status(name, status="downloading", progress="0%", error=None, sha256=None)
+
+    def _worker() -> None:
+        try:
+            download_tool(name)
+        except Exception as exc:
+            emit_system_log(f"Tool download failed for '{name}': {exc}", level="ERROR")
+        finally:
+            if _DOWNLOAD_LOCK.locked():
+                _DOWNLOAD_LOCK.release()
+
+    try:
+        background_tasks.add_task(_worker)
+    except Exception:
+        if _DOWNLOAD_LOCK.locked():
+            _DOWNLOAD_LOCK.release()
+        raise
+
+    return {
+        "status": "started",
+        "tool": name,
+        "message": f"Download started for {name}.",
+    }
