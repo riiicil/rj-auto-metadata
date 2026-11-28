@@ -66,8 +66,8 @@ RJ_Auto_Metadata/
 │   ├── pyproject.toml, run.py
 │   └── app/
 │       ├── main.py
-│       ├── core/{config,database,security,logger,ai_client,ai_prompt,provider_presets,sanitizer,errors}.py
-│       ├── models/models.py
+│       ├── core/{config,security,logger,ai_client,ai_prompt,provider_presets,sanitizer,errors}.py
+│       ├── db/{models,database}.py
 │       ├── schemas/schemas.py
 │       ├── api/{health,settings,providers,folders,jobs,exports,system}.py
 │       └── services/{dependency_service,media_prep_service,exif_service,category_service,csv_service,queue_service,pipeline_service}.py

@@ -21,6 +21,7 @@ from app.core.logger import (
     register_listener,
     unregister_listener,
 )
+from app.db.database import check_db_health
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["system"])
@@ -47,7 +48,7 @@ def health_check() -> dict:
         "status": "ok",
         "app_name": active.app_name,
         "version": active.app_version,
-        "db_ok": True,
+        "db_ok": check_db_health(),
         "timestamp": _utc_z_now(),
     }
 

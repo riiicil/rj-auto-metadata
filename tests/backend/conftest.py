@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from sqlmodel import Session
 
 _TMP_APPDATA = tempfile.mkdtemp(prefix="rj_meta_test_")
 _TMP_DATA_DIR = str(Path(_TMP_APPDATA) / ".rjautometadata")
@@ -34,20 +35,31 @@ from fastapi.testclient import TestClient
 from app.core.config import ensure_app_dirs, reset_settings_cache
 from app.core.logger import clear_event_history, clear_job_log_cache
 from app.core.security import get_bridge_token
+from app.db.database import get_engine, init_db, reset_engine
 from app.main import app
 
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_environment():
-    """Isolate app data, logs, and tools directories into a temporary root."""
+    """Isolate app data, SQLite DB, logs, and tools directories into a temporary root."""
     reset_settings_cache()
+    reset_engine()
     clear_job_log_cache()
     clear_event_history()
     ensure_app_dirs()
+    init_db()
     yield
+    reset_engine()
     clear_job_log_cache()
     clear_event_history()
     shutil.rmtree(_TMP_APPDATA, ignore_errors=True)
+
+
+@pytest.fixture
+def db_session():
+    """Yield an isolated SQLModel Session bound to the temporary test database."""
+    with Session(get_engine()) as session:
+        yield session
 
 
 @pytest.fixture

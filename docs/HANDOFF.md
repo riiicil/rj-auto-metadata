@@ -6,11 +6,11 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 1 In Progress (Sub-Phase 1.1 Complete)
+- **Current Milestone**: Phase 1 In Progress (Sub-Phase 1.2 Complete)
 - **Active Branch**: `task/backend-core-foundation` (branched from `dev` `238450d`)
-- **Latest Commit**: *(this commit)* `feat(core): add FastAPI app, bridge auth, SSRF guard, and date logger`
-- **Working Tree**: Clean on Sub-Phase 1.1 commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`132 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `feat(db): add SQLite WAL, masked settings API, and crash recovery`
+- **Working Tree**: Clean on Sub-Phase 1.2 commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`138 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
@@ -18,15 +18,15 @@
 
 Phase 1 is underway on `task/backend-core-foundation`:
 - **Phase 0 Remediation (`3133584`)**: Provisioned Python `3.12` `.venv/` via `uv`, updated `package.json` `test:backend`, and added temporary `legacy-baseline` extra in `backend/pyproject.toml`.
-- **Sub-Phase 1.1 *(this commit)***: Implemented `backend/run.py` (Proactor loop + UTF-8 stdio), `backend/app/main.py`, `backend/app/core/config.py`, `backend/app/core/security.py` (`X-Bridge-Token` HTTP `401`/`403` + WS `1008`, `enc:v1:` & masking helpers, `validate_ai_base_url` / redirect / DNS SSRF guard), `backend/app/core/logger.py` (date-foldered `logs/YYYY-MM-DD/`, secret redaction, WS ring buffer), `backend/app/api/health.py` (public `GET /health`, `POST /api/system/shutdown`, `POST /api/system/open-logs`, `WS /ws/jobs`), and `tests/backend/unit/test_core_security_logger.py` (`33` unit tests); GA4 telemetry completely omitted.
+- **Sub-Phase 1.1 (`ff15808`)**: Implemented `backend/run.py` (Proactor loop + UTF-8 stdio), `backend/app/main.py`, `backend/app/core/config.py`, `backend/app/core/security.py` (`X-Bridge-Token` HTTP `401`/`403` + WS `1008`, `enc:v1:` & masking helpers, `validate_ai_base_url` / redirect / DNS SSRF guard), `backend/app/core/logger.py` (date-foldered `logs/YYYY-MM-DD/`, secret redaction, WS ring buffer), `backend/app/api/health.py`, and `33` unit tests; GA4 telemetry completely omitted.
+- **Sub-Phase 1.2 *(this commit)***: Implemented `backend/app/db/{models,database}.py` (`jobs`, `job_items`, `settings` SQLite WAL + PRAGMAs + cascade FK + `recover_interrupted_jobs()`), `backend/app/schemas/schemas.py` (`AppSettingsSchema`), `backend/app/api/settings.py` (`GET/PUT /api/settings`, masked secret preservation, opaque `enc:v1:` support, SSRF `400`, dead-key drop, no cwd fallback, opt-in `POST /api/settings/import-legacy`), live `db_ok` probe on `/health`, and `6` unit tests (`138` total passed).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 1.2 (`feat(db): add SQLite WAL persistence, masked settings API, and crash recovery`)**: Implement `backend/app/db/{models,database}.py` (`jobs`, `job_items`, `settings`), WAL PRAGMAs, `recover_interrupted_jobs()`, `backend/app/schemas/schemas.py`, and `backend/app/api/settings.py` (`GET/PUT /api/settings`, opaque `enc:v1:` + masked key preservation, SSRF validation, opt-in legacy `config.json` importer, dropping dead keys and cwd fallback writes).
-2. **Sub-Phase 1.3 (`feat(tools): add on-demand runtime downloader for ExifTool, Ghostscript, and FFmpeg`)**: Implement `services/dependency_service.py` and `api/system.py` endpoints with SHA-256 verification and `409` download lock.
-3. **Follow Inline Doc Discipline**: Bundle code + tests (`tests/backend/`) + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit (`1 Sub-Phase = 1 Commit`).
+1. **Sub-Phase 1.3 (`feat(tools): add on-demand ExifTool, Ghostscript, and FFmpeg downloader`)**: Implement `services/dependency_service.py` and `api/system.py` (`GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download`) with `PATH`-first / `RJ_TOOLS_DIR` discovery, SHA-256 verification, Zip Slip protection, and `409` download lock.
+2. **Follow Inline Doc Discipline**: Bundle code + tests (`tests/backend/`) + inline doc updates (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `agent-logs/YYYY-MM-DD.md`) in every single Sub-Phase commit (`1 Sub-Phase = 1 Commit`, strict one-line Conventional Commit <= 72 chars).
 
 ---
 
@@ -52,7 +52,8 @@ Phase 1 is underway on `task/backend-core-foundation`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 06 | 2026-11-28 | `task/backend-core-foundation` | *(this commit)* | Sub-Phase `1.1`: FastAPI core (`run.py`, `main.py`, `config.py`, `security.py`, `logger.py`, `health.py`) + Ruff lint config + `33` unit tests (`132` total passed) | Sub-Phase `1.2`: SQLite WAL persistence, masked settings API & crash recovery |
+| 07 | 2026-11-28 | `task/backend-core-foundation` | *(this commit)* | Sub-Phase `1.2`: SQLite WAL (`jobs`, `job_items`, `settings`), masked `/api/settings` + opaque `enc:v1:`, crash recovery & legacy importer (`138` passed) | Sub-Phase `1.3`: On-demand downloader for ExifTool, Ghostscript & FFmpeg |
+| 06 | 2026-11-28 | `task/backend-core-foundation` | `ff15808` | Sub-Phase `1.1`: FastAPI core (`run.py`, `main.py`, `config.py`, `security.py`, `logger.py`, `health.py`) + Ruff lint config + `33` unit tests (`132` total passed) | Sub-Phase `1.2`: SQLite WAL persistence, masked settings API & crash recovery |
 | 05 | 2026-11-28 | `task/backend-core-foundation` | `3133584` | Phase 0 remediation: provisioned `.venv` via `uv`, aligned `test:backend`, added `legacy-baseline` extra (`99` passed) | Sub-Phase `1.1`: FastAPI core, auth, SSRF guard, date logger |
 | 04 | 2026-11-28 | `dev` | `238450d` | Applied owner rulings (created local `legacy` at `4c9d519`, archived legacy docs, switched `LICENSE` to MIT, locked Depositphotos 5-col & `RJ_AIO_Metadata` Shutterstock 26/19 specs, updated `GIT_POLICY.md`), amended commit `0.3`, and merged `task/repo-cleanup-governance` -> `dev` via `--no-ff` | Phase 1 (`task/backend-core-foundation`), Sub-Phase `1.1` |
 | 03 | 2026-11-28 | `task/repo-cleanup-governance` | `81bf66f` | Added offline golden-master `pytest` suites in `tests/backend/unit/` covering Adobe Stock 21 / Shutterstock 26+19 categories, 6 platform CSV schemas, and sanitizers (`86 passed`, `13` smoke passed, `0` emoji) | Apply owner ADR/legacy-doc rulings and merge to `dev` |

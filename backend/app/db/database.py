@@ -1,0 +1,174 @@
+"""SQLModel engine, SQLite WAL PRAGMAs, health probe, and startup crash recovery."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Generator
+from pathlib import Path
+
+from sqlalchemy import event
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from app.core.config import get_settings
+from app.db.models import ItemStatus, Job, JobItem, JobStatus, utc_now
+
+logger = logging.getLogger(__name__)
+
+_engine = None
+_engine_db_path: Path | None = None
+
+
+def _attach_sqlite_pragmas(target_engine) -> None:
+    @event.listens_for(target_engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
+
+
+def get_engine(db_path: Path | None = None):
+    """Return the SQLAlchemy engine bound to the active SQLite database path."""
+    global _engine, _engine_db_path
+    active = get_settings()
+    target_path = (db_path or active.db_path).resolve()
+
+    if _engine is not None and _engine_db_path != target_path:
+        _engine.dispose()
+        _engine = None
+        _engine_db_path = None
+
+    if _engine is None:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        db_url = f"sqlite:///{target_path}"
+        _engine = create_engine(
+            db_url,
+            connect_args={"check_same_thread": False},
+            echo=active.debug,
+        )
+        _attach_sqlite_pragmas(_engine)
+        _engine_db_path = target_path
+    return _engine
+
+
+def reset_engine() -> None:
+    """Dispose the cached engine (used when switching DB paths in tests)."""
+    global _engine, _engine_db_path
+    if _engine is not None:
+        _engine.dispose()
+        _engine = None
+    _engine_db_path = None
+
+
+def check_db_health(target_engine=None) -> bool:
+    """Run a lightweight SELECT 1 probe against SQLite."""
+    try:
+        active_engine = target_engine or get_engine()
+        with active_engine.connect() as conn:
+            conn.exec_driver_sql("SELECT 1").fetchone()
+        return True
+    except (SQLAlchemyError, OSError):
+        return False
+
+
+def recover_interrupted_jobs(target_engine=None) -> dict[str, int]:
+    """Reset stale mid-flight running jobs/items after an unexpected shutdown.
+
+    Marks stale `JobItem` rows (`status=running`) as `failed` (`error_code=INTERRUPTED`)
+    and stale `Job` rows (`status in {running, stopping}`) as `interrupted`.
+    """
+    active_engine = target_engine or get_engine()
+    now = utc_now()
+    recovered_jobs = 0
+    recovered_items = 0
+    touched_job_ids: set[int] = set()
+
+    with Session(active_engine) as session:
+        stale_items = session.exec(
+            select(JobItem).where(JobItem.status == ItemStatus.RUNNING)
+        ).all()
+        for item in stale_items:
+            item.status = ItemStatus.FAILED
+            item.error_code = "INTERRUPTED"
+            if not item.error_message:
+                item.error_message = "Processing interrupted by application restart."
+            if item.finished_at is None:
+                item.finished_at = now
+            item.updated_at = now
+            session.add(item)
+            touched_job_ids.add(item.job_id)
+            recovered_items += 1
+
+        stale_jobs = session.exec(
+            select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
+        ).all()
+        for job in stale_jobs:
+            job.status = JobStatus.INTERRUPTED
+            if not job.error_message:
+                job.error_message = "Job interrupted by application restart."
+            if job.finished_at is None:
+                job.finished_at = now
+            job.updated_at = now
+            session.add(job)
+            if job.id is not None:
+                touched_job_ids.add(job.id)
+            recovered_jobs += 1
+
+        if touched_job_ids:
+            session.flush()
+            for job_id in touched_job_ids:
+                job = session.get(Job, job_id)
+                if job is None:
+                    continue
+                if job.status not in (
+                    JobStatus.COMPLETED,
+                    JobStatus.FAILED,
+                    JobStatus.STOPPED,
+                    JobStatus.PARTIAL_FAILED,
+                    JobStatus.INTERRUPTED,
+                ):
+                    job.status = JobStatus.INTERRUPTED
+                    job.error_message = job.error_message or "Job interrupted by application restart."
+                    job.finished_at = job.finished_at or now
+                    recovered_jobs += 1
+
+                items = session.exec(select(JobItem).where(JobItem.job_id == job_id)).all()
+                if items:
+                    job.total_items = len(items)
+                    job.completed_items = sum(1 for it in items if it.status == ItemStatus.COMPLETED)
+                    job.failed_items = sum(1 for it in items if it.status == ItemStatus.FAILED)
+                    job.skipped_items = sum(1 for it in items if it.status == ItemStatus.SKIPPED)
+                job.updated_at = now
+                session.add(job)
+
+        if stale_items or stale_jobs:
+            session.commit()
+
+    if recovered_jobs or recovered_items:
+        logger.warning(
+            "Startup crash recovery updated %d interrupted job(s) and %d running item(s).",
+            recovered_jobs,
+            recovered_items,
+        )
+    return {"jobs_recovered": recovered_jobs, "items_recovered": recovered_items}
+
+
+def init_db(target_engine=None) -> dict[str, int]:
+    """Create all SQLModel tables and run startup crash recovery."""
+    active_engine = target_engine or get_engine()
+    SQLModel.metadata.create_all(active_engine)
+    return recover_interrupted_jobs(active_engine)
+
+
+create_db_and_tables = init_db
+
+
+def get_session() -> Generator[Session, None, None]:
+    """FastAPI dependency yielding a short-lived SQLModel Session."""
+    with Session(get_engine()) as session:
+        yield session

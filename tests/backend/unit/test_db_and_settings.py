@@ -1,0 +1,400 @@
+"""Unit tests for Sub-Phase 1.2: SQLite WAL DB, masked settings API, and crash recovery."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect
+from sqlmodel import Session, select
+
+from app.core.security import get_bridge_token
+from app.db.database import (
+    check_db_health,
+    get_engine,
+    init_db,
+    recover_interrupted_jobs,
+    reset_engine,
+)
+from app.db.models import AppSetting, ItemStatus, Job, JobItem, JobStatus
+
+
+def _isolated_db_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "rjam_data"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    reset_engine()
+    init_db()
+    return data_dir
+
+
+def test_sqlite_wal_schema_pragmas_and_cascade(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    try:
+        data_dir = _isolated_db_env(monkeypatch, tmp_path)
+        engine = get_engine()
+        assert (data_dir / "metadata.sqlite3").exists()
+        assert check_db_health(engine) is True
+
+        inspector = inspect(engine)
+        assert {"jobs", "job_items", "settings"} <= set(inspector.get_table_names())
+
+        with engine.connect() as conn:
+            journal_mode = conn.exec_driver_sql("PRAGMA journal_mode").scalar()
+            foreign_keys = conn.exec_driver_sql("PRAGMA foreign_keys").scalar()
+            busy_timeout = conn.exec_driver_sql("PRAGMA busy_timeout").scalar()
+        assert str(journal_mode).lower() == "wal"
+        assert int(foreign_keys) == 1
+        assert int(busy_timeout) == 5000
+
+        with Session(engine) as session:
+            job = Job(job_uid="job-cascade-1", label="cascade")
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+
+            item = JobItem(
+                job_id=job.id,
+                source_path="C:/in/photo.jpg",
+                filename="photo.jpg",
+                extension=".jpg",
+            )
+            session.add(item)
+            session.commit()
+
+        with Session(engine) as session:
+            job_row = session.exec(select(Job).where(Job.job_uid == "job-cascade-1")).one()
+            session.delete(job_row)
+            session.commit()
+            remaining_items = session.exec(select(JobItem)).all()
+            assert remaining_items == []
+    finally:
+        reset_engine()
+
+
+def test_health_reports_live_db_ok(unauth_client: TestClient) -> None:
+    resp = unauth_client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["db_ok"] is True
+
+
+def test_settings_auth_ssrf_and_validation_bounds(
+    client: TestClient,
+    unauth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+
+        assert unauth_client.get("/api/settings").status_code == 401
+        assert (
+            unauth_client.get("/api/settings", headers={"X-Bridge-Token": "bad"}).status_code
+            == 403
+        )
+
+        # Direct payload updates work cleanly
+        direct = client.put(
+            "/api/settings",
+            json={"provider": "OpenAI", "workers": 4, "hint": "editorial travel"},
+        )
+        assert direct.status_code == 200
+        assert direct.json()["settings"]["provider"] == "OpenAI"
+        assert direct.json()["settings"]["workers"] == 4
+
+        # Wrapped {"settings": {...}} payload works too
+        wrapped = client.put(
+            "/api/settings",
+            json={"settings": {"custom_base_url": "https://api.example.com/v1"}},
+        )
+        assert wrapped.status_code == 200
+        assert wrapped.json()["settings"]["custom_base_url"] == "https://api.example.com/v1"
+
+        # Local LLM explicit allowed port works
+        local_llm = client.put(
+            "/api/settings",
+            json={"custom_base_url": "http://127.0.0.1:11434/v1"},
+        )
+        assert local_llm.status_code == 200
+
+        # SSRF unsafe target returns HTTP 400
+        ssrf = client.put(
+            "/api/settings",
+            json={"custom_base_url": "http://169.254.169.254/latest/meta-data/"},
+        )
+        assert ssrf.status_code == 400
+
+        # Schema bounds return HTTP 422
+        bad_workers = client.put("/api/settings", json={"workers": 999})
+        assert bad_workers.status_code == 422
+        bad_kw = client.put("/api/settings", json={"keyword_count": 2})
+        assert bad_kw.status_code == 422
+        bad_priority = client.put("/api/settings", json={"priority": "UltraMax"})
+        assert bad_priority.status_code == 422
+    finally:
+        reset_engine()
+
+
+def test_settings_secret_encryption_opaque_blobs_and_dead_key_drop(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        # Case 1: With RJ_SAFE_STORAGE_KEY, plaintext API keys are sealed in SQLite & masked on GET
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "test-safe-key-123456")
+        save_resp = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "api_keys_by_provider": {"OpenAI": ["sk-alpha1234567890", "shortkey"]},
+                "processed_cache": {"stale": 1},
+                "completion_counter": 5,
+                "installation_id": "legacy-uuid",
+                "analytics_enabled": True,
+                "api_key_paid": True,
+                "console_visible": True,
+                "api_keys": ["sk-legacyflat"],
+            },
+        )
+        assert save_resp.status_code == 200
+        body = save_resp.json()
+        assert set(body["dropped_keys"]) >= {
+            "processed_cache",
+            "completion_counter",
+            "installation_id",
+            "analytics_enabled",
+            "api_key_paid",
+            "console_visible",
+            "api_keys",
+        }
+        assert body["settings"]["api_keys_by_provider"]["OpenAI"] == ["sk-a...7890", "****"]
+
+        # Never fall back to cwd rjmetadata_config.json
+        assert not (tmp_path / "rjmetadata_config.json").exists()
+
+        # Verify SQLite stores enc:v1:... ciphertext and drops dead keys
+        with Session(get_engine()) as session:
+            raw_keys_row = session.get(AppSetting, "api_keys_by_provider")
+            assert raw_keys_row is not None
+            stored_map = json.loads(raw_keys_row.value)
+            assert all(tok.startswith("enc:v1:") for tok in stored_map["OpenAI"])
+            assert "sk-alpha1234567890" not in raw_keys_row.value
+            for dead_key in ("processed_cache", "completion_counter", "installation_id", "api_keys"):
+                assert session.get(AppSetting, dead_key) is None
+
+        # Saving back masked placeholders preserves original secrets
+        resave = client.put(
+            "/api/settings",
+            json={
+                "api_keys_by_provider": {
+                    "OpenAI": ["sk-a...7890", "****", "sk-newadded999999"]
+                }
+            },
+        )
+        assert resave.status_code == 200
+        assert resave.json()["settings"]["api_keys_by_provider"]["OpenAI"] == [
+            "sk-a...7890",
+            "****",
+            "sk-n...9999",
+        ]
+
+        # Case 2: Without RJ_SAFE_STORAGE_KEY, opaque enc:v1:... from Electron stays intact & masked
+        monkeypatch.delenv("RJ_SAFE_STORAGE_KEY")
+        opaque_blob = "enc:v1:ElectronSafeStorageCiphertextABC=="
+        opaque_save = client.put(
+            "/api/settings",
+            json={"api_keys_by_provider": {"Custom": [opaque_blob]}},
+        )
+        assert opaque_save.status_code == 200
+        assert opaque_save.json()["settings"]["api_keys_by_provider"]["Custom"] == ["****"]
+
+        get_resp = client.get("/api/settings")
+        assert get_resp.status_code == 200
+        assert get_resp.json()["api_keys_by_provider"]["Custom"] == ["****"]
+        assert opaque_blob not in get_resp.text
+
+        # Saving back ["****"] preserves opaque_blob verbatim in SQLite
+        preserve_opaque = client.put(
+            "/api/settings",
+            json={"api_keys_by_provider": {"Custom": ["****"]}},
+        )
+        assert preserve_opaque.status_code == 200
+        with Session(get_engine()) as session:
+            stored = json.loads(session.get(AppSetting, "api_keys_by_provider").value)
+            assert stored["Custom"] == [opaque_blob]
+    finally:
+        reset_engine()
+
+
+def test_opt_in_legacy_config_importer(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "legacy-import-key-xyz")
+
+        missing_resp = client.post(
+            "/api/settings/import-legacy",
+            json={"source_path": str(tmp_path / "does_not_exist.json")},
+        )
+        assert missing_resp.status_code == 404
+
+        legacy_file = tmp_path / "legacy_config.json"
+        legacy_payload = {
+            "provider": "Groq",
+            "api_keys": ["gsk_legacy_key_000111222"],
+            "model": "",
+            "keyword_count": "35",
+            "priority": "Balanced",
+            "hint": "studio product shot",
+            "processed_cache": {"old": True},
+            "completion_counter": 12,
+            "installation_id": "abc-123",
+            "analytics_enabled": True,
+            "api_key_paid": True,
+            "console_visible": False,
+        }
+        original_text = json.dumps(legacy_payload, indent=2)
+        legacy_file.write_text(original_text, encoding="utf-8")
+
+        imported = client.post(
+            "/api/settings/import-legacy",
+            json={"source_path": str(legacy_file)},
+        )
+        assert imported.status_code == 200
+        data = imported.json()
+        assert data["imported"] is True
+        assert data["settings"]["provider"] == "Groq"
+        assert data["settings"]["keyword_count"] == 35
+        assert data["settings"]["priority"] == "Balanced"
+        assert data["settings"]["api_keys_by_provider"]["Groq"] == ["gsk_...1222"]
+        assert "completion_counter" in data["dropped_keys"]
+        assert "processed_cache" in data["dropped_keys"]
+        # Read-only guarantee on source legacy file
+        assert legacy_file.read_text(encoding="utf-8") == original_text
+
+        # Existing values are not overwritten unless overwrite=True
+        client.put("/api/settings", json={"hint": "newer hint"})
+        no_overwrite = client.post(
+            "/api/settings/import-legacy",
+            json={"source_path": str(legacy_file), "overwrite": False},
+        )
+        assert no_overwrite.status_code == 200
+        assert no_overwrite.json()["settings"]["hint"] == "newer hint"
+
+        with_overwrite = client.post(
+            "/api/settings/import-legacy",
+            json={"source_path": str(legacy_file), "overwrite": True},
+        )
+        assert with_overwrite.status_code == 200
+        assert with_overwrite.json()["settings"]["hint"] == "studio product shot"
+    finally:
+        reset_engine()
+
+
+def test_crash_recovery_marks_stale_running_jobs_and_items_interrupted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+        engine = get_engine()
+
+        with Session(engine) as session:
+            stale_job = Job(
+                job_uid="stale-job-1",
+                label="interrupted-run",
+                status=JobStatus.RUNNING,
+                total_items=2,
+            )
+            stopping_job = Job(
+                job_uid="stopping-job-2",
+                label="stopping-run",
+                status=JobStatus.STOPPING,
+                total_items=1,
+            )
+            healthy_job = Job(
+                job_uid="healthy-job-3",
+                label="done-run",
+                status=JobStatus.COMPLETED,
+                total_items=1,
+                completed_items=1,
+            )
+            session.add(stale_job)
+            session.add(stopping_job)
+            session.add(healthy_job)
+            session.commit()
+            session.refresh(stale_job)
+            session.refresh(stopping_job)
+            session.refresh(healthy_job)
+
+            session.add(
+                JobItem(
+                    job_id=stale_job.id,
+                    source_path="C:/in/a.jpg",
+                    filename="a.jpg",
+                    status=ItemStatus.COMPLETED,
+                )
+            )
+            session.add(
+                JobItem(
+                    job_id=stale_job.id,
+                    source_path="C:/in/b.jpg",
+                    filename="b.jpg",
+                    status=ItemStatus.RUNNING,
+                )
+            )
+            session.add(
+                JobItem(
+                    job_id=stopping_job.id,
+                    source_path="C:/in/c.jpg",
+                    filename="c.jpg",
+                    status=ItemStatus.RUNNING,
+                )
+            )
+            session.add(
+                JobItem(
+                    job_id=healthy_job.id,
+                    source_path="C:/in/d.jpg",
+                    filename="d.jpg",
+                    status=ItemStatus.COMPLETED,
+                )
+            )
+            session.commit()
+
+        summary = recover_interrupted_jobs(engine)
+        assert summary == {"jobs_recovered": 2, "items_recovered": 2}
+
+        with Session(engine) as session:
+            j1 = session.exec(select(Job).where(Job.job_uid == "stale-job-1")).one()
+            j2 = session.exec(select(Job).where(Job.job_uid == "stopping-job-2")).one()
+            j3 = session.exec(select(Job).where(Job.job_uid == "healthy-job-3")).one()
+            assert j1.status == JobStatus.INTERRUPTED
+            assert j1.completed_items == 1
+            assert j1.failed_items == 1
+            assert j1.finished_at is not None
+            assert j2.status == JobStatus.INTERRUPTED
+            assert j2.failed_items == 1
+            assert j3.status == JobStatus.COMPLETED
+
+            items_b = session.exec(select(JobItem).where(JobItem.filename == "b.jpg")).one()
+            assert items_b.status == ItemStatus.FAILED
+            assert items_b.error_code == "INTERRUPTED"
+            assert items_b.finished_at is not None
+
+            items_d = session.exec(select(JobItem).where(JobItem.filename == "d.jpg")).one()
+            assert items_d.status == ItemStatus.COMPLETED
+
+        # Re-running recovery on clean state is a no-op
+        assert recover_interrupted_jobs(engine) == {"jobs_recovered": 0, "items_recovered": 0}
+        assert get_bridge_token() != ""
+    finally:
+        reset_engine()
