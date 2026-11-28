@@ -16,6 +16,16 @@
 >
 > The "v4" label in docs = future architectural goal, not the next version number on the release page.
 
+## Phase 0 (v4 Rebuild) Status: Sub-phase 0.1 Complete
+
+### What Was Done (Sub-phase 0.1)
+
+- Branched `task/repo-cleanup-governance` from `dev` (`017c2d8`).
+- Added `.gitattributes` and replaced `.gitignore` (root-anchored `/v[0-9]*/`, `/v.[0-9]*/`, `/tools/`, `/installers/`, `*config*.json`, `safe_storage*.bin`; eliminated unanchored `v*/` match on `src/processing/vector_processing/`).
+- Removed `sample_files/` and stale `licenses/` from git tracking (`git rm -r`).
+- Scaffolded `package.json` (`rj-auto-metadata` `4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`, and `docs/agent-logs/2026-11-28.md`.
+- Next: Sub-phase 0.2 (`docs(governance)` — full governance suite rewrite, `DESIGN.md`, reference specs, and v4 ADRs).
+
 ## Phase 0 Status: Complete
 
 ### What Was Done

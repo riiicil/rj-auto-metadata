@@ -1,0 +1,24 @@
+{
+  "name": "rj-auto-metadata",
+  "version": "4.0.0-dev.0",
+  "private": true,
+  "description": "Local-first AI-powered microstock metadata generator, ExifTool embedder, and multi-platform CSV exporter.",
+  "packageManager": "pnpm@11.5.2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/riiicil/rj-auto-metadata.git"
+  },
+  "scripts": {
+    "dev:backend": ".\\.venv\\Scripts\\python.exe backend\\run.py",
+    "dev:electron": "pnpm --filter @rj-auto-metadata/electron dev",
+    "build:electron": "pnpm --filter @rj-auto-metadata/electron build",
+    "build": "pnpm run build:electron",
+    "test:backend": "pytest tests/backend/",
+    "test:frontend": "node --test tests/frontend/*.test.mjs",
+    "test:electron": "pnpm --filter @rj-auto-metadata/electron exec tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}

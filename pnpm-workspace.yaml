@@ -1,0 +1,7 @@
+packages:
+  - "electron"
+allowBuilds:
+  electron: true
+  electron-winstaller: false
+onlyBuiltDependencies:
+  - "electron"

@@ -8,16 +8,9 @@
 
 ## Branch Structure
 
-- `main` — stable release baseline (v3.11.3)
-- `dev` — integration branch (Phase 4A complete at `115b3fd`)
-- `task/docs-governance` — Phase 0 work branch (merged to dev)
-- `task/refactor-backend` — Phase 1 work branch (merged to dev)
-- `task/refactor-ui` — Phase 2 work branch (merged to dev)
-- `task/add-providers` — Phase 4A work branch (merged to dev)
-- `task/dynamic-prompt-builder` — Phase 4B work branch (merged to dev)
-- `task/wire-advanced-params` — Phase 4C Step 3 work branch (merged to dev)
-- `kaine-na:task/fix-custom-provider-base-url` — Phase 4E work branch (merged to main via PR #4)
-- `task/integrate-ilabs-and-fix-spaces` — iLabs Integration and Spaces Fix (current work branch)
+- `main` — stable release baseline (v3.12.3, `4c9d519`)
+- `dev` — integration branch (`017c2d8`)
+- `task/repo-cleanup-governance` — v4 Phase 0 work branch (Sub-phase 0.1 complete; 0.2 governance suite rewrite next)
 
 ## Supported Providers
 
