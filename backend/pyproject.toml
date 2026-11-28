@@ -41,6 +41,9 @@ build = [
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+app = ["data/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["../tests/backend"]
 python_files = ["test_*.py"]

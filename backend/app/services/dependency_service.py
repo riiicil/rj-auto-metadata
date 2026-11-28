@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -51,30 +52,41 @@ class ToolDownloadSpec:
     url: str
     expected_sha256: str | None = None
     archive_type: str = "zip"
+    version: str = ""
+    sha256_url: str | None = None
 
 
-# Rolling upstream HTTPS download endpoints for optional on-demand CLI tool installation.
-# Phase 6 release packaging can pin exact expected_sha256 digests per target release tag.
-DEFAULT_TOOL_SPECS: dict[str, ToolDownloadSpec] = {
-    "exiftool": ToolDownloadSpec(
-        tool="exiftool",
-        url="https://exiftool.org/exiftool-13.25_64.zip",
-        expected_sha256=None,
-        archive_type="zip",
-    ),
-    "ghostscript": ToolDownloadSpec(
-        tool="ghostscript",
-        url="https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/latest",
-        expected_sha256=None,
-        archive_type="zip",
-    ),
-    "ffmpeg": ToolDownloadSpec(
-        tool="ffmpeg",
-        url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-        expected_sha256=None,
-        archive_type="zip",
-    ),
-}
+_DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parents[1] / "data" / "tools_manifest.json"
+_SHA256_HEX_RE = re.compile(r"\b([a-fA-F0-9]{64})\b")
+
+
+def load_tool_manifest(manifest_path: Path | None = None) -> dict[str, ToolDownloadSpec]:
+    """Load stable tool download URLs, archive types, and checksums from tools_manifest.json."""
+    path = manifest_path or _DEFAULT_MANIFEST_PATH
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    raw_tools = payload.get("tools")
+    if not isinstance(raw_tools, dict):
+        raise DownloadVerificationError(f"Invalid tools manifest structure in '{path}'.")
+
+    specs: dict[str, ToolDownloadSpec] = {}
+    for tool in SUPPORTED_TOOLS:
+        entry = raw_tools.get(tool)
+        if not isinstance(entry, dict) or not entry.get("url"):
+            raise DownloadVerificationError(f"Missing manifest entry for tool '{tool}' in '{path}'.")
+        expected = entry.get("expected_sha256")
+        sha_url = entry.get("sha256_url")
+        specs[tool] = ToolDownloadSpec(
+            tool=tool,
+            url=str(entry["url"]).strip(),
+            expected_sha256=str(expected).strip().lower() if expected else None,
+            archive_type=str(entry.get("archive_type") or "zip").strip().lower(),
+            version=str(entry.get("version") or "").strip(),
+            sha256_url=str(sha_url).strip() if sha_url else None,
+        )
+    return specs
+
+
+DEFAULT_TOOL_SPECS: dict[str, ToolDownloadSpec] = load_tool_manifest()
 
 
 def _initial_download_state() -> dict[str, dict[str, Any]]:
@@ -414,6 +426,82 @@ def _install_ffmpeg_from_staging(staging_dir: Path, dest_dir: Path) -> Path:
     return dest_dir / "bin" / "ffmpeg.exe"
 
 
+def _fetch_remote_sha256(
+    sha256_url: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    """Fetch a companion SHA-256 digest file over SSRF-validated HTTPS URLs."""
+    current_url = validate_ai_base_url(sha256_url, allow_local_llm=False)
+    client_kwargs: dict[str, Any] = {
+        "follow_redirects": False,
+        "timeout": httpx.Timeout(20.0),
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    with httpx.Client(**client_kwargs) as client:
+        for _ in range(_MAX_REDIRECTS + 1):
+            validate_ai_base_url(current_url, allow_local_llm=False)
+            resp = client.get(current_url)
+            next_url = assert_safe_redirect(resp, allow_local_llm=False)
+            if next_url:
+                current_url = next_url
+                continue
+            resp.raise_for_status()
+            match = _SHA256_HEX_RE.search(resp.text or "")
+            if not match:
+                raise DownloadVerificationError(
+                    f"Companion checksum endpoint '{current_url}' did not contain a valid SHA-256 hex digest."
+                )
+            return match.group(1).lower()
+
+    raise DownloadVerificationError(
+        f"Exceeded redirect limit fetching companion checksum from '{sha256_url}'."
+    )
+
+
+def _install_ghostscript_from_exe(installer_path: Path, dest_dir: Path) -> Path:
+    """Run the verified Ghostscript NSIS Windows installer silently into dest_dir."""
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir, ignore_errors=True)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    # NSIS requires /D=<path> as the final unquoted parameter even when path contains spaces.
+    if os.name == "nt":
+        cmd: str | list[str] = f'"{installer_path}" /S /D={dest_dir}'
+    else:
+        cmd = [str(installer_path), "/S", f"/D={dest_dir}"]
+
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 180,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DownloadVerificationError(f"Ghostscript installer execution failed: {exc}") from exc
+
+    if proc.returncode != 0:
+        raise DownloadVerificationError(
+            f"Ghostscript silent installer exited with code {proc.returncode}."
+        )
+
+    for exe_name in ("gswin64c.exe", "gswin32c.exe"):
+        candidate = dest_dir / "bin" / exe_name
+        if candidate.is_file():
+            return candidate
+
+    raise DownloadVerificationError(
+        f"Ghostscript installer finished without creating '{dest_dir / 'bin' / 'gswin64c.exe'}'."
+    )
+
+
 def _stream_download_archive(
     spec: ToolDownloadSpec,
     archive_path: Path,
@@ -472,14 +560,10 @@ def download_tool(
     expected_sha256: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
-    """Download, verify SHA-256, safely extract, and install a CLI tool into tools_dir."""
+    """Download, verify SHA-256, safely extract/install, and register a CLI tool."""
     name = _normalize_tool_name(tool)
     active_spec = spec or DEFAULT_TOOL_SPECS[name]
-    required_sha = (
-        expected_sha256.strip().lower()
-        if expected_sha256
-        else (active_spec.expected_sha256.strip().lower() if active_spec.expected_sha256 else None)
-    )
+    archive_type = (active_spec.archive_type or "zip").strip().lower()
 
     tools_root = get_tools_root()
     tools_root.mkdir(parents=True, exist_ok=True)
@@ -489,11 +573,20 @@ def download_tool(
 
     with tempfile.TemporaryDirectory(prefix=f"rjam_dl_{name}_", dir=str(tools_root)) as tmp_dir:
         tmp_path = Path(tmp_dir)
-        archive_path = tmp_path / f"{name}.{active_spec.archive_type}"
+        archive_path = tmp_path / f"{name}.{archive_type}"
         staging_dir = tmp_path / "staging"
         staging_dir.mkdir(parents=True, exist_ok=True)
 
         try:
+            if expected_sha256:
+                required_sha = expected_sha256.strip().lower()
+            elif active_spec.expected_sha256:
+                required_sha = active_spec.expected_sha256.strip().lower()
+            elif active_spec.sha256_url:
+                required_sha = _fetch_remote_sha256(active_spec.sha256_url, transport=transport)
+            else:
+                required_sha = None
+
             actual_sha256 = _stream_download_archive(
                 active_spec,
                 archive_path,
@@ -508,21 +601,36 @@ def download_tool(
                     f"SHA-256 checksum mismatch for {name}: expected {required_sha}, got {actual_sha256}."
                 )
 
-            _set_download_status(
-                name,
-                status="extracting",
-                progress="96%",
-                error=None,
-                sha256=actual_sha256,
-            )
-            _safe_extract_zip(archive_path, staging_dir)
+            if archive_type == "zip":
+                _set_download_status(
+                    name,
+                    status="extracting",
+                    progress="96%",
+                    error=None,
+                    sha256=actual_sha256,
+                )
+                _safe_extract_zip(archive_path, staging_dir)
 
-            installers = {
-                "exiftool": _install_exiftool_from_staging,
-                "ghostscript": _install_ghostscript_from_staging,
-                "ffmpeg": _install_ffmpeg_from_staging,
-            }
-            installed_exe = installers[name](staging_dir, dest_dir)
+                installers = {
+                    "exiftool": _install_exiftool_from_staging,
+                    "ghostscript": _install_ghostscript_from_staging,
+                    "ffmpeg": _install_ffmpeg_from_staging,
+                }
+                installed_exe = installers[name](staging_dir, dest_dir)
+            elif archive_type == "exe" and name == "ghostscript":
+                _set_download_status(
+                    name,
+                    status="installing",
+                    progress="96%",
+                    error=None,
+                    sha256=actual_sha256,
+                )
+                installed_exe = _install_ghostscript_from_exe(archive_path, dest_dir)
+            else:
+                raise DownloadVerificationError(
+                    f"Unsupported installer archive type '{archive_type}' for '{name}'."
+                )
+
             clear_version_cache()
             version = probe_tool_version(name, str(installed_exe))
 

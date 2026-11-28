@@ -67,6 +67,7 @@ RJ_Auto_Metadata/
 │   └── app/
 │       ├── main.py
 │       ├── core/{config,security,logger,ai_client,ai_prompt,provider_presets,sanitizer,errors}.py
+│       ├── data/tools_manifest.json
 │       ├── db/{models,database}.py
 │       ├── schemas/schemas.py
 │       ├── api/{health,settings,providers,folders,jobs,exports,system}.py

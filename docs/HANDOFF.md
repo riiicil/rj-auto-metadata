@@ -6,21 +6,22 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 1 Complete (Sub-Phases 1.1-1.3 Done, Awaiting Merge to `dev`)
+- **Current Milestone**: Phase 1 Complete & Audited (Merging `task/backend-core-foundation` into `dev`)
 - **Active Branch**: `task/backend-core-foundation` (branched from `dev` `238450d`)
-- **Latest Commit**: *(this commit)* `feat(tools): add on-demand ExifTool, Ghostscript, and FFmpeg downloader`
-- **Working Tree**: Clean on Sub-Phase 1.3 completion commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`146 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
+- **Latest Commit**: *(this commit)* `fix(backend): add tools manifest, checksum URLs, and commit policy`
+- **Working Tree**: Clean on amended polish commit
+- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ tests/api/ -v` (`149 passed`), `.\.venv\Scripts\ruff check --config backend/pyproject.toml backend/ tests/backend/` (`All checks passed`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 1 (`task/backend-core-foundation`) is complete across all 3 Sub-Phases (`1.1`..`1.3`):
+Phase 1 (`task/backend-core-foundation`) is complete across all 3 Sub-Phases (`1.1`..`1.3`) plus post-audit hardening:
 - **Phase 0 Remediation (`3133584`)**: Provisioned Python `3.12` `.venv/` via `uv`, updated `package.json` `test:backend`, and added temporary `legacy-baseline` extra in `backend/pyproject.toml`.
 - **Sub-Phase 1.1 (`ff15808`)**: Implemented `backend/run.py` (Proactor loop + UTF-8 stdio), `backend/app/main.py`, `backend/app/core/config.py`, `backend/app/core/security.py` (`X-Bridge-Token` HTTP `401`/`403` + WS `1008`, `enc:v1:` & masking helpers, `validate_ai_base_url` / redirect / DNS SSRF guard), `backend/app/core/logger.py` (date-foldered `logs/YYYY-MM-DD/`, secret redaction, WS ring buffer), `backend/app/api/health.py`, and `33` unit tests; GA4 telemetry completely omitted.
 - **Sub-Phase 1.2 (`a99f208`)**: Implemented `backend/app/db/{models,database}.py` (`jobs`, `job_items`, `settings` SQLite WAL + PRAGMAs + cascade FK + `recover_interrupted_jobs()`), `backend/app/schemas/schemas.py` (`AppSettingsSchema`), `backend/app/api/settings.py` (`GET/PUT /api/settings`, masked secret preservation, opaque `enc:v1:` support, SSRF `400`, dead-key drop, no cwd fallback, opt-in `POST /api/settings/import-legacy`), live `db_ok` probe on `/health`, and `6` unit tests (`138` total passed).
-- **Sub-Phase 1.3 *(this commit)***: Implemented `backend/app/services/dependency_service.py` & `backend/app/api/system.py` (`GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download` with `PATH`-first / `RJ_TOOLS_DIR` discovery, bounded `--version`/`-ver` probes, SSRF-checked streaming download, SHA-256 verification, Zip Slip rejection, `409` download lock, zero bundled CLI binaries) and `8` unit tests (`146` total passed).
+- **Sub-Phase 1.3 (`5715d07`)**: Implemented `backend/app/services/dependency_service.py` & `backend/app/api/system.py` (`GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download` with `PATH`-first / `RJ_TOOLS_DIR` discovery, bounded `--version`/`-ver` probes, SSRF-checked streaming download, SHA-256 verification, Zip Slip rejection, `409` download lock, zero bundled CLI binaries) and `8` unit tests (`146` total passed).
+- **Post-Audit Polish *(this commit)***: Added `backend/app/data/tools_manifest.json` (`ExifTool 13.64` w/ SHA-256, `Ghostscript 10.08.0` silent `.exe` Option A w/ SHA-256, `FFmpeg` w/ `sha256_url`), companion `sha256_url` fetcher, legacy numeric clamping on `import-legacy`, and single-line `<= 72` char commit enforcement in `AGENTS.md`/`GIT_POLICY.md` (`149` total passed).
 
 ---
 
@@ -54,7 +55,8 @@ Phase 1 (`task/backend-core-foundation`) is complete across all 3 Sub-Phases (`1
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 08 | 2026-11-28 | `task/backend-core-foundation` | *(this commit)* | Sub-Phase `1.3`: On-demand runtime tool downloader (`ExifTool`, `Ghostscript`, `FFmpeg`), PATH/AppData discovery, SHA-256 + Zip Slip + SSRF checks, `409` lock (`146` passed) | Owner review & merge `task/backend-core-foundation` -> `dev`, then Phase 2 (`task/ai-gateway-sanitizer`) |
+| 09 | 2026-11-28 | `task/backend-core-foundation` -> `dev` | *(this commit)* | Added `tools_manifest.json` (`ExifTool 13.64`, `Ghostscript 10.08.0` `.exe`, `FFmpeg` `sha256_url`), silent GS Option A installer, legacy import clamping, and single-line commit policy (`149` passed); merging `-> dev` & pushing `origin/dev` | Phase 2 (`task/ai-gateway-sanitizer`), Sub-Phase `2.1` |
+| 08 | 2026-11-28 | `task/backend-core-foundation` | `5715d07` | Sub-Phase `1.3`: On-demand runtime tool downloader (`ExifTool`, `Ghostscript`, `FFmpeg`), PATH/AppData discovery, SHA-256 + Zip Slip + SSRF checks, `409` lock (`146` passed) | Owner review & merge `task/backend-core-foundation` -> `dev`, then Phase 2 (`task/ai-gateway-sanitizer`) |
 | 07 | 2026-11-28 | `task/backend-core-foundation` | `a99f208` | Sub-Phase `1.2`: SQLite WAL (`jobs`, `job_items`, `settings`), masked `/api/settings` + opaque `enc:v1:`, crash recovery & legacy importer (`138` passed) | Sub-Phase `1.3`: On-demand downloader for ExifTool, Ghostscript & FFmpeg |
 | 06 | 2026-11-28 | `task/backend-core-foundation` | `ff15808` | Sub-Phase `1.1`: FastAPI core (`run.py`, `main.py`, `config.py`, `security.py`, `logger.py`, `health.py`) + Ruff lint config + `33` unit tests (`132` total passed) | Sub-Phase `1.2`: SQLite WAL persistence, masked settings API & crash recovery |
 | 05 | 2026-11-28 | `task/backend-core-foundation` | `3133584` | Phase 0 remediation: provisioned `.venv` via `uv`, aligned `test:backend`, added `legacy-baseline` extra (`99` passed) | Sub-Phase `1.1`: FastAPI core, auth, SSRF guard, date logger |

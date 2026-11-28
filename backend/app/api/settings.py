@@ -34,6 +34,33 @@ from app.schemas.schemas import (
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 _VALID_SETTING_KEYS = frozenset(AppSettingsSchema.model_fields.keys())
+_LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "delay": (0, 3600),
+    "workers": (1, 32),
+    "keyword_count": (5, 50),
+    "title_min_words": (1, 50),
+    "title_max_chars": (20, 300),
+    "desc_min_words": (1, 100),
+    "desc_max_chars": (20, 1000),
+    "custom_title_min": (1, 50),
+    "custom_title_max": (20, 300),
+    "custom_desc_min": (1, 100),
+    "custom_desc_max": (20, 1000),
+    "vision_max_edge_px": (512, 2048),
+    "vision_jpeg_quality": (50, 95),
+}
+
+
+def _clamp_legacy_value(key: str, value: Any) -> Any:
+    bounds = _LEGACY_INT_BOUNDS.get(key)
+    if bounds is None or isinstance(value, bool):
+        return value
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return value
+    low, high = bounds
+    return max(low, min(high, parsed))
 
 
 def _default_legacy_config_path() -> Path:
@@ -208,7 +235,7 @@ def import_legacy_config_endpoint(
             continue
         if not req.overwrite and key in existing_records:
             continue
-        updates[key] = value
+        updates[key] = _clamp_legacy_value(key, value)
 
     # Fold flat legacy `api_keys` into `api_keys_by_provider[provider]` when no provider pool exists.
     legacy_flat_keys = legacy_data.get("api_keys")

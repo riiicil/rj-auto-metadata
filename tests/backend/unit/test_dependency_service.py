@@ -301,3 +301,116 @@ def test_download_endpoints_handle_unknown_already_installed_and_409_conflict(
     assert status_resp.status_code == 200
     assert status_resp.json()["ffmpeg"]["status"] == "installed"
     assert not lock.locked()
+
+
+def test_load_tool_manifest_contains_verified_stable_specs() -> None:
+    specs = dependency_service.load_tool_manifest()
+    assert set(specs.keys()) == {"exiftool", "ghostscript", "ffmpeg"}
+    assert specs["exiftool"].version == "13.64"
+    assert specs["exiftool"].archive_type == "zip"
+    assert specs["exiftool"].expected_sha256 is not None
+    assert len(specs["exiftool"].expected_sha256) == 64
+
+    assert specs["ghostscript"].version == "10.08.0"
+    assert specs["ghostscript"].archive_type == "exe"
+    assert specs["ghostscript"].expected_sha256 is not None
+    assert len(specs["ghostscript"].expected_sha256) == 64
+
+    assert specs["ffmpeg"].archive_type == "zip"
+    assert specs["ffmpeg"].sha256_url is not None
+    assert specs["ffmpeg"].sha256_url.startswith("https://")
+
+
+def test_download_tool_verifies_companion_sha256_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    zip_bytes = _build_zip_bytes({"ffmpeg-essentials/bin/ffmpeg.exe": b"ffmpeg-binary"})
+    real_sha = hashlib.sha256(zip_bytes).hexdigest()
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".sha256"):
+            return httpx.Response(200, text=f"{real_sha}  ffmpeg.zip\n", request=request)
+        return httpx.Response(
+            200,
+            headers={"Content-Length": str(len(zip_bytes))},
+            content=zip_bytes,
+            request=request,
+        )
+
+    monkeypatch.setattr(dependency_service, "probe_tool_version", lambda _t, _p: "7.1")
+    spec = dependency_service.ToolDownloadSpec(
+        tool="ffmpeg",
+        url="https://downloads.example.com/ffmpeg.zip",
+        sha256_url="https://downloads.example.com/ffmpeg.zip.sha256",
+        archive_type="zip",
+    )
+    res = dependency_service.download_tool(
+        "ffmpeg",
+        spec=spec,
+        transport=httpx.MockTransport(handler_ok),
+    )
+    assert res["status"] == "installed"
+    assert res["sha256"] == real_sha
+    assert (tmp_path / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file()
+
+    def handler_mismatch(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".sha256"):
+            return httpx.Response(200, text="a" * 64, request=request)
+        return httpx.Response(200, content=zip_bytes, request=request)
+
+    with pytest.raises(dependency_service.DownloadVerificationError, match="checksum mismatch"):
+        dependency_service.download_tool(
+            "ffmpeg",
+            spec=spec,
+            transport=httpx.MockTransport(handler_mismatch),
+        )
+
+
+def test_ghostscript_exe_silent_installer_runs_safely(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    exe_payload = b"MZ-fake-ghostscript-installer"
+    exe_sha = hashlib.sha256(exe_payload).hexdigest()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=exe_payload, request=request)
+    )
+
+    recorded_cmds = []
+
+    def fake_run_ok(cmd, **kwargs):
+        recorded_cmds.append((cmd, kwargs))
+        dest_bin = tmp_path / "tools" / "ghostscript" / "bin"
+        dest_bin.mkdir(parents=True, exist_ok=True)
+        (dest_bin / "gswin64c.exe").write_bytes(b"installed-gs")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_ok)
+    monkeypatch.setattr(dependency_service, "probe_tool_version", lambda _t, _p: "10.08.0")
+
+    spec = dependency_service.ToolDownloadSpec(
+        tool="ghostscript",
+        url="https://downloads.example.com/gs10080w64.exe",
+        expected_sha256=exe_sha,
+        archive_type="exe",
+        version="10.08.0",
+    )
+    result = dependency_service.download_tool("ghostscript", spec=spec, transport=transport)
+    assert result["status"] == "installed"
+    assert result["version"] == "10.08.0"
+    assert Path(result["path"]).is_file()
+    cmd_invoked = recorded_cmds[0][0]
+    cmd_text = cmd_invoked if isinstance(cmd_invoked, str) else " ".join(cmd_invoked)
+    assert "/S" in cmd_text
+    assert f"/D={tmp_path / 'tools' / 'ghostscript'}" in cmd_text
+    assert '"/D=' not in cmd_text
+
+    # Non-zero exit code from NSIS installer raises DownloadVerificationError
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda _cmd, **_kwargs: SimpleNamespace(returncode=2, stdout="", stderr="err"),
+    )
+    with pytest.raises(dependency_service.DownloadVerificationError, match="exited with code 2"):
+        dependency_service.download_tool("ghostscript", spec=spec, transport=transport)

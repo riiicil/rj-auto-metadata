@@ -53,10 +53,9 @@ Every Sub-Phase (`0.1` through `6.2`) equals **1 Atomic Commit** that bundles im
 
 ```text
 <type>(<scope>): <description>
-
-[optional body explaining WHY, not WHAT]
 ```
 
+- **Single-Line Only (No Body)**: Commit messages must be a single line only — do **NOT** add body paragraphs, `WHY:` lines, bullet points, or multi-line explanations.
 - **Subject Line**: Maximum 72 characters, lowercase type and single scope, imperative mood, zero native emoji.
 - **Single Scope Only**: Always use one lowercase scope token inside parentheses (`<type>(<scope>):`); comma-separated multi-scopes (such as `fix(a,b):`) are prohibited.
 - **Allowed Types**: `feat`, `fix`, `refactor`, `docs`, `style`, `chore`, `test`, `perf`, `build`.
