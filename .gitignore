@@ -1,115 +1,55 @@
-firebase_config.py
-src/config/firebase_config.py
+# Local reference & working directories
+bahan/
+scratch/
 
-# Ignore bundled external tools
-tools/exiftool/
-tools/ghostscript/
-tools/ffmpeg/
-Installers/
+# Root-anchored legacy release/tool/installer directories
+/v[0-9]*/
+/v.[0-9]*/
+/tools/
+/installers/
+/Installers/
 
-# Byte-compiled / optimized / DLL files
+# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-*.so
-
-# C extensions
-*.so
-
-# Distribution / packaging
-build/
-dist/
-dist_nuitka/
-dist_nuitka_no_cs/
+*.py[cod]
+*$py.class
+*.manifest
 *.spec
+!backend/rj_auto_metadata_backend.spec
 *.egg-info/
 .eggs/
 
-# PyInstaller
-# Usually these files are written by a python script from a template
-# before PyInstaller builds the exe, so as to inject date/other infos into it.
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-cover/
-
-# Jupyter Notebook
-.ipynb_checkpoints
-
 # Virtual Environments
-env/
+.venv/
 venv/
+env/
 ENV/
-.env
 env.bak/
 venv.bak/
 
-# Spyder project settings
-.spyderproject
-.spyproject
-
-# Rope project settings
-.ropeproject
-
-# mkdocs documentation
-/site
-
-# mypy
-.mypy_cache/
-.dmypy.json
-dmypy.json
-
-# Pyre type checker
-.pyre/
-
-# pytype static analyzer
-.pytype/
-
-# Cython debug symbols
-cython_debug/
-
-# VS Code settings
-.vscode/
-
-# IDEA project files
-.idea/
-
-# Vim swap files
-*.swp
-*.swo
-
-# macOS specific files
-.DS_Store
-
-# Log files
-*.log
-
-# Application-specific config/cache (if accidentally created in project dir)
-config.json
+# Secrets, local config & caches
+*config*.json
 processed_cache.json
-
-# Sensitive configuration (keep existing)
 firebase_config.py
 src/config/firebase_config.py
+api_jikaperlu/
+.env
+.env.*
+*.env
+*.key
+*.pem
+safe_storage*.bin
 
+# Distribution / Packaging / TS incremental
+build/
+!electron/build/
+dist/
+dist_nuitka/
+dist_nuitka_no_cs/
+dist-electron/
+releases/
+renderer-dist/
+*.tsbuildinfo
 setup.iss
 *.zip
 *.exe
@@ -119,15 +59,38 @@ setup.iss
 *.tar.gz
 *.tar.bz2
 
-v*/
-
-# Logs
+# Runtime logs
 logs
+logs/
+*.log
 
-# API key folders — never commit
-api_jikaperlu/
+# SQLite Databases
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+!*.sql
 
-# Environment files
-*.env
-.env*
-.env.local
+# Node.js and Frontend
+node_modules/
+.vite/
+.eslintcache
+
+# Python Test & Analysis Caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# IDEs & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
