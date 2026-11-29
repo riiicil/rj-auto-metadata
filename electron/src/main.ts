@@ -537,9 +537,26 @@ export function extractAllowedJobRoots(
     if (!entry || typeof entry !== 'object') {
       continue;
     }
-    const job = entry as { input_dir?: unknown; output_dir?: unknown };
+    const job = entry as { input_dir?: unknown; output_dir?: unknown; source_paths?: unknown };
     addDir(job.input_dir);
     addDir(job.output_dir);
+    if (Array.isArray(job.source_paths)) {
+      for (const rawSource of job.source_paths) {
+        if (typeof rawSource !== 'string' || !rawSource.trim()) {
+          continue;
+        }
+        const resolvedSource = path.resolve(rawSource.trim());
+        try {
+          if (fs.existsSync(resolvedSource) && fs.statSync(resolvedSource).isFile()) {
+            dirs.add(path.dirname(resolvedSource));
+          } else {
+            dirs.add(resolvedSource);
+          }
+        } catch {
+          dirs.add(path.dirname(resolvedSource));
+        }
+      }
+    }
   }
   return Array.from(dirs);
 }
@@ -1027,6 +1044,23 @@ function registerIpcHandlers(): void {
     return chosen;
   });
 
+  ipcMain.handle('select-folders', async (event) => {
+    const win = getWindowFromIpcEvent(event);
+    if (!win) {
+      return [];
+    }
+    const result = await dialog.showOpenDialog(win, {
+      properties: ['openDirectory', 'multiSelections']
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return [];
+    }
+    for (const chosen of result.filePaths) {
+      dynamicAllowedRoots.add(chosen);
+    }
+    return result.filePaths;
+  });
+
   ipcMain.handle('select-file', async (event, allowedExtensions?: string[]) => {
     const win = getWindowFromIpcEvent(event);
     if (!win) {
@@ -1043,6 +1077,25 @@ function registerIpcHandlers(): void {
     const chosen = result.filePaths[0];
     dynamicAllowedRoots.add(path.dirname(chosen));
     return chosen;
+  });
+
+  ipcMain.handle('select-files', async (event, allowedExtensions?: string[]) => {
+    const win = getWindowFromIpcEvent(event);
+    if (!win) {
+      return [];
+    }
+    const filters = buildFileDialogFilters(allowedExtensions);
+    const result = await dialog.showOpenDialog(win, {
+      properties: ['openFile', 'multiSelections'],
+      filters
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return [];
+    }
+    for (const chosen of result.filePaths) {
+      dynamicAllowedRoots.add(path.dirname(chosen));
+    }
+    return result.filePaths;
   });
 
   ipcMain.handle('read-text-file', async (_event, targetPath: string) => {

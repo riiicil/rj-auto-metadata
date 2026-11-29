@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlmodel import Session, func, or_, select
 
 from app.api.settings import load_merged_settings
 from app.core.ai_client import is_allowed_local_llm_url
 from app.core.errors import AiClientError
-from app.core.logger import emit_job_event
+from app.core.logger import emit_job_event, emit_log
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
 from app.core.security import unmask_preserved_secrets, validate_ai_base_url
@@ -29,6 +31,7 @@ from app.schemas.schemas import (
     JobItemPatchRequest,
     JobListResponse,
     JobOut,
+    ReEmbedExifResponse,
     RetryJobRequest,
     StopJobRequest,
     format_utc_iso,
@@ -37,6 +40,8 @@ from app.services.category_service import (
     normalize_adobe_stock_ai_category,
     normalize_shutterstock_ai_category,
 )
+from app.services.csv_service import mark_job_csvs_dirty
+from app.services.exif_service import ExifMetadata, embed_metadata
 from app.services.pipeline_service import build_pipeline_config
 from app.services.queue_service import (
     JobConflictError,
@@ -44,6 +49,7 @@ from app.services.queue_service import (
     JobValidationError,
     get_queue_service,
 )
+from app.services.thumbnail_service import ThumbnailError, get_or_create_thumbnail
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 assets_router = APIRouter(prefix="/api/assets", tags=["assets"])
@@ -110,11 +116,22 @@ def _job_to_out(session: Session, job: Job) -> JobOut:
             "cancelled_items": job.cancelled_items,
         },
     )
+    try:
+        parsed_sources = json.loads(getattr(job, "source_paths_json", "[]") or "[]")
+        if not isinstance(parsed_sources, list):
+            parsed_sources = []
+    except (ValueError, TypeError):
+        parsed_sources = []
+    source_paths = [str(s) for s in parsed_sources if str(s or "").strip()]
+    if not source_paths and job.input_dir:
+        source_paths = [job.input_dir]
+
     return JobOut(
         id=job.id,
         job_uid=job.job_uid,
         label=job.label,
         input_dir=job.input_dir,
+        source_paths=source_paths,
         output_dir=job.output_dir,
         provider=job.provider,
         model=job.model,
@@ -145,6 +162,7 @@ def _apply_item_patch(
             detail="Cannot edit asset metadata while its job is running or stopping.",
         )
 
+    metadata_changed = False
     if payload.title is not None:
         item.title = sanitize_title(
             payload.title,
@@ -152,18 +170,22 @@ def _apply_item_patch(
             keep_colon=True,
             ensure_trailing_period=False,
         )
+        metadata_changed = True
     if payload.description is not None:
         item.description = sanitize_description(
             payload.description,
             max_chars=250,
             ensure_trailing_period=False,
         )
+        metadata_changed = True
     if payload.keywords is not None:
         cleaned_kws = sanitize_keywords(payload.keywords, target_count=50, platform="default")
         item.keywords_json = json.dumps(cleaned_kws)
+        metadata_changed = True
     if payload.adobe_category_id is not None:
         raw_as = payload.adobe_category_id.strip()
         item.adobe_category_id = normalize_adobe_stock_ai_category(raw_as) or raw_as if raw_as else ""
+        metadata_changed = True
     if payload.shutterstock_category is not None:
         raw_ss = payload.shutterstock_category.strip()
         is_video = item.media_type == "video"
@@ -172,7 +194,78 @@ def _apply_item_patch(
             if raw_ss
             else ""
         )
+        metadata_changed = True
 
+    item.updated_at = utc_now()
+    db.add(item)
+    if parent_job is not None and metadata_changed and mark_job_csvs_dirty(parent_job):
+        parent_job.updated_at = utc_now()
+        db.add(parent_job)
+    db.commit()
+    db.refresh(item)
+
+    if parent_job is not None:
+        emit_job_event(
+            "jobs",
+            {
+                "type": "item_update",
+                "job_id": item.job_id,
+                "job_uid": parent_job.job_uid,
+                "item_id": item.id,
+                "filename": item.filename,
+                "output_path": item.output_path,
+                "media_type": item.media_type,
+                "status": item.status.value,
+                "exif_status": item.exif_status,
+                "retry_count": item.retry_count,
+                "title": item.title,
+                "description": item.description,
+                "keywords": _decode_keywords(item.keywords_json),
+                "adobe_category_id": item.adobe_category_id,
+                "shutterstock_category": item.shutterstock_category,
+                "timestamp": format_utc_iso(utc_now()),
+            },
+        )
+    return item
+
+
+async def _re_embed_item_exif(
+    db: Session,
+    item: JobItem,
+) -> tuple[JobItem, bool, str, str | None]:
+    parent_job = db.get(Job, item.job_id)
+    if parent_job is not None and parent_job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot re-embed EXIF metadata while the parent job is running or stopping.",
+        )
+
+    out_path_str = str(item.output_path or "").strip()
+    if not out_path_str or not Path(out_path_str).is_file():
+        raise HTTPException(
+            status_code=400,
+            detail="Output asset file does not exist on disk for EXIF re-embedding.",
+            headers={"X-Error-Code": "OUTPUT_FILE_MISSING"},
+        )
+
+    settings = load_merged_settings(db, decrypt=False)
+    embed_png_xmp = bool(settings.get("embed_png_xmp", False))
+    keyword_count = int(settings.get("keyword_count") or 49)
+    inject_keywords = str(settings.get("inject_keywords") or "")
+
+    exif_res = await embed_metadata(
+        Path(out_path_str),
+        ExifMetadata(
+            title=item.title,
+            description=item.description,
+            keywords=_decode_keywords(item.keywords_json),
+            keyword_count=keyword_count,
+            inject_keywords=inject_keywords,
+        ),
+        embedding_enabled=True,
+        embed_png_xmp=embed_png_xmp,
+    )
+    item.exif_status = exif_res.status.value
     item.updated_at = utc_now()
     db.add(item)
     db.commit()
@@ -193,12 +286,21 @@ def _apply_item_patch(
                 "exif_status": item.exif_status,
                 "retry_count": item.retry_count,
                 "title": item.title,
+                "description": item.description,
+                "keywords": _decode_keywords(item.keywords_json),
                 "adobe_category_id": item.adobe_category_id,
                 "shutterstock_category": item.shutterstock_category,
                 "timestamp": format_utc_iso(utc_now()),
             },
         )
-    return item
+        emit_log(
+            parent_job.job_uid,
+            f"Re-embedded EXIF for '{item.filename}' (status={item.exif_status})",
+            level="INFO" if exif_res.ok else "WARNING",
+            label=parent_job.label,
+        )
+
+    return item, exif_res.ok, exif_res.status.value, exif_res.error
 
 
 def _merge_runtime_override(
@@ -246,7 +348,11 @@ async def create_job_endpoint(
         ) from exc
 
     validated_settings, clean_override = _merge_runtime_override(db, payload.settings_override)
-    in_dir = (payload.input_dir or validated_settings.get("input_dir") or "").strip()
+    explicit_sources = [str(p).strip() for p in (payload.source_paths or []) if str(p).strip()]
+    if explicit_sources:
+        in_dir = (payload.input_dir or "").strip()
+    else:
+        in_dir = (payload.input_dir or validated_settings.get("input_dir") or "").strip()
     out_dir = (payload.output_dir or validated_settings.get("output_dir") or "").strip()
 
     cfg = build_pipeline_config(validated_settings, input_dir=in_dir, output_dir=out_dir)
@@ -289,6 +395,7 @@ async def create_job_endpoint(
             settings_override=clean_override or None,
             label=payload.label,
             recursive=payload.recursive,
+            source_paths=explicit_sources or None,
         )
     except JobValidationError as exc:
         raise HTTPException(
@@ -415,17 +522,19 @@ def get_job_item_endpoint(
 
 
 @router.patch("/{job_id}/items/{item_id}", response_model=JobItemOut)
-def update_job_item_endpoint(
+async def update_job_item_endpoint(
     job_id: int,
     item_id: int,
     payload: JobItemPatchRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> JobItemOut:
-    """Persist manual metadata edits for a ``JobItem`` inside SQLite."""
+    """Persist manual metadata edits for a ``JobItem`` inside SQLite, optionally re-embedding EXIF."""
     item = db.get(JobItem, item_id)
     if item is None or item.job_id != job_id:
         raise HTTPException(status_code=404, detail=f"Item {item_id} not found for job {job_id}.")
     updated = _apply_item_patch(db, item, payload)
+    if payload.re_embed_exif:
+        updated, _ok, _st, _err = await _re_embed_item_exif(db, updated)
     return _item_to_out(updated)
 
 
@@ -569,14 +678,65 @@ def get_asset_endpoint(
 
 
 @assets_router.patch("/{item_id}", response_model=JobItemOut)
-def update_asset_endpoint(
+async def update_asset_endpoint(
     item_id: int,
     payload: JobItemPatchRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> JobItemOut:
-    """Edit metadata on a persisted ``JobItem`` directly by asset ID."""
+    """Edit metadata on a persisted ``JobItem`` directly by asset ID, optionally re-embedding EXIF."""
     item = db.get(JobItem, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail=f"Asset {item_id} not found.")
     updated = _apply_item_patch(db, item, payload)
+    if payload.re_embed_exif:
+        updated, _ok, _st, _err = await _re_embed_item_exif(db, updated)
     return _item_to_out(updated)
+
+
+@assets_router.post("/{item_id}/re-embed", response_model=ReEmbedExifResponse)
+async def re_embed_asset_endpoint(
+    item_id: int,
+    db: Annotated[Session, Depends(get_session)],
+) -> ReEmbedExifResponse:
+    """Re-embed persisted SQLite metadata into the output asset file on disk."""
+    item = db.get(JobItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Asset {item_id} not found.")
+    updated, ok, status_val, err = await _re_embed_item_exif(db, item)
+    return ReEmbedExifResponse(
+        item=_item_to_out(updated),
+        exif_ok=ok,
+        exif_status=status_val,
+        error=err,
+    )
+
+
+@assets_router.get("/{item_id}/thumbnail")
+async def get_asset_thumbnail_endpoint(
+    item_id: int,
+    db: Annotated[Session, Depends(get_session)],
+    size: int = Query(default=320, ge=96, le=640),
+) -> FileResponse:
+    """Serve a cached JPEG thumbnail for a persisted ``JobItem``."""
+    item = db.get(JobItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Asset {item_id} not found.")
+    out_candidate = Path(item.output_path) if item.output_path else None
+    target = (
+        out_candidate
+        if out_candidate is not None and out_candidate.is_file()
+        else Path(item.source_path)
+    )
+    try:
+        thumb_path = await get_or_create_thumbnail(target, max_size=size)
+    except ThumbnailError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc),
+            headers={"X-Error-Code": exc.code},
+        ) from exc
+    return FileResponse(
+        str(thumb_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=300"},
+    )

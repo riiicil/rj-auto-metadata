@@ -27,7 +27,7 @@ from app.core.security import mask_settings_secrets, validate_ai_base_url
 from app.db.database import get_engine
 from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
 from app.schemas.schemas import AppSettingsSchema, format_utc_iso
-from app.services.csv_service import CsvExportResult, export_job_csvs
+from app.services.csv_service import CsvExportResult, export_job_csvs, mark_job_csvs_exported
 from app.services.dependency_service import get_tool_path
 from app.services.exif_service import ExifToolWorker
 from app.services.media_prep_service import (
@@ -125,6 +125,109 @@ def discover_media_files(
         "requires_ffmpeg": requires_ffmpeg,
     }
     return supported, inventory
+
+
+def _summarize_discovered_media(
+    supported: list[Path],
+    *,
+    unsupported_count: int = 0,
+) -> dict[str, Any]:
+    images = 0
+    vectors = 0
+    videos = 0
+    by_extension: dict[str, int] = {}
+    requires_ghostscript = False
+    requires_ffmpeg = False
+
+    for path in supported:
+        ext = path.suffix.lower()
+        media_type = classify_media_type(path)
+        by_extension[ext] = by_extension.get(ext, 0) + 1
+        if media_type == "image":
+            images += 1
+        elif media_type == "vector":
+            vectors += 1
+            if ext in (".eps", ".ai"):
+                requires_ghostscript = True
+        elif media_type == "video":
+            videos += 1
+            requires_ffmpeg = True
+
+    return {
+        "total_files": len(supported) + unsupported_count,
+        "supported_files": len(supported),
+        "images": images,
+        "vectors": vectors,
+        "videos": videos,
+        "unsupported": unsupported_count,
+        "by_extension": by_extension,
+        "requires_ghostscript": requires_ghostscript,
+        "requires_ffmpeg": requires_ffmpeg,
+    }
+
+
+def discover_media_from_sources(
+    source_paths: Sequence[Path | str],
+    *,
+    recursive: bool = False,
+) -> tuple[list[Path], dict[str, Any], list[str], list[str]]:
+    """Discover and deduplicate media files from mixed files and/or multiple directories."""
+    cleaned_sources = [str(p or "").strip() for p in (source_paths or []) if str(p or "").strip()]
+    if not cleaned_sources:
+        return [], _summarize_discovered_media([]), [], ["At least one file or folder is required."]
+
+    seen_keys: set[str] = set()
+    supported: list[Path] = []
+    unsupported_count = 0
+    warnings: list[str] = []
+    errors: list[str] = []
+
+    def _add_file(candidate: Path, *, explicit_file: bool) -> None:
+        nonlocal unsupported_count
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        dedup_key = str(resolved).casefold()
+        if dedup_key in seen_keys:
+            return
+        media_type = classify_media_type(candidate)
+        if media_type == "unsupported":
+            seen_keys.add(dedup_key)
+            unsupported_count += 1
+            if explicit_file:
+                warnings.append(f"Skipped unsupported file format: {candidate.name}")
+            return
+        seen_keys.add(dedup_key)
+        supported.append(candidate)
+
+    for raw in cleaned_sources:
+        src = Path(raw)
+        if not src.exists():
+            errors.append(f"Source path does not exist: {raw}")
+            continue
+        if src.is_file():
+            _add_file(src, explicit_file=True)
+            continue
+        if src.is_dir():
+            try:
+                iterator = src.rglob("*") if recursive else src.iterdir()
+                dir_files = sorted(
+                    (p for p in iterator if p.is_file()),
+                    key=lambda p: str(p).casefold(),
+                )
+            except OSError as exc:
+                errors.append(f"Unable to read source directory '{raw}': {exc}")
+                continue
+            for entry in dir_files:
+                _add_file(entry, explicit_file=False)
+            continue
+        errors.append(f"Unsupported source path: {raw}")
+
+    inventory = _summarize_discovered_media(supported, unsupported_count=unsupported_count)
+    if inventory["supported_files"] == 0 and not errors:
+        errors.append("No supported media files found in the selected sources.")
+    return supported, inventory, warnings, errors
 
 
 def probe_dir_writable(output_dir: Path | str) -> tuple[bool, str | None]:
@@ -280,19 +383,25 @@ class QueueService:
 
     def create_job(
         self,
-        input_dir: str,
-        output_dir: str,
+        input_dir: str = "",
+        output_dir: str = "",
         *,
         settings_override: dict[str, Any] | None = None,
         label: str | None = None,
         recursive: bool = False,
         file_paths: Sequence[Path | str] | None = None,
+        source_paths: Sequence[Path | str] | None = None,
     ) -> Job:
         """Create a persisted ``Job`` and ``JobItem`` rows without starting AI dispatch."""
         in_str = str(input_dir or "").strip()
         out_str = str(output_dir or "").strip()
-        if not in_str:
-            raise JobValidationError("Input directory cannot be empty.", code="INPUT_DIR_EMPTY")
+        cleaned_sources = [
+            str(p or "").strip()
+            for p in (source_paths or [])
+            if str(p or "").strip()
+        ]
+        if not in_str and not cleaned_sources and not file_paths:
+            raise JobValidationError("Input directory or source paths are required.", code="INPUT_DIR_EMPTY")
 
         writable, write_err = probe_dir_writable(out_str)
         if not writable:
@@ -300,14 +409,32 @@ class QueueService:
 
         if file_paths is not None:
             discovered = [Path(p) for p in file_paths if Path(p).is_file()]
+            persisted_sources = cleaned_sources or ([str(Path(in_str))] if in_str else [str(p) for p in discovered])
+        elif cleaned_sources:
+            discovered, _inventory, _warnings, src_errors = discover_media_from_sources(
+                cleaned_sources,
+                recursive=recursive,
+            )
+            if not discovered:
+                err_msg = src_errors[0] if src_errors else (
+                    f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in selected sources."
+                )
+                raise JobValidationError(err_msg, code="NO_MEDIA_FILES")
+            persisted_sources = cleaned_sources
         else:
             discovered, _inventory = discover_media_files(in_str, recursive=recursive)
+            persisted_sources = [str(Path(in_str))]
 
         if not discovered:
             raise JobValidationError(
-                f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in '{in_str}'.",
+                f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in '{in_str or 'sources'}'.",
                 code="NO_MEDIA_FILES",
             )
+
+        effective_in_dir = in_str
+        if not effective_in_dir and persisted_sources:
+            first_src = Path(persisted_sources[0])
+            effective_in_dir = str(first_src.parent if first_src.is_file() else first_src)
 
         with Session(get_engine()) as session:
             base_settings = load_merged_settings(session, decrypt=True)
@@ -318,18 +445,30 @@ class QueueService:
                         merged_settings[key] = val
 
             validated_settings = AppSettingsSchema.model_validate(
-                {**merged_settings, "input_dir": in_str, "output_dir": out_str}
+                {**merged_settings, "input_dir": effective_in_dir, "output_dir": out_str}
             ).model_dump()
             # Never store plaintext or reversible API keys in Job.settings_snapshot_json.
             redacted_snapshot = mask_settings_secrets(validated_settings)
-            cfg = build_pipeline_config(validated_settings, input_dir=in_str, output_dir=out_str)
+            cfg = build_pipeline_config(
+                validated_settings,
+                input_dir=effective_in_dir,
+                output_dir=out_str,
+            )
 
             job_uid = uuid.uuid4().hex
-            job_label = (label or Path(in_str).name or "batch").strip() or "batch"
+            if label and label.strip():
+                job_label = label.strip()
+            elif in_str:
+                job_label = Path(in_str).name or "batch"
+            elif len(persisted_sources) == 1:
+                job_label = Path(persisted_sources[0]).name or "batch"
+            else:
+                job_label = f"multi-source ({len(discovered)} files)"
             job = Job(
                 job_uid=job_uid,
                 label=job_label,
-                input_dir=str(Path(in_str)),
+                input_dir=str(Path(effective_in_dir)) if effective_in_dir else "",
+                source_paths_json=json.dumps(persisted_sources),
                 output_dir=str(Path(out_str)),
                 provider=cfg.provider,
                 model=cfg.model,
@@ -950,7 +1089,7 @@ class QueueService:
                             session.refresh(rem)
                             self._emit_item_update(job_uid, rem)
 
-            # Export CSVs from SQLite completed items when at least one item completed.
+            # Export CSVs from SQLite completed items when auto-export is enabled and at least one item completed.
             csv_result: CsvExportResult | None = None
             completed_count = 0
             with Session(get_engine()) as session:
@@ -962,15 +1101,33 @@ class QueueService:
                         )
                     ).all()
                 )
-                if completed_count > 0:
+                if completed_count > 0 and config.auto_export_csv and config.csv_export_platforms:
                     csv_result = export_job_csvs(
                         session,
                         job_id,
                         config.output_dir,
+                        platforms=config.csv_export_platforms,
                         auto_category=config.auto_category,
                         max_keywords=config.keyword_count,
                         country_123rf=config.country_123rf,
                         raise_on_error=False,
+                    )
+                    if csv_result.exported_files:
+                        job_for_csv = session.get(Job, job_id)
+                        if job_for_csv is not None:
+                            mark_job_csvs_exported(
+                                job_for_csv,
+                                list(csv_result.exported_files.keys()),
+                                format_utc_iso(utc_now()),
+                            )
+                            session.add(job_for_csv)
+                            session.commit()
+                elif completed_count > 0 and not config.auto_export_csv:
+                    emit_log(
+                        job_uid,
+                        "Auto-export CSV is disabled; skipped automatic CSV generation after batch completion.",
+                        level="INFO",
+                        label=job_label,
                     )
 
             if csv_result is not None:
@@ -1000,7 +1157,7 @@ class QueueService:
                 else:
                     emit_log(
                         job_uid,
-                        f"Exported all 6 platform CSVs into '{csv_result.output_dir}'",
+                        f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}'",
                         level="INFO",
                         label=job_label,
                     )

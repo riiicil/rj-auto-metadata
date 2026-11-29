@@ -1,6 +1,6 @@
 # Project Roadmap — RJ Auto Metadata v4
 
-This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across **7 Phases (0-6) / 19 Atomic Sub-Phases (`0.1`-`6.2`)**, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
+This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across Phases 0-5 and future unscheduled release readiness, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
 
 ---
 
@@ -13,8 +13,8 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, Raycast dark shell, Workspace/Results/Settings pages & `node --test` suites | `[PLANNED]` |
-| **Phase 6** | `task/packaging-release-v4` | `dev`/`app`/`build` PowerShell scripts, PyInstaller + `electron-builder`, legacy removal, `THIRD_PARTY_LICENSES.md` & v4.0.0 release | `[PLANNED]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), and Addendum 4 Studio UI/UX redesign (`5.6`-`5.10`) | `[IN_PROGRESS]` |
+| **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
 
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell & Zero-Build Vanilla ESM Frontend (`task/electron-vanilla-ui`) `[COMPLETE]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -108,21 +108,41 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[COMPLETE]`
-- [x] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
-- [x] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings (provider switch preserves custom URL/model, stop works, tool status renders) + inline docs updated & committed.
+- [x] Build `frontend/pages/workspace.js`, `frontend/pages/results.js`, and `frontend/pages/settings.js` initial v4 pages with live WS progress, SQLite editing, CSV export, and on-demand tool downloader.
+- [x] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings + inline docs updated & committed.
 
 #### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[COMPLETE]`
 - [x] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.
 - [x] Gate: `node --test tests/frontend/*.test.mjs` exits 0 with all assertions passing + inline docs updated & committed.
 
+#### Sub-Phase 5.5 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[COMPLETE]`
+- [x] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1,generate_licenses.py}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
+- [x] Gate: `scripts/build.ps1 -Clean` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
+
+#### Sub-Phase 5.6 — `feat(api): add multi-source, CSV lock, thumbnail, and EXIF re-embed` `[COMPLETE]`
+- [x] Extend backend & Electron preload for Addendum 4 Studio redesign: multi-source `source_paths` discovery (`POST /api/folders/inspect-sources`, backward-compatible `input_dir`), `auto_export_csv` + synced `csv_export_platforms`, OS CSV file-lock pre-check (`423 CSV_FILE_LOCKED`) + stale `needs_reexport` tracking, optional post-edit EXIF re-embed (`re_embed_exif` + `POST /api/assets/{item_id}/re-embed`), cached thumbnail service/endpoints (`GET /api/assets/{item_id}/thumbnail` & allowlisted `GET /api/folders/thumbnail`), and Electron `selectFiles`/`selectFolders`/`webUtils.getPathForFile`.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`122 passed`), Ruff clean, Electron `typecheck` & `build` exit 0 + inline docs updated & committed.
+
+#### Sub-Phase 5.7 — `feat(ui): upgrade RJ Suite shell, design tokens, autosave, and nav` `[PLANNED]`
+- [ ] Upgrade `@layer` CSS tokens/chrome (`--rc-border-subtle`, `#242728` controls + teal focus halo, `#ffffff` primary ink, `40px` titlebar + full-height controls, `48px` 4-route activity bar `Workspace`/`Results`/`Logs`/`Settings` with `Ctrl+1`..`Ctrl+4` tooltips, consistent `46px` `.hud-footer`), and add `settings_autosave.js`, `thumbnail_loader.js`, and `dialog_modal.js`.
+- [ ] Gate: `node --check` passes on all frontend ESM modules; Electron dev launch renders 4-route shell with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.8 — `feat(ui): rebuild Workspace studio, AI inspector, and footer state` `[PLANNED]`
+- [ ] Rebuild `frontend/pages/workspace.js` + `frontend/components/workspace_preview_modal.js`: multi-source Dropzone/toolbar, List/Grid toggle, single-click multi-select vs double-click read-only Preview Modal (`Show in Gallery` gated on `completed`), right `360px` global Inspector (with AI Engine moved from Settings + Output & Auto-Export + Pipeline + Prompt bounds) using full debounced autosave, and exact `.hud-footer` state machine (`Idle Start` -> `Running Stop` -> `Stopping + Force Stop` -> `Post-Run Clear/Reset`).
+- [ ] Gate: Live Electron + FastAPI CDP smoke check passes across all Workspace Studio interactions with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.9 — `feat(ui): rebuild Results Gallery/CSV, Logs page, and 2-tab Settings` `[PLANNED]`
+- [ ] Rebuild `frontend/pages/results.js` (`Gallery | CSV` topbar, bidirectional SQLite sync, Metadata Studio Modal with keyword chips + `Save & Re-embed EXIF`, emerald platform toggle cards synced with Workspace, `Needs Re-export` badge, `423 CSV_FILE_LOCKED` modal), add dedicated `frontend/pages/logs.js` live stream, and rebuild 2-tab `frontend/pages/settings.js` (`Vision & Defaults` | `External Tools & Runtime` + Open Logs Folder).
+- [ ] Gate: Live Electron + FastAPI CDP smoke check passes across Results, Logs, and 2-tab Settings with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.10 — `test(ui): update test suites and verify rebuilt dev and dist builds` `[PLANNED]`
+- [ ] Update `tests/frontend/*.test.mjs` covering all Addendum 4 behaviors, sync `DESIGN.md` & `docs/ARCHITECTURE.md`, run full `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [ ] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+
 ---
 
-### Phase 6: Packaging, Licensing & v4.0.0 Release Readiness (`task/packaging-release-v4`) `[IN_PROGRESS]`
+### Phase TBD: Unscheduled Release Readiness (`task/packaging-release-v4`) `[DEFERRED]`
 
-#### Sub-Phase 6.1 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[COMPLETE]`
-- [x] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
-- [x] Gate: `scripts/build.ps1` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
-
-#### Sub-Phase 6.2 — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[PLANNED]`
-- [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update all repo URLs to `https://github.com/riiicil/rj-auto-metadata`; regenerate accurate `README.md` and `CONTRIBUTING.md`; run complete verification suite (`pytest tests/backend/`, `node --test`, `tsc --noEmit`, packaged smoke test); prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
+#### Sub-Phase TBD — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[DEFERRED]`
+- [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update repo URLs; refresh `README.md` and `CONTRIBUTING.md`; run complete verification suite; prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
 - [ ] Gate: Full verification matrix passes 0 failures; all manifests/docs show `4.0.0`; `git status -sb` clean.

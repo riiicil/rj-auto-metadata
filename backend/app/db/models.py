@@ -129,6 +129,10 @@ class Job(SQLModel, table=True):
     job_uid: str = Field(unique=True, index=True)
     label: str = Field(default="batch")
     input_dir: str = Field(default="")
+    source_paths_json: str = Field(
+        default="[]",
+        sa_column=Column(Text, nullable=False, default="[]"),
+    )
     output_dir: str = Field(default="")
     provider: str = Field(default="Gemini")
     model: str = Field(default="")
@@ -138,6 +142,10 @@ class Job(SQLModel, table=True):
     failed_items: int = Field(default=0)
     skipped_items: int = Field(default=0)
     cancelled_items: int = Field(default=0)
+    csv_export_state_json: str = Field(
+        default="{}",
+        sa_column=Column(Text, nullable=False, default="{}"),
+    )
     settings_snapshot_json: str = Field(
         default="{}",
         sa_column=Column(Text, nullable=False, default="{}"),

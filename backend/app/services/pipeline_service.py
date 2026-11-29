@@ -26,6 +26,7 @@ from app.core.provider_presets import get_provider_preset
 from app.core.sanitizer import MalformedJsonError, sanitize_filename, sanitize_metadata
 from app.db.models import ItemStatus
 from app.services.category_service import resolve_categories
+from app.services.csv_service import SUPPORTED_PLATFORMS
 from app.services.exif_service import ExifMetadata, ExifStatus, ExifToolWorker, embed_metadata
 from app.services.media_prep_service import (
     DEFAULT_VISION_JPEG_QUALITY,
@@ -83,6 +84,8 @@ class PipelineConfig:
     embed_png_xmp: bool = False
     move_processed_originals: bool = False
     country_123rf: str = "ID"
+    auto_export_csv: bool = True
+    csv_export_platforms: tuple[str, ...] = SUPPORTED_PLATFORMS
     vision_max_edge_px: int = DEFAULT_VISION_MAX_EDGE_PX
     vision_jpeg_quality: int = DEFAULT_VISION_JPEG_QUALITY
     workers: int = 3
@@ -232,6 +235,18 @@ def build_pipeline_config(
         output_dir if output_dir is not None else merged.get("output_dir") or ""
     ).strip()
 
+    raw_platforms = merged.get("csv_export_platforms")
+    if raw_platforms is None:
+        export_platforms = SUPPORTED_PLATFORMS
+    else:
+        valid_plat_set = set(SUPPORTED_PLATFORMS)
+        normalized_plats: list[str] = []
+        for entry in raw_platforms:
+            key = str(entry or "").strip().lower()
+            if key in valid_plat_set and key not in normalized_plats:
+                normalized_plats.append(key)
+        export_platforms = tuple(normalized_plats)
+
     return PipelineConfig(
         input_dir=resolved_in,
         output_dir=resolved_out,
@@ -260,6 +275,8 @@ def build_pipeline_config(
         embed_png_xmp=bool(merged.get("embed_png_xmp", False)),
         move_processed_originals=bool(merged.get("move_processed_originals", False)),
         country_123rf=str(merged.get("country_123rf") or "ID").strip().upper() or "ID",
+        auto_export_csv=bool(merged.get("auto_export_csv", True)),
+        csv_export_platforms=export_platforms,
         vision_max_edge_px=_to_int(
             merged.get("vision_max_edge_px"), DEFAULT_VISION_MAX_EDGE_PX, 512, 2048
         ),

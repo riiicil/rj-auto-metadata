@@ -15,9 +15,14 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
-from app.db.models import ItemStatus, JobItem
+from app.db.models import ItemStatus, Job, JobItem
 from app.services.category_service import resolve_categories
 from app.services.media_prep_service import VECTOR_EXTENSIONS, VIDEO_EXTENSIONS
+
+if os.name == "nt":
+    import msvcrt
+else:
+    msvcrt = None  # type: ignore[assignment]
 
 SUPPORTED_PLATFORMS: tuple[str, ...] = (
     "adobe_stock",
@@ -90,6 +95,131 @@ class CsvExportResult:
     outcomes: dict[str, PlatformCsvOutcome] = field(default_factory=dict)
     failed_platforms: tuple[str, ...] = ()
     exported_files: dict[str, Path] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LockedCsvFile:
+    """Descriptor for an existing target CSV currently locked by another process."""
+
+    platform: str
+    filename: str
+    path: Path
+    reason: str
+
+
+def normalize_export_platforms(platforms: Sequence[str] | None) -> tuple[str, ...]:
+    """Validate and normalize target export platform identifiers."""
+    return _normalize_platforms(platforms)
+
+
+def _probe_file_write_lock(target_path: Path) -> str | None:
+    if not target_path.exists():
+        return None
+    if target_path.is_dir():
+        return f"Target path is a directory: {target_path.name}"
+    try:
+        with target_path.open("r+b") as handle:
+            if msvcrt is not None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+    except OSError as exc:
+        return str(exc) or "File is locked by another application."
+    return None
+
+
+def check_csv_files_locked(
+    output_dir: Path | str,
+    platforms: Sequence[str] | None = None,
+) -> list[LockedCsvFile]:
+    """Return locked target CSV files before attempting atomic overwrites."""
+    selected = _normalize_platforms(platforms)
+    out_root = Path(output_dir)
+    locked: list[LockedCsvFile] = []
+    for platform in selected:
+        fname = PLATFORM_FILENAMES[platform]
+        target_path = out_root / fname
+        reason = _probe_file_write_lock(target_path)
+        if reason is not None:
+            locked.append(
+                LockedCsvFile(
+                    platform=platform,
+                    filename=fname,
+                    path=target_path,
+                    reason=reason,
+                )
+            )
+    return locked
+
+
+def parse_csv_export_state(raw_json: str | None) -> dict[str, dict[str, Any]]:
+    """Decode ``Job.csv_export_state_json`` safely into a per-platform metadata dict."""
+    try:
+        parsed = json.loads(raw_json or "{}")
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    clean: dict[str, dict[str, Any]] = {}
+    for plat, entry in parsed.items():
+        if plat not in PLATFORM_FILENAMES or not isinstance(entry, dict):
+            continue
+        clean[plat] = {
+            "exported_at": entry.get("exported_at"),
+            "needs_reexport": bool(entry.get("needs_reexport", False)),
+        }
+    return clean
+
+
+def mark_job_csvs_exported(
+    job: Job,
+    exported_platforms: Sequence[str],
+    exported_at_iso: str,
+) -> None:
+    """Record fresh export timestamps and clear ``needs_reexport`` for exported platforms."""
+    state = parse_csv_export_state(getattr(job, "csv_export_state_json", "{}"))
+    for plat in exported_platforms:
+        if plat in PLATFORM_FILENAMES:
+            state[plat] = {
+                "exported_at": exported_at_iso,
+                "needs_reexport": False,
+            }
+    job.csv_export_state_json = json.dumps(state)
+
+
+def mark_job_csvs_dirty(job: Job) -> bool:
+    """Mark previously exported platform CSVs as ``needs_reexport`` without touching disk files."""
+    state = parse_csv_export_state(getattr(job, "csv_export_state_json", "{}"))
+    changed = False
+
+    for plat, entry in list(state.items()):
+        if not entry.get("needs_reexport"):
+            entry["needs_reexport"] = True
+            state[plat] = entry
+            changed = True
+
+    out_str = str(getattr(job, "output_dir", "") or "").strip()
+    if out_str:
+        out_root = Path(out_str)
+        if out_root.is_dir():
+            for plat in SUPPORTED_PLATFORMS:
+                fpath = out_root / PLATFORM_FILENAMES[plat]
+                if fpath.is_file():
+                    prev = state.get(plat) or {}
+                    if not prev.get("needs_reexport"):
+                        state[plat] = {
+                            "exported_at": prev.get("exported_at"),
+                            "needs_reexport": True,
+                        }
+                        changed = True
+
+    if changed:
+        job.csv_export_state_json = json.dumps(state)
+    return changed
 
 
 def sanitize_csv_field(value: Any) -> str:

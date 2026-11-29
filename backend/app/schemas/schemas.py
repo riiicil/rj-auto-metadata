@@ -7,6 +7,15 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
 
+CANONICAL_EXPORT_PLATFORMS: tuple[str, ...] = (
+    "adobe_stock",
+    "shutterstock",
+    "123rf",
+    "vecteezy",
+    "depositphotos",
+    "miricanvas",
+)
+
 
 def format_utc_iso(dt: datetime) -> str:
     """Serialize datetime as UTC ISO 8601 string ending with 'Z'."""
@@ -74,6 +83,10 @@ class AppSettingsSchema(BaseModel):
     embed_png_xmp: bool = False
     move_processed_originals: bool = False
     country_123rf: str = Field(default="ID", max_length=10)
+    auto_export_csv: bool = True
+    csv_export_platforms: list[str] = Field(
+        default_factory=lambda: list(CANONICAL_EXPORT_PLATFORMS)
+    )
 
     # Provider and model selection (empty model fails fast; zero hardcoded fallback models)
     provider: str = "Gemini"
@@ -124,6 +137,32 @@ class AppSettingsSchema(BaseModel):
     def _clean_country_123rf(cls, value: Any) -> str:
         cleaned = str(value or "").strip().upper()
         return cleaned or "ID"
+
+    @field_validator("csv_export_platforms", mode="before")
+    @classmethod
+    def _clean_csv_export_platforms(cls, value: Any) -> list[str]:
+        if value is None:
+            return list(CANONICAL_EXPORT_PLATFORMS)
+        if isinstance(value, str):
+            raw_items = [ln.strip() for ln in value.replace(",", "\n").splitlines() if ln.strip()]
+        elif isinstance(value, (list, tuple, set)):
+            raw_items = [str(item or "").strip() for item in value]
+        else:
+            raise ValueError("csv_export_platforms must be a list of supported platform IDs.")
+
+        valid_set = set(CANONICAL_EXPORT_PLATFORMS)
+        cleaned: list[str] = []
+        for item in raw_items:
+            key = item.lower()
+            if not key:
+                continue
+            if key not in valid_set:
+                raise ValueError(
+                    f"Unsupported CSV platform '{item}'. Expected one of: {', '.join(CANONICAL_EXPORT_PLATFORMS)}."
+                )
+            if key not in cleaned:
+                cleaned.append(key)
+        return cleaned
 
     @field_validator("api_keys_by_provider", "models_by_provider", mode="before")
     @classmethod
@@ -301,10 +340,50 @@ class ValidateFoldersResponse(BaseModel):
     sample_files: list[MediaFileEntry] = Field(default_factory=list)
 
 
+class InspectSourcesRequest(BaseModel):
+    """Request payload for inspecting multi-source files and/or folders."""
+
+    source_paths: list[str] = Field(default_factory=list)
+    output_dir: str = ""
+    recursive: bool = False
+
+    @field_validator("source_paths", mode="before")
+    @classmethod
+    def _clean_source_paths(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw_list = [ln.strip() for ln in value.splitlines() if ln.strip()]
+        elif isinstance(value, (list, tuple)):
+            raw_list = [str(item or "").strip() for item in value if str(item or "").strip()]
+        else:
+            raise ValueError("source_paths must be a list of file or folder paths.")
+        return raw_list
+
+    @field_validator("output_dir", mode="before")
+    @classmethod
+    def _strip_out_dir(cls, value: Any) -> str:
+        return str(value or "").strip()
+
+
+class InspectSourcesResponse(BaseModel):
+    """Response payload for POST /api/folders/inspect-sources."""
+
+    valid: bool
+    output_writable: bool = False
+    source_paths: list[str] = Field(default_factory=list)
+    output_dir: str = ""
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    inventory: FolderInventoryOut = Field(default_factory=FolderInventoryOut)
+    files: list[MediaFileEntry] = Field(default_factory=list)
+
+
 class CreateJobRequest(BaseModel):
     """Request payload for creating and optionally starting a batch job."""
 
     input_dir: str | None = None
+    source_paths: list[str] | None = None
     output_dir: str | None = None
     label: str | None = None
     recursive: bool = False
@@ -345,6 +424,7 @@ class JobOut(BaseModel):
     job_uid: str
     label: str
     input_dir: str
+    source_paths: list[str] = Field(default_factory=list)
     output_dir: str
     provider: str
     model: str
@@ -405,6 +485,16 @@ class JobItemPatchRequest(BaseModel):
     keywords: list[str] | str | None = None
     adobe_category_id: str | None = None
     shutterstock_category: str | None = None
+    re_embed_exif: bool = False
+
+
+class ReEmbedExifResponse(BaseModel):
+    """Response payload for explicit POST /api/assets/{item_id}/re-embed."""
+
+    item: JobItemOut
+    exif_ok: bool
+    exif_status: str
+    error: str | None = None
 
 
 class JobDetailResponse(BaseModel):
@@ -479,6 +569,8 @@ class ExportFileStatusOut(BaseModel):
     path: str
     exists: bool
     size_bytes: int = 0
+    exported_at: str | None = None
+    needs_reexport: bool = False
 
 
 class ExportFilesStatusResponse(BaseModel):

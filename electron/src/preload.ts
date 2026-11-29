@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const bridgeUrl = process.env.RJ_META_BRIDGE_URL || 'http://127.0.0.1:8765';
 
@@ -20,8 +20,18 @@ contextBridge.exposeInMainWorld('rjMeta', {
   encryptSecret: (plainText: string) => ipcRenderer.invoke('safe-storage:encrypt', plainText) as Promise<string>,
   decryptSecret: (cipherText: string) => ipcRenderer.invoke('safe-storage:decrypt', cipherText) as Promise<string>,
   selectFolder: () => ipcRenderer.invoke('select-folder') as Promise<string | null>,
+  selectFolders: () => ipcRenderer.invoke('select-folders') as Promise<string[]>,
   selectFile: (allowedExtensions?: string[]) =>
     ipcRenderer.invoke('select-file', allowedExtensions) as Promise<string | null>,
+  selectFiles: (allowedExtensions?: string[]) =>
+    ipcRenderer.invoke('select-files', allowedExtensions) as Promise<string[]>,
+  getPathForFile: (file: File): string => {
+    try {
+      return typeof webUtils?.getPathForFile === 'function' ? webUtils.getPathForFile(file) : '';
+    } catch {
+      return '';
+    }
+  },
   readTextFile: (targetPath: string) => ipcRenderer.invoke('read-text-file', targetPath) as Promise<string | null>,
   openPath: (targetPath: string) => ipcRenderer.invoke('open-path', targetPath) as Promise<boolean>,
   showItemInFolder: (targetPath: string) =>

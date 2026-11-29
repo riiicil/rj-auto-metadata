@@ -164,9 +164,19 @@ def _ensure_schema_columns(target_engine) -> None:
     with target_engine.begin() as conn:
         rows = conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()
         existing_cols = {row[1] for row in rows}
-        if existing_cols and "cancelled_items" not in existing_cols:
+        if not existing_cols:
+            return
+        if "cancelled_items" not in existing_cols:
             conn.exec_driver_sql(
                 "ALTER TABLE jobs ADD COLUMN cancelled_items INTEGER NOT NULL DEFAULT 0"
+            )
+        if "source_paths_json" not in existing_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE jobs ADD COLUMN source_paths_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "csv_export_state_json" not in existing_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE jobs ADD COLUMN csv_export_state_json TEXT NOT NULL DEFAULT '{}'"
             )
 
 

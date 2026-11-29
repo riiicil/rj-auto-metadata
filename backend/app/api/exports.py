@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from sqlmodel import Session
 
 from app.api.settings import load_merged_settings
@@ -26,7 +27,11 @@ from app.services.csv_service import (
     PLATFORM_FILENAMES,
     PLATFORM_HEADERS,
     SUPPORTED_PLATFORMS,
+    check_csv_files_locked,
     export_job_csvs,
+    mark_job_csvs_exported,
+    normalize_export_platforms,
+    parse_csv_export_state,
 )
 from app.services.queue_service import probe_dir_writable
 
@@ -60,12 +65,14 @@ def get_job_exports_status(
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
 
     target_root = Path((output_dir or job.output_dir or "").strip())
+    export_state = parse_csv_export_state(getattr(job, "csv_export_state_json", "{}"))
     files: list[ExportFileStatusOut] = []
     for platform in SUPPORTED_PLATFORMS:
         fname = PLATFORM_FILENAMES[platform]
         fpath = target_root / fname
         exists = fpath.is_file()
         size_bytes = fpath.stat().st_size if exists else 0
+        plat_state = export_state.get(platform) or {}
         files.append(
             ExportFileStatusOut(
                 platform=platform,
@@ -73,6 +80,8 @@ def get_job_exports_status(
                 path=str(fpath),
                 exists=exists,
                 size_bytes=size_bytes,
+                exported_at=plat_state.get("exported_at") if exists else None,
+                needs_reexport=bool(plat_state.get("needs_reexport", False)) if exists else False,
             )
         )
     return ExportFilesStatusResponse(
@@ -87,17 +96,53 @@ def export_job_endpoint(
     job_id: int,
     db: Annotated[Session, Depends(get_session)],
     payload: ExportJobRequest | None = None,
-) -> ExportJobResponse:
+) -> ExportJobResponse | JSONResponse:
     """Export or re-export completed SQLite ``JobItem`` rows across stock-platform CSVs."""
     job = db.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
 
     req = payload or ExportJobRequest()
+    try:
+        selected_platforms = normalize_export_platforms(req.platforms)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     target_dir = (req.output_dir or job.output_dir or "").strip()
     writable, write_err = probe_dir_writable(target_dir)
     if not writable:
         raise HTTPException(status_code=400, detail=write_err or "Output directory is not writable.")
+
+    locked_files = check_csv_files_locked(target_dir, selected_platforms)
+    if locked_files:
+        locked_names = ", ".join(entry.filename for entry in locked_files)
+        detail = (
+            f"Cannot overwrite locked CSV file(s): {locked_names}. "
+            "Close Excel or any external program using these files and retry."
+        )
+        emit_log(
+            job.job_uid,
+            f"CSV export aborted for job #{job_id} (locked: {locked_names})",
+            level="WARNING",
+            label=job.label,
+        )
+        return JSONResponse(
+            status_code=423,
+            headers={"X-Error-Code": "CSV_FILE_LOCKED"},
+            content={
+                "code": "CSV_FILE_LOCKED",
+                "detail": detail,
+                "locked_files": [
+                    {
+                        "platform": entry.platform,
+                        "filename": entry.filename,
+                        "path": str(entry.path),
+                        "reason": entry.reason,
+                    }
+                    for entry in locked_files
+                ],
+            },
+        )
 
     settings = load_merged_settings(db, decrypt=False)
     auto_cat = (
@@ -117,7 +162,7 @@ def export_job_endpoint(
             db,
             job_id,
             target_dir,
-            platforms=req.platforms,
+            platforms=selected_platforms,
             auto_category=auto_cat,
             max_keywords=max_kw,
             country_123rf=country,
@@ -125,6 +170,12 @@ def export_job_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if result.exported_files:
+        mark_job_csvs_exported(job, list(result.exported_files.keys()), format_utc_iso(utc_now()))
+        job.updated_at = utc_now()
+        db.add(job)
+        db.commit()
 
     outcomes_out = {
         plat: PlatformCsvOutcomeOut(

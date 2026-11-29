@@ -1,0 +1,441 @@
+"""Integration tests for Sub-Phase 5.6: multi-source, CSV lock 423, thumbnails, and EXIF re-embed."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlmodel import Session
+
+from app.api import jobs as jobs_api
+from app.core.config import reset_settings_cache
+from app.core.logger import clear_event_history, clear_job_log_cache
+from app.core.security import get_bridge_token
+from app.db.database import get_engine, init_db, reset_engine
+from app.main import app
+from app.services.csv_service import PLATFORM_FILENAMES, check_csv_files_locked
+from app.services.exif_service import ExifStatus, ExifWriteResult
+from app.services.queue_service import get_queue_service, reset_queue_service
+
+if os.name == "nt":
+    import msvcrt
+else:
+    msvcrt = None  # type: ignore[assignment]
+
+
+def _isolated_studio_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "studio_data"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_TOOLS_DIR", str(tmp_path / "tools"))
+    monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "studio-56-safe-key")
+    monkeypatch.setenv("RJ_BRIDGE_TOKEN", "studio-56-bridge-token")
+    reset_settings_cache()
+    reset_engine()
+    clear_job_log_cache()
+    clear_event_history()
+    init_db()
+    reset_queue_service()
+    return data_dir
+
+
+def _make_jpg(path: Path, color: tuple[int, int, int] = (20, 140, 130)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (64, 48), color=color)
+    try:
+        img.save(path, format="JPEG", quality=90)
+    finally:
+        img.close()
+    return path
+
+
+def _make_png(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGBA", (80, 60), color=(7, 145, 131, 255))
+    try:
+        img.save(path, format="PNG")
+    finally:
+        img.close()
+    return path
+
+
+def _make_svg(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">'
+        '<rect width="120" height="80" fill="#14b8a6"/></svg>',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _chat_ok(title: str) -> dict[str, Any]:
+    body = {
+        "title": title,
+        "description": f"Commercial stock media showing {title.lower()}.",
+        "keywords": ["minimal", "studio", "teal design"],
+        "adobe_stock_category": "8",
+        "shutterstock_category": "Backgrounds/Textures",
+    }
+    return {
+        "id": "chatcmpl-56",
+        "model": "test-vision-model",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(body)},
+            }
+        ],
+    }
+
+
+def _wait_terminal(tc: TestClient, job_id: int, timeout: float = 5.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        res = tc.get(f"/api/jobs/{job_id}")
+        assert res.status_code == 200
+        payload = res.json()
+        if payload["status"] not in ("pending", "running", "stopping"):
+            return payload
+        time.sleep(0.02)
+    raise AssertionError(f"Job {job_id} did not finish within {timeout}s")
+
+
+def test_inspect_sources_multi_path_dedup_and_thumbnails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+
+    folder_a = tmp_path / "dir_alpha"
+    folder_nested = folder_a / "nested"
+    folder_b = tmp_path / "dir_beta"
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    f_jpg = _make_jpg(folder_a / "photo.jpg")
+    f_nested_png = _make_png(folder_nested / "nested_icon.png")
+    f_svg = _make_svg(folder_b / "badge.svg")
+    f_unlisted = _make_png(tmp_path / "unlisted" / "secret.png")
+
+    with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+        # 1) Mixed files + folder with recursive=False (ignores nested_icon.png, deduplicates f_jpg)
+        resp_shallow = tc.post(
+            "/api/folders/inspect-sources",
+            json={
+                "source_paths": [str(folder_a), str(f_jpg), str(f_svg)],
+                "output_dir": "",
+                "recursive": False,
+            },
+        )
+        assert resp_shallow.status_code == 200
+        shallow = resp_shallow.json()
+        assert shallow["valid"] is True
+        assert shallow["output_writable"] is False
+        assert shallow["inventory"]["supported_files"] == 2
+        assert shallow["inventory"]["images"] == 1
+        assert shallow["inventory"]["vectors"] == 1
+        assert {Path(f["path"]).name for f in shallow["files"]} == {"photo.jpg", "badge.svg"}
+
+        # 2) Recursive=True discovers nested_icon.png too
+        resp_rec = tc.post(
+            "/api/folders/inspect-sources",
+            json={
+                "source_paths": [str(folder_a), str(f_svg)],
+                "output_dir": str(out_dir),
+                "recursive": True,
+            },
+        )
+        assert resp_rec.status_code == 200
+        rec = resp_rec.json()
+        assert rec["valid"] is True
+        assert rec["output_writable"] is True
+        assert rec["inventory"]["supported_files"] == 3
+        assert {Path(f["path"]).name for f in rec["files"]} == {
+            "photo.jpg",
+            "nested_icon.png",
+            "badge.svg",
+        }
+
+        # 3) Allowlisted staged thumbnail returns JPEG bytes cleanly (image & SVG)
+        thumb_png = tc.get("/api/folders/thumbnail", params={"path": str(f_nested_png), "size": 240})
+        assert thumb_png.status_code == 200
+        assert thumb_png.headers["content-type"].startswith("image/jpeg")
+        assert len(thumb_png.content) > 100
+
+        thumb_svg = tc.get("/api/folders/thumbnail", params={"path": str(f_svg), "size": 240})
+        assert thumb_svg.status_code == 200
+        assert thumb_svg.headers["content-type"].startswith("image/jpeg")
+        assert len(thumb_svg.content) > 100
+
+        # 4) Second request hits disk cache cleanly
+        thumb_svg_cached = tc.get("/api/folders/thumbnail", params={"path": str(f_svg), "size": 240})
+        assert thumb_svg_cached.status_code == 200
+        assert thumb_svg_cached.content == thumb_svg.content
+
+        # 5) Arbitrary unlisted path is blocked with HTTP 403
+        blocked = tc.get("/api/folders/thumbnail", params={"path": str(f_unlisted), "size": 240})
+        assert blocked.status_code == 403
+        assert blocked.headers.get("X-Error-Code") == "THUMBNAIL_FORBIDDEN"
+
+
+def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock_423(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+
+    dir_one = tmp_path / "src_one"
+    dir_two = tmp_path / "src_two"
+    out_dir = tmp_path / "exports_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    img_one = _make_jpg(dir_one / "one.jpg")
+    img_two = _make_png(dir_two / "two.png")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(200, json=_chat_ok("Clean Geometric Studio Pattern"))
+        return httpx.Response(404, json={"error": "unexpected"})
+
+    queue = get_queue_service()
+    queue._transport = httpx.MockTransport(handler)
+
+    async def fake_embed_metadata(file_path: Path, metadata: Any, **kwargs: Any) -> ExifWriteResult:
+        return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=5)
+
+    monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_metadata)
+    monkeypatch.setattr(jobs_api, "embed_metadata", fake_embed_metadata)
+
+    with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+        # 1) Configure provider, model, and disable auto_export_csv first
+        save_cfg = tc.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "model": "test-vision-model",
+                "api_keys_by_provider": {"OpenAI": ["sk-studio-test-key"]},
+                "auto_export_csv": False,
+                "csv_export_platforms": ["adobe_stock", "shutterstock"],
+            },
+        )
+        assert save_cfg.status_code == 200
+        assert save_cfg.json()["settings"]["auto_export_csv"] is False
+        assert save_cfg.json()["settings"]["csv_export_platforms"] == [
+            "adobe_stock",
+            "shutterstock",
+        ]
+
+        # 2) Run multi-source job with auto_export_csv=False -> zero CSVs generated automatically
+        create_no_csv = tc.post(
+            "/api/jobs",
+            json={
+                "source_paths": [str(img_one), str(img_two)],
+                "output_dir": str(out_dir),
+                "auto_start": True,
+            },
+        )
+        assert create_no_csv.status_code == 201
+        job1 = _wait_terminal(tc, create_no_csv.json()["job"]["id"])
+        assert job1["status"] == "completed"
+        assert job1["completed_items"] == 2
+        assert len(job1["source_paths"]) == 2
+        assert not (out_dir / PLATFORM_FILENAMES["adobe_stock"]).exists()
+
+        # 3) Enable auto_export_csv for selected 2 platforms and run another job
+        out_dir_auto = tmp_path / "exports_auto"
+        out_dir_auto.mkdir(parents=True, exist_ok=True)
+        create_auto = tc.post(
+            "/api/jobs",
+            json={
+                "source_paths": [str(img_one), str(dir_two)],
+                "output_dir": str(out_dir_auto),
+                "auto_start": True,
+                "settings_override": {
+                    "auto_export_csv": True,
+                    "csv_export_platforms": ["adobe_stock", "vecteezy"],
+                },
+            },
+        )
+        assert create_auto.status_code == 201
+        job2_id = create_auto.json()["job"]["id"]
+        job2 = _wait_terminal(tc, job2_id)
+        assert job2["status"] == "completed"
+        assert (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).is_file()
+        assert (out_dir_auto / PLATFORM_FILENAMES["vecteezy"]).is_file()
+        assert not (out_dir_auto / PLATFORM_FILENAMES["shutterstock"]).exists()
+
+        # Export status reports up-to-date (needs_reexport=False)
+        exp_status = tc.get(f"/api/exports/{job2_id}").json()
+        by_plat = {f["platform"]: f for f in exp_status["files"]}
+        assert by_plat["adobe_stock"]["exists"] is True
+        assert by_plat["adobe_stock"]["needs_reexport"] is False
+        assert by_plat["adobe_stock"]["exported_at"] is not None
+
+        # 4) Patch asset WITHOUT re_embed_exif -> marks exported CSVs as needs_reexport=True without overwriting disk CSV
+        items_res = tc.get(f"/api/jobs/{job2_id}/items").json()["items"]
+        first_item = items_res[0]
+        item_id = first_item["id"]
+        original_csv_bytes = (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes()
+
+        patch_res = tc.patch(
+            f"/api/assets/{item_id}",
+            json={"title": "Updated Studio Composition Title"},
+        )
+        assert patch_res.status_code == 200
+        assert patch_res.json()["title"] == "Updated Studio Composition Title"
+        assert (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes() == original_csv_bytes
+
+        exp_dirty = tc.get(f"/api/exports/{job2_id}").json()
+        dirty_map = {f["platform"]: f for f in exp_dirty["files"]}
+        assert dirty_map["adobe_stock"]["needs_reexport"] is True
+        assert dirty_map["vecteezy"]["needs_reexport"] is True
+
+        # 5) Asset thumbnail endpoint serves cached JPEG
+        asset_thumb = tc.get(f"/api/assets/{item_id}/thumbnail", params={"size": 256})
+        assert asset_thumb.status_code == 200
+        assert asset_thumb.headers["content-type"].startswith("image/jpeg")
+
+        # 6) Optional EXIF re-embed via PATCH re_embed_exif=True and explicit POST /re-embed
+        patch_reembed = tc.patch(
+            f"/api/assets/{item_id}",
+            json={"keywords": ["studio", "reembedded"], "re_embed_exif": True},
+        )
+        assert patch_reembed.status_code == 200
+        assert patch_reembed.json()["exif_status"] == "exif_ok"
+
+        post_reembed = tc.post(f"/api/assets/{item_id}/re-embed")
+        assert post_reembed.status_code == 200
+        assert post_reembed.json()["exif_ok"] is True
+        assert post_reembed.json()["exif_status"] == "exif_ok"
+
+        # 7) Lock one target CSV file and verify HTTP 423 CSV_FILE_LOCKED before any partial overwrite
+        vecteezy_path = out_dir_auto / PLATFORM_FILENAMES["vecteezy"]
+        vecteezy_before = vecteezy_path.read_bytes()
+        adobe_before = (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes()
+
+        locked_handle = vecteezy_path.open("r+b")
+        try:
+            if msvcrt is not None:
+                locked_handle.seek(0)
+                msvcrt.locking(locked_handle.fileno(), msvcrt.LK_NBLCK, 1)
+                # Direct helper verification
+                detected = check_csv_files_locked(out_dir_auto, ["adobe_stock", "vecteezy"])
+                assert [d.platform for d in detected] == ["vecteezy"]
+            else:
+                monkeypatch.setattr(
+                    "app.api.exports.check_csv_files_locked",
+                    lambda _dir, _plats: [
+                        type(
+                            "LockedStub",
+                            (),
+                            {
+                                "platform": "vecteezy",
+                                "filename": PLATFORM_FILENAMES["vecteezy"],
+                                "path": vecteezy_path,
+                                "reason": "Locked by test",
+                            },
+                        )()
+                    ],
+                )
+
+            lock_resp = tc.post(
+                f"/api/exports/{job2_id}",
+                json={"platforms": ["adobe_stock", "vecteezy"]},
+            )
+            assert lock_resp.status_code == 423
+            assert lock_resp.headers.get("X-Error-Code") == "CSV_FILE_LOCKED"
+            lock_body = lock_resp.json()
+            assert lock_body["code"] == "CSV_FILE_LOCKED"
+            assert len(lock_body["locked_files"]) == 1
+            assert lock_body["locked_files"][0]["platform"] == "vecteezy"
+            # Neither CSV was overwritten when lock tripped
+            assert (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes() == adobe_before
+        finally:
+            if msvcrt is not None:
+                try:
+                    locked_handle.seek(0)
+                    msvcrt.locking(locked_handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            locked_handle.close()
+        assert vecteezy_path.read_bytes() == vecteezy_before
+
+        # 8) After unlocking, explicit re-export updates disk CSV and clears needs_reexport
+        reexport_ok = tc.post(
+            f"/api/exports/{job2_id}",
+            json={"platforms": ["adobe_stock", "vecteezy"]},
+        )
+        assert reexport_ok.status_code == 200
+        assert reexport_ok.json()["ok"] is True
+
+        with (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).open("r", encoding="utf-8", newline="") as fh:
+            rows = list(csv.reader(fh))
+        assert any("Updated Studio Composition Title" in row[1] for row in rows[1:])
+
+        exp_clean = tc.get(f"/api/exports/{job2_id}").json()
+        clean_map = {f["platform"]: f for f in exp_clean["files"]}
+        assert clean_map["adobe_stock"]["needs_reexport"] is False
+        assert clean_map["vecteezy"]["needs_reexport"] is False
+
+
+def test_additive_job_columns_migration_for_56(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    reset_engine()
+
+    data_dir = tmp_path / "legacy_jobs_db"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    reset_settings_cache()
+
+    try:
+        engine = get_engine()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                """
+                CREATE TABLE jobs (
+                    id INTEGER PRIMARY KEY,
+                    job_uid VARCHAR NOT NULL UNIQUE,
+                    label VARCHAR NOT NULL DEFAULT 'batch',
+                    input_dir VARCHAR NOT NULL DEFAULT '',
+                    output_dir VARCHAR NOT NULL DEFAULT '',
+                    provider VARCHAR NOT NULL DEFAULT 'Gemini',
+                    model VARCHAR NOT NULL DEFAULT '',
+                    status VARCHAR NOT NULL DEFAULT 'pending',
+                    total_items INTEGER NOT NULL DEFAULT 0,
+                    completed_items INTEGER NOT NULL DEFAULT 0,
+                    failed_items INTEGER NOT NULL DEFAULT 0,
+                    skipped_items INTEGER NOT NULL DEFAULT 0,
+                    cancelled_items INTEGER NOT NULL DEFAULT 0,
+                    settings_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    error_message TEXT,
+                    started_at DATETIME,
+                    finished_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+        init_db(engine)
+        with engine.connect() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()}
+        assert "source_paths_json" in cols
+        assert "csv_export_state_json" in cols
+
+        with Session(engine) as session:
+            assert session is not None
+    finally:
+        reset_engine()
+        reset_settings_cache()
