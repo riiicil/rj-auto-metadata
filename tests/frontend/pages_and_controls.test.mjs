@@ -320,6 +320,236 @@ test('mountWorkspacePage supports multi-source staging, List/Grid thumbnails, AI
   }
 });
 
+test('mountWorkspacePage enforces Addendum 5 toolbar, +Add popover, Curator dual selection, pixel-space glow, pipeline_step badges, and 5-accordion Inspector', async () => {
+  let filePickCalls = 0;
+  let folderPickCalls = 0;
+  const inspectPayloads = [];
+  const createPayloads = [];
+  const dom = installDomGlobals({
+    rjMeta: {
+      selectFiles: async () => {
+        filePickCalls += 1;
+        return ['C:\\In\\logo.svg', 'C:\\In\\photo.jpg'];
+      },
+      selectFolders: async () => {
+        folderPickCalls += 1;
+        return ['C:\\In\\FolderA'];
+      },
+      selectFolder: async () => 'C:\\Out',
+      openPath: async () => true
+    }
+  });
+  try {
+    const ctx = createMockCtx(dom, {
+      api: {
+        async inspectSources(body) {
+          inspectPayloads.push(body);
+          return {
+            files: [
+              { path: 'C:\\In\\logo.svg', filename: 'logo.svg', extension: '.svg', media_type: 'vector', size_bytes: 1024 },
+              { path: 'C:\\In\\photo.jpg', filename: 'photo.jpg', extension: '.jpg', media_type: 'image', size_bytes: 2048 },
+              { path: 'C:\\In\\clip.mp4', filename: 'clip.mp4', extension: '.mp4', media_type: 'video', size_bytes: 4096 }
+            ],
+            unsupported_count: 0
+          };
+        },
+        async fetchProviderModels() {
+          return {
+            provider: 'Custom',
+            models: ['vision-alpha', 'legacy-text'],
+            recommended_models: ['vision-alpha'],
+            displayed_models: ['vision-alpha'],
+            total_count: 2,
+            recommended_count: 1
+          };
+        },
+        async createJob(body) {
+          createPayloads.push(body);
+          return {
+            job: {
+              id: 7,
+              job_uid: 'job-7',
+              status: 'running',
+              source_paths: body.source_paths || [],
+              output_dir: body.output_dir || 'C:\\Out',
+              total_items: 3,
+              completed_items: 0,
+              failed_items: 0,
+              skipped_items: 0,
+              cancelled_items: 0
+            },
+            items: [
+              { id: 71, job_id: 7, filename: 'logo.svg', media_type: 'vector', status: 'running', pipeline_step: 'prepare_media', exif_status: 'pending' },
+              { id: 72, job_id: 7, filename: 'photo.jpg', media_type: 'image', status: 'running', pipeline_step: 'ai_completion', exif_status: 'pending' },
+              { id: 73, job_id: 7, filename: 'clip.mp4', media_type: 'video', status: 'ready', exif_status: 'pending' }
+            ]
+          };
+        }
+      }
+    });
+
+    const unmount = mountWorkspacePage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+
+    // 1. Removed #wsProgressStrip & #wsRecursiveSwitch
+    assert.equal(doc.getElementById('wsProgressStrip'), null);
+    assert.equal(doc.getElementById('wsRecursiveSwitch'), null);
+    assert.equal(doc.getElementById('wsSelectedCountBadge'), null);
+    assert.equal(doc.getElementById('wsQuickPlatformsCount'), null);
+    assert.equal(doc.body.innerHTML.includes('Synced CSV Platforms'), false);
+
+    // 2. 5 Inspector accordions order & defaults
+    const boxes = doc.querySelectorAll('#wsInspector .hud-section-box[data-section]');
+    assert.deepEqual(boxes.map((b) => b.dataset.section), ['output', 'ai', 'prompt', 'pipeline', 'csv']);
+    assert.equal(boxes[0].classList.contains('is-open'), true);
+    assert.equal(boxes[1].classList.contains('is-open'), true);
+    assert.equal(boxes[2].classList.contains('is-open'), false);
+    assert.equal(boxes[3].classList.contains('is-open'), false);
+    assert.equal(boxes[4].classList.contains('is-open'), false);
+
+    // 3. AI Engine side-by-side Provider + Endpoint & Select Model .rj-btn-link + refresh button
+    const aiSection = boxes[1];
+    assert.ok(aiSection.querySelector('.settings-two-col #wsProviderSelectHost'));
+    assert.ok(aiSection.querySelector('.settings-two-col #wsCustomUrlInput'));
+    const toggleBtn = doc.getElementById('wsModelFilterToggleBtn');
+    assert.equal(toggleBtn.classList.contains('rj-btn-link'), true);
+    assert.equal(toggleBtn.textContent, 'Show all');
+
+    const fetchBtn = doc.getElementById('wsFetchModelsBtn');
+    const fetchPromise = fetchBtn.click();
+    assert.equal(fetchBtn.classList.contains('is-spinning'), true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fetchBtn.classList.contains('is-spinning'), false);
+    assert.equal(toggleBtn.textContent, '1 rec \u00b7 Show all (2)');
+    toggleBtn.click();
+    assert.equal(toggleBtn.textContent, '2 loaded \u00b7 Recommended (1)');
+    assert.equal(doc.querySelectorAll('#wsModelSelectHost .custom-select-option').length, 2);
+    toggleBtn.click();
+    assert.equal(toggleBtn.textContent, '1 rec \u00b7 Show all (2)');
+    assert.equal(doc.querySelectorAll('#wsModelSelectHost .custom-select-option').length, 1);
+    void fetchPromise;
+
+    // 4. Toolbar + Add popover closes open CustomSelect, dismisses on outside click, and routes Add Files / Add Folder
+    const providerTrigger = doc.querySelector('#wsProviderSelectHost .custom-select-trigger');
+    providerTrigger.click();
+    assert.equal(doc.querySelector('#wsProviderSelectHost .custom-select').classList.contains('is-open'), true);
+    const addMenuBtn = doc.getElementById('wsAddMenuBtn');
+    const addPopover = doc.getElementById('wsAddPopover');
+    assert.equal(addPopover.hidden, true);
+    addMenuBtn.click();
+    assert.equal(addPopover.hidden, false);
+    assert.equal(doc.querySelector('#wsProviderSelectHost .custom-select').classList.contains('is-open'), false);
+
+    doc.body.click();
+    assert.equal(addPopover.hidden, true);
+
+    addMenuBtn.click();
+    doc.getElementById('wsAddFilesBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(filePickCalls, 1);
+    assert.equal(addPopover.hidden, true);
+
+    addMenuBtn.click();
+    doc.getElementById('wsAddFolderBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(folderPickCalls, 1);
+    assert.equal(inspectPayloads[0].recursive, false);
+    assert.equal(inspectPayloads[1].recursive, false);
+
+    // 5. CSV Settings hint, toggle hiding platforms, and mixed-format notice
+    assert.ok(boxes[4].textContent.includes('<Output Folder>/output_csv'));
+    assert.ok(doc.getElementById('wsCsvCompatNotice'));
+    assert.ok(doc.getElementById('wsCsvCompatNotice').textContent.includes('Shutterstock skips .svg'));
+    assert.equal(doc.getElementById('wsQuickPlatformsWrap').hidden, false);
+    doc.getElementById('wsAutoExportSwitch').click();
+    assert.equal(doc.getElementById('wsQuickPlatformsWrap').hidden, true);
+    assert.equal(doc.getElementById('wsCsvCompatNotice'), null);
+    doc.getElementById('wsAutoExportSwitch').click();
+    assert.equal(doc.getElementById('wsQuickPlatformsWrap').hidden, false);
+
+    // 6. Dual selection state machine: plain click highlight vs Ctrl+Click / Shift+Click / checkbox check & Delete (N)
+    const rows = () => doc.querySelectorAll('#wsQueueHost .hud-queue-row.has-checkbox');
+    assert.equal(rows().length, 3);
+    assert.equal(doc.getElementById('wsSelectionBar').hidden, true);
+
+    rows()[0].click();
+    assert.deepEqual(ctx.store.getState().workspace.selectedIds, ['path:C:\\In\\logo.svg']);
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, []);
+    assert.equal(rows()[0].classList.contains('is-selected'), true);
+    assert.equal(doc.getElementById('wsSelectionBar').hidden, true);
+
+    // Plain click active item again clears highlight
+    rows()[0].click();
+    assert.deepEqual(ctx.store.getState().workspace.selectedIds, []);
+    assert.equal(rows()[0].classList.contains('is-selected'), false);
+
+    // Plain click item 0 then Ctrl+Click item 2 promotes item 0 and checks both
+    rows()[0].click();
+    rows()[2].dispatchEvent({ type: 'click', ctrlKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().workspace.selectedIds, []);
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, ['path:C:\\In\\logo.svg', 'path:C:\\In\\clip.mp4']);
+    assert.equal(doc.getElementById('wsSelectionBar').hidden, false);
+    assert.equal(doc.getElementById('wsRemoveSelectedBtn').textContent.trim(), 'Delete (2)');
+    assert.equal(doc.getElementById('wsSelectAllBtn').textContent.trim(), 'Select All');
+
+    // Select All toggles to Deselect All then Clear resets
+    doc.getElementById('wsSelectAllBtn').click();
+    assert.equal(ctx.store.getState().workspace.checkedIds.length, 3);
+    assert.equal(doc.getElementById('wsSelectAllBtn').textContent.trim(), 'Deselect All');
+    doc.getElementById('wsSelectAllBtn').click();
+    assert.equal(ctx.store.getState().workspace.checkedIds.length, 0);
+    assert.equal(doc.getElementById('wsSelectionBar').hidden, true);
+
+    // Checkbox click + Shift+Click range checks in Grid view too
+    doc.getElementById('wsViewGridBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    const cards = () => doc.querySelectorAll('#wsQueueHost .studio-grid-card');
+    cards()[0].querySelector('[data-row-select]').click();
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, ['path:C:\\In\\logo.svg']);
+    cards()[1].dispatchEvent({ type: 'click', shiftKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, ['path:C:\\In\\logo.svg', 'path:C:\\In\\photo.jpg']);
+
+    // Delete (2) removes checked items cleanly
+    doc.getElementById('wsRemoveSelectedBtn').click();
+    assert.equal(ctx.store.getState().workspace.stagedFiles.length, 1);
+    assert.equal(ctx.store.getState().workspace.stagedFiles[0].filename, 'clip.mp4');
+    assert.equal(doc.getElementById('wsSelectionBar').hidden, true);
+
+    // 7. Start batch forces recursive=false, renders pixel-space .row-border-glow & live pipeline_step badges
+    doc.getElementById('wsStartBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(createPayloads[0].recursive, false);
+
+    const gridGlowSvg = doc.querySelector('#wsQueueHost .studio-grid-card.is-running .border-glow-svg');
+    assert.ok(gridGlowSvg);
+    assert.equal(gridGlowSvg.getAttribute('viewBox'), null);
+    assert.equal(gridGlowSvg.getAttribute('preserveAspectRatio'), null);
+    const gridRect = gridGlowSvg.querySelector('.glow-sharp');
+    assert.equal(gridRect.getAttribute('width'), '100%');
+    assert.equal(gridRect.getAttribute('height'), '100%');
+    assert.equal(gridRect.getAttribute('rx'), '8');
+
+    doc.getElementById('wsViewListBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    const listBadges = doc.querySelectorAll('#wsQueueHost .hud-queue-row .status-dot-badge').map((b) => b.textContent.trim());
+    assert.deepEqual(listBadges, ['Preparing', 'Generating', 'Ready']);
+
+    ctx.store.applyWsEvent({ type: 'item_update', job_id: 7, item_id: 71, status: 'running', pipeline_step: 'sanitize' });
+    ctx.store.applyWsEvent({ type: 'item_update', job_id: 7, item_id: 72, status: 'running', pipeline_step: 'embed_exif' });
+    const updatedBadges = doc.querySelectorAll('#wsQueueHost .hud-queue-row .status-dot-badge').map((b) => b.textContent.trim());
+    assert.deepEqual(updatedBadges, ['Formatting', 'Embedding', 'Ready']);
+
+    doc.querySelectorAll('#wsQueueHost .hud-queue-row')[1].dispatchEvent({ type: 'dblclick', bubbles: true });
+    assert.equal(doc.querySelector('#modalRoot .status-dot-badge').textContent.trim(), 'Embedding');
+    doc.getElementById('wsPreviewCloseBtn').click();
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
 test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, EXIF re-embed, synced emerald cards, and 423 retry modal', async () => {
   const dom = installDomGlobals();
   try {

@@ -602,6 +602,7 @@
   .field-group:has(.custom-select.is-open),
   .hud-section-box:has(.custom-select.is-open),
   .studio-toolbar:has(.custom-select.is-open),
+  .studio-toolbar:has(.rc-add-popover:not([hidden])),
   .modal-body:has(.custom-select.is-open),
   .item-modal-editor-pane:has(.custom-select.is-open) {
     position: relative;
@@ -1103,7 +1104,8 @@
     box-shadow: inset 2px 0 0 var(--accent-bright);
   }
 
-  .hud-queue-row.is-running {
+  .hud-queue-row.is-running,
+  .studio-grid-card.is-running {
     border-color: transparent;
     background: rgba(7, 145, 131, 0.05);
     box-shadow: 0 0 18px rgba(7, 145, 131, 0.24), inset 0 0 8px rgba(7, 145, 131, 0.05);

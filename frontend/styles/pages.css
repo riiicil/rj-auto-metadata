@@ -60,6 +60,10 @@
     min-width: 0;
   }
 
+  .studio-toolbar-group.toolbar-right {
+    margin-left: auto;
+  }
+
   .toolbar-sep {
     width: 1px;
     height: 18px;
@@ -183,6 +187,11 @@
   .gallery-card.is-checked {
     border-color: var(--accent-border);
     background: rgba(7, 145, 131, 0.06);
+  }
+
+  .studio-grid-card .row-border-glow {
+    inset: 0;
+    border-radius: var(--radius-lg);
   }
 
   .rc-clip-select-wrap {

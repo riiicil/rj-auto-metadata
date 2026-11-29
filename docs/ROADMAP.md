@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.13` `[COMPLETE]`, `5.14`-`5.16` `[PLANNED]`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.14` `[COMPLETE]`, `5.15`-`5.16` `[PLANNED]`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -154,9 +154,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Upgrade `CustomSelect` (single-open registry + `.dropup`/`.align-right`), align sidebar SVG icons, sync `validators.js`/`electron/src/main.ts` extensions & metadata helpers, update `state.js` dual selection & 5-accordion defaults, and add Addendum 5 shared CSS tokens/rules.
 - [x] Gate: `node --check`, Electron `typecheck` + `build`, and `node --test tests/frontend/*.test.mjs` pass + inline docs updated & committed.
 
-#### Sub-Phase 5.14 — `feat(ui): refine Workspace toolbar, selection, glow, and inspector` `[PLANNED]`
-- [ ] Remove `#wsProgressStrip` & `#wsRecursiveSwitch`, fix pixel-space `.row-border-glow`, align Curator `.toolbar-left`/`.toolbar-right` + `+ Add` popover + dual selection checkboxes, render live `pipeline_step` badges, and reorder/redesign 5 Inspector accordions (`Output Setting`, `AI Engine`, `Prompt & Length Bounds`, `Pipeline & Concurrency`, `CSV Settings`).
-- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.14 — `feat(ui): refine Workspace toolbar, selection, glow, and inspector` `[COMPLETE]`
+- [x] Remove `#wsProgressStrip` & `#wsRecursiveSwitch`, fix pixel-space `.row-border-glow`, align Curator `.toolbar-left`/`.toolbar-right` + `+ Add` popover + dual selection checkboxes, render live `pipeline_step` badges, and reorder/redesign 5 Inspector accordions (`Output Setting`, `AI Engine`, `Prompt & Length Bounds`, `Pipeline & Concurrency`, `CSV Settings`).
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.15 — `feat(ui): upgrade Results Gallery/CSV, split Studio modal, and Settings` `[PLANNED]`
 - [ ] Refine Results Gallery (`Grid | List` icons, horizontal `.rc-clip-card` `.view-list`, dual selection + `Delete (N)` vs `Delete Job`), Results CSV preview (`Action` header, filtered 6-platform schemas, `output_csv` default), split scrollable autosave Metadata Studio Modal (`Re-embed EXIF (Optional)`, 6-platform controls + searchable ISO 3166-1 alpha-2 country picker), and remove `123RF Country Code` from Settings.

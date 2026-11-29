@@ -40,7 +40,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
 
   const statusText = String(item.status || 'ready').toLowerCase();
   const isCompleted = statusText === 'completed';
-  const statusInfo = normalizeStatusBadge(statusText);
+  const statusInfo = normalizeStatusBadge(statusText, item.pipeline_step);
   const exifInfo = normalizeStatusBadge(item.exif_status || 'pending');
   const displayPath = item.output_path || item.source_path || item.path || '';
   const sizeText = Number(item.size_bytes) > 0 ? formatByteSize(item.size_bytes) : '-';

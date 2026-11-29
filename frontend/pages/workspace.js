@@ -14,7 +14,9 @@ import {
   EXPORT_PLATFORMS,
   MEDIA_EXTENSIONS,
   PRIORITY_PRESETS,
+  extractFileExtension,
   isActiveJobStatus,
+  isExtensionSupportedForPlatform,
   isTerminalJobStatus,
   normalizeStatusBadge,
   parseApiKeysInput,
@@ -71,9 +73,10 @@ export function mountWorkspacePage(container, ctx) {
   let activeProvider = draft.provider || 'Gemini';
   let keysMasked = true;
   let showAllModels = false;
+  const modelCatalogByProvider = {};
   let verifyResults = [];
   let aiBanner = null;
-  let lastClickedIdx = -1;
+  let lastAnchorIdx = -1;
   let stageErrorMsg = '';
   let lastJobSnapshotKey = '';
   let lastQueueRenderKey = '';
@@ -81,10 +84,11 @@ export function mountWorkspacePage(container, ctx) {
 
   const wsInit = initialState.workspace || {};
   let openSections = {
-    ai: wsInit.openSections?.ai ?? true,
     output: wsInit.openSections?.output ?? true,
+    ai: wsInit.openSections?.ai ?? true,
+    prompt: wsInit.openSections?.prompt ?? false,
     pipeline: wsInit.openSections?.pipeline ?? false,
-    prompt: wsInit.openSections?.prompt ?? false
+    csv: wsInit.openSections?.csv ?? false
   };
 
   container.innerHTML = `
@@ -92,26 +96,17 @@ export function mountWorkspacePage(container, ctx) {
       <div class="workspace-layout">
         <div class="workspace-left" id="wsLeftDropArea">
           <div class="studio-toolbar">
-            <div class="studio-toolbar-group" style="flex-wrap:wrap;">
-              <button type="button" class="btn btn--sm" id="wsAddFilesBtn">
-                ${renderIcon('filePlus')}<span>Add Files</span>
-              </button>
-              <button type="button" class="btn btn--sm" id="wsAddFolderBtn">
-                ${renderIcon('folderPlus')}<span>Add Folder</span>
-              </button>
-              <div id="wsRecursiveHost"></div>
+            <div class="studio-toolbar-group toolbar-left">
               <div class="rc-studio-selection-bar" id="wsSelectionBar" hidden>
-                <span class="toolbar-sep" aria-hidden="true"></span>
-                <span class="badge badge--teal tabular-nums" id="wsSelectedCountBadge">0 selected</span>
-                <button type="button" class="btn btn--sm btn--ghost" id="wsSelectAllBtn">All</button>
-                <button type="button" class="btn btn--sm btn--ghost" id="wsClearSelectionBtn">Clear</button>
+                <button type="button" class="btn btn--sm btn--ghost" id="wsSelectAllBtn">Select All</button>
                 <button type="button" class="btn btn--sm btn--danger" id="wsRemoveSelectedBtn">
-                  ${renderIcon('trash')}<span>Remove</span>
+                  ${renderIcon('trash')}<span>Delete (0)</span>
                 </button>
+                <button type="button" class="btn btn--sm btn--ghost" id="wsClearSelectionBtn">Clear</button>
               </div>
             </div>
 
-            <div class="studio-toolbar-group">
+            <div class="studio-toolbar-group toolbar-right">
               <div class="rc-search-wrap" style="width:175px;">
                 ${renderIcon('search')}
                 <input
@@ -130,18 +125,60 @@ export function mountWorkspacePage(container, ctx) {
                   ${renderIcon('grid')}
                 </button>
               </div>
+              <div class="rc-add-menu-wrap" id="wsAddMenuWrap">
+                <button
+                  type="button"
+                  class="btn btn--sm btn--primary"
+                  id="wsAddMenuBtn"
+                  title="Add files or folders"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                >
+                  ${renderIcon('plus')}<span>Add</span>
+                </button>
+                <div class="rc-add-popover" id="wsAddPopover" role="menu" hidden>
+                  <button type="button" class="rc-add-popover-item" id="wsAddFilesBtn" role="menuitem">
+                    ${renderIcon('filePlus')}<span>Add Files</span>
+                  </button>
+                  <button type="button" class="rc-add-popover-item" id="wsAddFolderBtn" role="menuitem">
+                    ${renderIcon('folderPlus')}<span>Add Folder</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
           <div class="studio-stage-body" id="wsStageBody">
             <div id="wsPreflightBannerHost"></div>
-            <div id="wsProgressStrip" hidden></div>
             <div id="wsQueueHost" style="flex:1;display:flex;flex-direction:column;"></div>
           </div>
         </div>
 
         <aside class="workspace-inspector" id="wsInspector">
           <div class="hud-sidebar-scroll">
+          <div class="hud-section-box ${openSections.output ? 'is-open' : ''}" data-section="output">
+            <button type="button" class="hud-section-header" data-toggle-section="output">
+              <div class="hud-section-title-wrap">
+                ${renderIcon('folderOpen')}
+                <span class="eyebrow-label">Output Setting</span>
+              </div>
+              <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
+            </button>
+            <div class="hud-section-body">
+              <div class="field-group">
+                <label class="field-label" for="wsOutputDirInput">
+                  <span>Output Folder</span>
+                  <span class="field-hint">Required</span>
+                </label>
+                <div class="path-row">
+                  <input type="text" class="input-control" id="wsOutputDirInput" placeholder="Select output directory..." />
+                  <button type="button" class="btn btn--sm btn--icon" id="wsBrowseOutputBtn" title="Browse output folder">${renderIcon('folder')}</button>
+                  <button type="button" class="btn btn--sm btn--icon" id="wsOpenOutputBtn" title="Open output folder">${renderIcon('folderOpen')}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="hud-section-box ${openSections.ai ? 'is-open' : ''}" data-section="ai">
             <button type="button" class="hud-section-header" data-toggle-section="ai">
               <div class="hud-section-title-wrap">
@@ -153,22 +190,21 @@ export function mountWorkspacePage(container, ctx) {
             <div class="hud-section-body">
               <div id="wsAiBannerHost"></div>
 
-              <div class="field-group">
-                <span class="field-label">Provider Preset</span>
-                <div id="wsProviderSelectHost"></div>
-              </div>
+              <div class="settings-two-col">
+                <div class="field-group">
+                  <span class="field-label">Provider Preset</span>
+                  <div id="wsProviderSelectHost"></div>
+                </div>
 
-              <div class="field-group">
-                <label class="field-label" for="wsCustomUrlInput">
-                  <span>Endpoint Base URL</span>
-                  <span class="field-hint" id="wsEndpointModeHint">Preset</span>
-                </label>
-                <input
-                  type="text"
-                  class="input-control"
-                  id="wsCustomUrlInput"
-                  placeholder="https://api.example.com/v1"
-                />
+                <div class="field-group">
+                  <label class="field-label" for="wsCustomUrlInput">Endpoint Base URL</label>
+                  <input
+                    type="text"
+                    class="input-control"
+                    id="wsCustomUrlInput"
+                    placeholder="https://api.example.com/v1"
+                  />
+                </div>
               </div>
 
               <div class="field-group">
@@ -194,72 +230,21 @@ export function mountWorkspacePage(container, ctx) {
 
               <div class="field-group">
                 <div class="field-label">
-                  <span>Vision Model</span>
-                  <button type="button" class="btn btn--sm" id="wsFetchModelsBtn">${renderIcon('sparkles')}<span>Fetch</span></button>
+                  <span>Select Model</span>
+                  <button type="button" class="rj-btn-link tabular-nums" id="wsModelFilterToggleBtn">Show all</button>
                 </div>
-                <div id="wsModelFilterHost"></div>
-                <div id="wsModelSelectHost"></div>
-                <span class="field-hint" id="wsModelStatsHint">No models loaded yet. Click Fetch after setting keys.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="hud-section-box ${openSections.output ? 'is-open' : ''}" data-section="output">
-            <button type="button" class="hud-section-header" data-toggle-section="output">
-              <div class="hud-section-title-wrap">
-                ${renderIcon('folderOpen')}
-                <span class="eyebrow-label">Output & Export</span>
-              </div>
-              <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
-            </button>
-            <div class="hud-section-body">
-              <div class="field-group">
-                <label class="field-label" for="wsOutputDirInput">
-                  <span>Output Destination Folder</span>
-                  <span class="field-hint">Required</span>
-                </label>
-                <div class="path-row">
-                  <input type="text" class="input-control" id="wsOutputDirInput" placeholder="Select output directory..." />
-                  <button type="button" class="btn btn--sm btn--icon" id="wsBrowseOutputBtn" title="Browse output folder">${renderIcon('folder')}</button>
-                  <button type="button" class="btn btn--sm btn--icon" id="wsOpenOutputBtn" title="Open output folder">${renderIcon('folderOpen')}</button>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <div id="wsModelSelectHost" style="flex:1;min-width:0;"></div>
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--icon"
+                    id="wsFetchModelsBtn"
+                    title="Fetch / Refresh models"
+                    aria-label="Fetch or refresh models"
+                    style="height:32px;width:32px;flex-shrink:0;"
+                  >${renderIcon('refreshCw')}</button>
                 </div>
-              </div>
-
-              <div id="wsAutoExportSwitchHost"></div>
-
-              <div class="field-group" id="wsQuickPlatformsWrap">
-                <div class="field-label">
-                  <span>Synced CSV Platforms</span>
-                  <span class="tabular-nums" id="wsQuickPlatformsCount">6/6</span>
-                </div>
-                <div class="platform-quick-grid" id="wsQuickPlatformsHost"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="hud-section-box ${openSections.pipeline ? 'is-open' : ''}" data-section="pipeline">
-            <button type="button" class="hud-section-header" data-toggle-section="pipeline">
-              <div class="hud-section-title-wrap">
-                ${renderIcon('sliders')}
-                <span class="eyebrow-label">Pipeline & Concurrency</span>
-              </div>
-              <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
-            </button>
-            <div class="hud-section-body">
-              <div class="settings-two-col">
-                <div class="field-group">
-                  <span class="field-label">Workers (1-32)</span>
-                  <div id="wsWorkersHost"></div>
-                </div>
-                <div class="field-group">
-                  <span class="field-label">Delay (s)</span>
-                  <div id="wsDelayHost"></div>
-                </div>
-              </div>
-              <div id="wsPipelineSwitchesHost" style="display:flex;flex-direction:column;gap:4px;"></div>
-              <div class="banner banner--warning" id="wsMoveOriginalsWarning" hidden>
-                ${renderIcon('alertTriangle')}
-                <span>Opt-in destructive cleanup enabled: originals are removed only after copy, EXIF, DB, and CSV verification succeed.</span>
+                <span class="field-hint" id="wsModelStatsHint">No models loaded yet. Click refresh after setting keys.</span>
               </div>
             </div>
           </div>
@@ -313,6 +298,51 @@ export function mountWorkspacePage(container, ctx) {
               </div>
             </div>
           </div>
+
+          <div class="hud-section-box ${openSections.pipeline ? 'is-open' : ''}" data-section="pipeline">
+            <button type="button" class="hud-section-header" data-toggle-section="pipeline">
+              <div class="hud-section-title-wrap">
+                ${renderIcon('sliders')}
+                <span class="eyebrow-label">Pipeline & Concurrency</span>
+              </div>
+              <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
+            </button>
+            <div class="hud-section-body">
+              <div class="settings-two-col">
+                <div class="field-group">
+                  <span class="field-label">Workers (1-32)</span>
+                  <div id="wsWorkersHost"></div>
+                </div>
+                <div class="field-group">
+                  <span class="field-label">Delay (s)</span>
+                  <div id="wsDelayHost"></div>
+                </div>
+              </div>
+              <div id="wsPipelineSwitchesHost" style="display:flex;flex-direction:column;gap:4px;"></div>
+              <div class="banner banner--warning" id="wsMoveOriginalsWarning" hidden>
+                ${renderIcon('alertTriangle')}
+                <span>Opt-in destructive cleanup enabled: originals are removed only after copy, EXIF, DB, and CSV verification succeed.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-section-box ${openSections.csv ? 'is-open' : ''}" data-section="csv">
+            <button type="button" class="hud-section-header" data-toggle-section="csv">
+              <div class="hud-section-title-wrap">
+                ${renderIcon('table')}
+                <span class="eyebrow-label">CSV Settings</span>
+              </div>
+              <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
+            </button>
+            <div class="hud-section-body">
+              <span class="field-hint">Auto-saves CSVs into &lt;Output Folder&gt;/output_csv</span>
+              <div id="wsAutoExportSwitchHost"></div>
+              <div class="field-group" id="wsQuickPlatformsWrap" ${draft.auto_export_csv === false ? 'hidden' : ''}>
+                <div class="platform-quick-grid" id="wsQuickPlatformsHost"></div>
+              </div>
+              <div id="wsCsvCompatNoticeHost"></div>
+            </div>
+          </div>
           </div>
         </aside>
       </div>
@@ -334,13 +364,18 @@ export function mountWorkspacePage(container, ctx) {
   `;
 
   const leftDropArea = container.querySelector('#wsLeftDropArea');
+  const addMenuWrap = container.querySelector('#wsAddMenuWrap');
+  const addMenuBtn = container.querySelector('#wsAddMenuBtn');
+  const addPopover = container.querySelector('#wsAddPopover');
   const searchInputEl = container.querySelector('#wsSearchInput');
   const customUrlInput = container.querySelector('#wsCustomUrlInput');
-  const endpointHint = container.querySelector('#wsEndpointModeHint');
   const apiKeysInput = container.querySelector('#wsApiKeysInput');
   const toggleKeysMaskBtn = container.querySelector('#wsToggleKeysMaskBtn');
+  const modelFilterToggleBtn = container.querySelector('#wsModelFilterToggleBtn');
+  const fetchModelsBtn = container.querySelector('#wsFetchModelsBtn');
   const modelStatsHint = container.querySelector('#wsModelStatsHint');
   const outputDirEl = container.querySelector('#wsOutputDirInput');
+  const quickPlatformsWrap = container.querySelector('#wsQuickPlatformsWrap');
   const hintInputEl = container.querySelector('#wsHintInput');
   const injectKwInputEl = container.querySelector('#wsInjectKwInput');
   const customInstrEl = container.querySelector('#wsCustomInstrInput');
@@ -477,39 +512,16 @@ export function mountWorkspacePage(container, ctx) {
   });
   cleanupFns.push(() => modelSelect.destroy());
 
-  const modelFilterControl = mountSegmentedControl(container.querySelector('#wsModelFilterHost'), {
-    id: 'wsModelFilterSegmented',
-    items: [
-      { value: 'recommended', label: 'Show recommended' },
-      { value: 'all', label: 'Show all' }
-    ],
-    value: showAllModels ? 'all' : 'recommended',
-    onChange: (mode) => {
-      showAllModels = mode === 'all';
-    }
-  });
-  cleanupFns.push(() => modelFilterControl.destroy());
-
-  const recursiveSwitch = mountSwitch(container.querySelector('#wsRecursiveHost'), {
-    id: 'wsRecursiveSwitch',
-    label: 'Recursive',
-    checked: Boolean(wsInit.recursive),
-    onChange: (checked) => {
-      store.patchWorkspace({ recursive: checked });
-      const sources = store.getState().workspace?.sourcePaths || [];
-      if (sources.length > 0 && !store.getState().activeJob) {
-        void inspectAndStageSources(sources, { recursiveOverride: checked });
-      }
-    }
-  });
-  cleanupFns.push(() => recursiveSwitch.destroy());
-
   const autoExportSwitch = mountSwitch(container.querySelector('#wsAutoExportSwitchHost'), {
     id: 'wsAutoExportSwitch',
     label: 'Auto-Export CSV on Finish',
     checked: Boolean(draft.auto_export_csv ?? true),
     onChange: (checked) => {
       draft.auto_export_csv = checked;
+      if (quickPlatformsWrap) {
+        quickPlatformsWrap.hidden = !checked;
+      }
+      renderCsvCompatNotice(store.getState());
       void persistSettingPatch({ auto_export_csv: checked });
     }
   });
@@ -735,6 +747,20 @@ export function mountWorkspacePage(container, ctx) {
   });
   cleanupFns.push(() => priorityControl.destroy());
 
+  function updateModelFilterToggleUi() {
+    if (!modelFilterToggleBtn) {
+      return;
+    }
+    const cat = modelCatalogByProvider[activeProvider];
+    if (cat) {
+      modelFilterToggleBtn.textContent = showAllModels
+        ? `${cat.totalCount} loaded \u00b7 Recommended (${cat.recommendedCount})`
+        : `${cat.recommendedCount} rec \u00b7 Show all (${cat.totalCount})`;
+    } else {
+      modelFilterToggleBtn.textContent = showAllModels ? 'Recommended' : 'Show all';
+    }
+  }
+
   function hydrateProviderUi(providerName) {
     const meta = findProviderMeta(providerName);
     const isCustom = Boolean(meta?.is_custom || String(providerName).toLowerCase() === 'custom');
@@ -743,9 +769,7 @@ export function mountWorkspacePage(container, ctx) {
       customUrlInput.value = isCustom
         ? draft.custom_base_url || meta?.base_url || ''
         : meta?.base_url || '';
-    }
-    if (endpointHint) {
-      endpointHint.textContent = isCustom ? 'Editable URL' : 'Preset URL';
+      customUrlInput.title = isCustom ? 'Editable custom endpoint URL' : 'Preset endpoint URL';
     }
 
     const keys = draft.api_keys_by_provider?.[providerName] || [];
@@ -753,7 +777,10 @@ export function mountWorkspacePage(container, ctx) {
       apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
     }
 
-    const cachedModels = draft.models_by_provider?.[providerName] || [];
+    const cat = modelCatalogByProvider[providerName];
+    const cachedModels = cat
+      ? (showAllModels ? cat.all : cat.recommended)
+      : (draft.models_by_provider?.[providerName] || []);
     const selectedModel =
       draft.selected_model_by_provider?.[providerName] ||
       (draft.provider === providerName ? draft.model : '') ||
@@ -768,21 +795,81 @@ export function mountWorkspacePage(container, ctx) {
     modelSelect.setValue(selectedModel, true);
 
     if (modelStatsHint) {
-      modelStatsHint.textContent =
-        items.length > 0
-          ? `${items.length} model(s) ready for ${providerName}`
-          : `No models loaded for ${providerName}. Click Fetch.`;
+      if (cat) {
+        modelStatsHint.textContent = `Showing ${cachedModels.length} of ${cat.totalCount} models (${cat.recommendedCount} recommended)`;
+      } else {
+        modelStatsHint.textContent =
+          items.length > 0
+            ? `${items.length} model(s) ready for ${providerName}`
+            : `No models loaded for ${providerName}. Click refresh.`;
+      }
     }
+    updateModelFilterToggleUi();
+  }
+
+  function renderCsvCompatNotice(state) {
+    const noticeHost = container.querySelector('#wsCsvCompatNoticeHost');
+    if (!noticeHost) {
+      return;
+    }
+    const autoExportEnabled = Boolean(draft.auto_export_csv ?? true);
+    if (!autoExportEnabled) {
+      noticeHost.innerHTML = '';
+      return;
+    }
+    const records = getActiveQueueRecords(state);
+    if (records.length === 0) {
+      noticeHost.innerHTML = '';
+      return;
+    }
+    const activePlatforms = Array.isArray(draft.csv_export_platforms)
+      ? draft.csv_export_platforms
+      : [];
+    if (activePlatforms.length === 0) {
+      noticeHost.innerHTML = '';
+      return;
+    }
+
+    const queuedExts = Array.from(
+      new Set(
+        records
+          .map((item) =>
+            extractFileExtension(item.extension || item.filename || item.source_path || item.path || '')
+          )
+          .filter(Boolean)
+      )
+    );
+    if (queuedExts.length === 0) {
+      noticeHost.innerHTML = '';
+      return;
+    }
+
+    const warnings = [];
+    for (const platId of activePlatforms) {
+      const unsupported = queuedExts.filter((ext) => !isExtensionSupportedForPlatform(platId, ext));
+      if (unsupported.length > 0) {
+        const label = EXPORT_PLATFORMS.find((p) => p.id === platId)?.label || platId;
+        warnings.push(`${label} skips ${unsupported.join(', ')}`);
+      }
+    }
+
+    if (warnings.length === 0) {
+      noticeHost.innerHTML = '';
+      return;
+    }
+
+    noticeHost.innerHTML = `
+      <div class="banner banner--info" id="wsCsvCompatNotice">
+        ${renderIcon('info')}
+        <span>Format compatibility: ${escapeHtml(warnings.join('; '))}.</span>
+      </div>
+    `;
   }
 
   function renderQuickPlatforms() {
     const host = container.querySelector('#wsQuickPlatformsHost');
-    const countEl = container.querySelector('#wsQuickPlatformsCount');
     const activeSet = new Set(draft.csv_export_platforms || EXPORT_PLATFORMS.map((p) => p.id));
 
-    if (countEl) {
-      countEl.textContent = `${activeSet.size}/${EXPORT_PLATFORMS.length}`;
-    }
     if (!host) {
       return;
     }
@@ -818,6 +905,7 @@ export function mountWorkspacePage(container, ctx) {
         const nextList = EXPORT_PLATFORMS.map((p) => p.id).filter((id) => nextSet.has(id));
         draft.csv_export_platforms = nextList;
         renderQuickPlatforms();
+        renderCsvCompatNotice(store.getState());
         void persistSettingPatch({ csv_export_platforms: nextList });
       });
     });
@@ -833,8 +921,13 @@ export function mountWorkspacePage(container, ctx) {
     if (outputDirEl && document.activeElement !== outputDirEl) {
       outputDirEl.value = draft.output_dir || '';
     }
-    autoExportSwitch.setChecked(Boolean(draft.auto_export_csv ?? true), true);
+    const autoExportEnabled = Boolean(draft.auto_export_csv ?? true);
+    autoExportSwitch.setChecked(autoExportEnabled, true);
+    if (quickPlatformsWrap) {
+      quickPlatformsWrap.hidden = !autoExportEnabled;
+    }
     renderQuickPlatforms();
+    renderCsvCompatNotice(store.getState());
 
     steppers.workers.setValue(draft.workers, true);
     steppers.delay.setValue(draft.delay, true);
@@ -947,99 +1040,83 @@ export function mountWorkspacePage(container, ctx) {
 
   function syncSelectionUi(state) {
     const selectedSet = new Set(state.workspace?.selectedIds || []);
+    const checkedSet = new Set(state.workspace?.checkedIds || []);
+    const filtered = getFilteredRecords(state);
+    const filteredKeys = filtered.map((it, idx) => getQueueItemKey(it, idx));
+    const allFilteredChecked =
+      filteredKeys.length > 0 && filteredKeys.every((key) => checkedSet.has(key));
+
     const bar = container.querySelector('#wsSelectionBar');
-    const badge = container.querySelector('#wsSelectedCountBadge');
+    const selectAllBtn = container.querySelector('#wsSelectAllBtn');
     const removeBtn = container.querySelector('#wsRemoveSelectedBtn');
     const hasJob = Boolean(state.activeJob);
 
     if (bar) {
-      bar.hidden = selectedSet.size === 0;
+      bar.hidden = checkedSet.size === 0;
     }
-    if (badge) {
-      badge.textContent = `${selectedSet.size} selected`;
+    if (selectAllBtn) {
+      selectAllBtn.textContent = allFilteredChecked ? 'Deselect All' : 'Select All';
     }
     if (removeBtn) {
       removeBtn.hidden = hasJob;
+      removeBtn.innerHTML = `${renderIcon('trash')}<span>Delete (${checkedSet.size})</span>`;
     }
 
     container.querySelectorAll('#wsQueueHost [data-item-key]').forEach((el) => {
-      el.classList.toggle('is-selected', selectedSet.has(el.dataset.itemKey));
+      const key = el.dataset.itemKey;
+      const isChecked = checkedSet.has(key);
+      el.classList.toggle('is-selected', selectedSet.has(key));
+      el.classList.toggle('is-checked', isChecked);
+      const cb = el.querySelector('[data-row-select]');
+      if (cb) {
+        cb.checked = isChecked;
+      }
     });
   }
 
-  function renderPreflightAndProgress(state) {
+  function renderPreflightBanners(state) {
     const preflightHost = container.querySelector('#wsPreflightBannerHost');
-    const progressStrip = container.querySelector('#wsProgressStrip');
     const inspection = state.workspace?.inspection;
-
-    if (preflightHost) {
-      const banners = [];
-      if (stageErrorMsg) {
-        banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(stageErrorMsg)}</span></div>`);
-      }
-      if (inspection) {
-        for (const err of inspection.errors || []) {
-          banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(err)}</span></div>`);
-        }
-        for (const warn of inspection.warnings || []) {
-          const isToolWarn = /exiftool|ghostscript|ffmpeg|settings/i.test(warn);
-          banners.push(
-            `<div class="banner banner--warning">${renderIcon('alertTriangle')}<span style="flex:1;">${escapeHtml(warn)}</span>${
-              isToolWarn
-                ? '<button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button>'
-                : ''
-            }</div>`
-          );
-        }
-      }
-      preflightHost.innerHTML = banners.join('');
-      preflightHost.querySelectorAll('.ws-open-settings-tools').forEach((btn) => {
-        btn.addEventListener('click', () => router.navigate('settings'));
-      });
-    }
-
     const job = state.activeJob;
-    if (progressStrip) {
-      if (!job && !state.circuitBreaker) {
-        progressStrip.hidden = true;
-        progressStrip.innerHTML = '';
-        return;
-      }
-      progressStrip.hidden = false;
-      const total = Number(job?.total_items ?? 0);
-      const completed = Number(job?.completed_items ?? 0);
-      const failed = Number(job?.failed_items ?? 0);
-      const skipped = Number(job?.skipped_items ?? 0);
-      const cancelled = Number(job?.cancelled_items ?? 0);
-      const done = completed + failed + skipped + cancelled;
-      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-      const badge = normalizeStatusBadge(job?.status || 'idle');
-      const cb = state.circuitBreaker;
+    const cb = state.circuitBreaker;
 
-      progressStrip.innerHTML = `
-        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="eyebrow-label">Batch Progress</span>
-              <span class="status-dot-badge status-dot-badge--${badge.tone}">${escapeHtml(badge.label)}</span>
-            </div>
-            <span class="mono tabular-nums" style="font-size:11.5px;color:var(--text-secondary);">
-              ${done}/${total} (${pct}%) - OK:${completed}${failed > 0 ? ` Fail:${failed}` : ''}${cancelled > 0 ? ` Cancel:${cancelled}` : ''}
-            </span>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" style="width:${pct}%;"></div>
-          </div>
-          ${
-            cb
-              ? `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span><strong>${cb.fatal ? 'Fatal Stop' : 'Circuit Breaker'}</strong>: ${escapeHtml(cb.reason || '')}</span></div>`
-              : job?.error_message && (job.status === 'failed' || job.status === 'aborted')
-                ? `<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(job.error_message)}</span></div>`
-                : ''
-          }
-        </div>
-      `;
+    if (!preflightHost) {
+      return;
     }
+
+    const banners = [];
+    if (stageErrorMsg) {
+      banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(stageErrorMsg)}</span></div>`);
+    }
+    if (inspection) {
+      for (const err of inspection.errors || []) {
+        banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(err)}</span></div>`);
+      }
+      for (const warn of inspection.warnings || []) {
+        const isToolWarn = /exiftool|ghostscript|ffmpeg|settings/i.test(warn);
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<span style="flex:1;">${escapeHtml(warn)}</span>${
+            isToolWarn
+              ? '<button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button>'
+              : ''
+          }</div>`
+        );
+      }
+    }
+    if (cb) {
+      banners.push(
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span><strong>${cb.fatal ? 'Fatal Stop' : 'Circuit Breaker'}</strong>: ${escapeHtml(cb.reason || '')}</span></div>`
+      );
+    } else if (job?.error_message && (job.status === 'failed' || job.status === 'aborted')) {
+      banners.push(
+        `<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(job.error_message)}</span></div>`
+      );
+    }
+
+    preflightHost.innerHTML = banners.join('');
+    preflightHost.querySelectorAll('.ws-open-settings-tools').forEach((btn) => {
+      btn.addEventListener('click', () => router.navigate('settings'));
+    });
   }
 
   function renderQueueStage(state) {
@@ -1057,6 +1134,7 @@ export function mountWorkspacePage(container, ctx) {
     const allRecords = getActiveQueueRecords(state);
     const filtered = getFilteredRecords(state);
     const selectedSet = new Set(state.workspace?.selectedIds || []);
+    const checkedSet = new Set(state.workspace?.checkedIds || []);
 
     const renderSig = JSON.stringify({
       viewMode,
@@ -1065,6 +1143,7 @@ export function mountWorkspacePage(container, ctx) {
       items: filtered.map((it, i) => [
         getQueueItemKey(it, i),
         it.status,
+        it.pipeline_step || '',
         it.exif_status,
         it.title,
         it.error_message
@@ -1085,7 +1164,7 @@ export function mountWorkspacePage(container, ctx) {
             </div>
             <div style="display:flex;flex-direction:column;gap:4px;">
               <strong style="font-size:13.5px;color:var(--text-primary);">Drop files or folders here</strong>
-              <span class="field-hint">Mix individual assets or multiple folders from any path, or click Add Files / Add Folder above.</span>
+              <span class="field-hint">Mix individual assets or multiple folders from any path, or use + Add above.</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
               <button type="button" class="btn btn--sm btn--primary" id="wsDropAddFilesBtn">${renderIcon('filePlus')}<span>Choose Files</span></button>
@@ -1117,9 +1196,9 @@ export function mountWorkspacePage(container, ctx) {
 
     const buildGlowHtml = () => `
       <div class="row-border-glow" aria-hidden="true">
-        <svg class="border-glow-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
-          <rect class="glow-outline glow-blur" x="1" y="1" width="98" height="98" rx="4" pathLength="100"></rect>
-          <rect class="glow-outline glow-sharp" x="1" y="1" width="98" height="98" rx="4" pathLength="100"></rect>
+        <svg class="border-glow-svg" aria-hidden="true">
+          <rect class="glow-outline glow-blur" width="100%" height="100%" fill="none" pathLength="100" rx="8" ry="8"></rect>
+          <rect class="glow-outline glow-sharp" width="100%" height="100%" fill="none" pathLength="100" rx="8" ry="8"></rect>
         </svg>
       </div>
     `;
@@ -1130,14 +1209,27 @@ export function mountWorkspacePage(container, ctx) {
           const itemKey = getQueueItemKey(item, idx);
           const status = String(item.status || 'ready').toLowerCase();
           const isRunning = status === 'running';
-          const stBadge = normalizeStatusBadge(status);
+          const stBadge = normalizeStatusBadge(status, item.pipeline_step);
           const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
-          const selectedCls = selectedSet.has(itemKey) ? 'is-selected' : '';
+          const isSelected = selectedSet.has(itemKey);
+          const isChecked = checkedSet.has(itemKey);
+          const selectedCls = isSelected ? 'is-selected' : '';
+          const checkedCls = isChecked ? 'is-checked' : '';
           const runningCls = isRunning ? 'is-running' : '';
           const glowSvg = isRunning ? buildGlowHtml() : '';
           return `
-            <div class="studio-grid-card ${selectedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
+            <div class="studio-grid-card ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
               ${glowSvg}
+              <div class="rc-clip-select-wrap">
+                <input
+                  type="checkbox"
+                  class="rj-checkbox"
+                  data-row-select="1"
+                  data-item-key="${escapeHtml(itemKey)}"
+                  aria-label="Select ${escapeHtml(item.filename || 'item')}"
+                  ${isChecked ? 'checked' : ''}
+                />
+              </div>
               <div class="gallery-thumb" data-thumb-key="${escapeHtml(itemKey)}" data-item-idx="${idx}">
                 ${getMediaFallbackIcon(item.media_type)}
               </div>
@@ -1164,9 +1256,12 @@ export function mountWorkspacePage(container, ctx) {
           const itemKey = getQueueItemKey(item, idx);
           const status = String(item.status || 'ready').toLowerCase();
           const isRunning = status === 'running';
-          const stBadge = normalizeStatusBadge(status);
+          const stBadge = normalizeStatusBadge(status, item.pipeline_step);
           const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
-          const selectedCls = selectedSet.has(itemKey) ? 'is-selected' : '';
+          const isSelected = selectedSet.has(itemKey);
+          const isChecked = checkedSet.has(itemKey);
+          const selectedCls = isSelected ? 'is-selected' : '';
+          const checkedCls = isChecked ? 'is-checked' : '';
           const runningCls = isRunning ? 'is-running' : '';
           const glowSvg = isRunning ? buildGlowHtml() : '';
           const subLine =
@@ -1174,8 +1269,16 @@ export function mountWorkspacePage(container, ctx) {
           const sizeStr = Number(item.size_bytes) > 0 ? formatByteSize(item.size_bytes) : item.extension || '';
 
           return `
-            <div class="hud-queue-row ${selectedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
+            <div class="hud-queue-row has-checkbox ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
               ${glowSvg}
+              <input
+                type="checkbox"
+                class="rj-checkbox"
+                data-row-select="1"
+                data-item-key="${escapeHtml(itemKey)}"
+                aria-label="Select ${escapeHtml(item.filename || 'item')}"
+                ${isChecked ? 'checked' : ''}
+              />
               <div class="studio-thumb" data-thumb-key="${escapeHtml(itemKey)}" data-item-idx="${idx}">
                 ${getMediaFallbackIcon(item.media_type)}
               </div>
@@ -1204,42 +1307,127 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     queueHost.querySelectorAll('[data-item-idx]').forEach((rowEl) => {
-      rowEl.addEventListener('click', (evt) => {
-        const idx = Number(rowEl.dataset.itemIdx);
-        const itemKey = rowEl.dataset.itemKey;
+      const idx = Number(rowEl.dataset.itemIdx);
+      const itemKey = rowEl.dataset.itemKey;
+      const checkbox = rowEl.querySelector('[data-row-select]');
+      const selectWrap = rowEl.querySelector('.rc-clip-select-wrap');
+
+      selectWrap?.addEventListener('click', (evt) => {
+        if (evt.target !== checkbox) {
+          evt.stopPropagation();
+          checkbox?.click();
+        }
+      });
+
+      checkbox?.addEventListener('click', (evt) => {
+        evt.stopPropagation();
         if (!itemKey) {
           return;
         }
-        const currentSel = new Set(store.getState().workspace?.selectedIds || []);
-        if (evt.shiftKey && lastClickedIdx >= 0) {
-          const start = Math.min(lastClickedIdx, idx);
-          const end = Math.max(lastClickedIdx, idx);
-          if (!evt.ctrlKey && !evt.metaKey) {
-            currentSel.clear();
-          }
+        const currentChecked = new Set(store.getState().workspace?.checkedIds || []);
+        if (evt.shiftKey && lastAnchorIdx >= 0) {
+          const start = Math.min(lastAnchorIdx, idx);
+          const end = Math.max(lastAnchorIdx, idx);
           for (let i = start; i <= end; i += 1) {
             const target = filtered[i];
             if (target) {
-              currentSel.add(getQueueItemKey(target, i));
+              currentChecked.add(getQueueItemKey(target, i));
             }
           }
-        } else if (evt.ctrlKey || evt.metaKey) {
-          if (currentSel.has(itemKey)) {
-            currentSel.delete(itemKey);
-          } else {
-            currentSel.add(itemKey);
-          }
-          lastClickedIdx = idx;
+        } else if (currentChecked.has(itemKey)) {
+          currentChecked.delete(itemKey);
         } else {
-          currentSel.clear();
-          currentSel.add(itemKey);
-          lastClickedIdx = idx;
+          currentChecked.add(itemKey);
         }
-        store.patchWorkspace({ selectedIds: Array.from(currentSel) });
+        lastAnchorIdx = idx;
+        store.patchWorkspace({
+          checkedIds: Array.from(currentChecked),
+          selectedIds: []
+        });
       });
 
-      rowEl.addEventListener('dblclick', () => {
-        const idx = Number(rowEl.dataset.itemIdx);
+      rowEl.addEventListener('click', (evt) => {
+        if (!itemKey || evt.target?.closest?.('[data-row-select], .rc-clip-select-wrap')) {
+          return;
+        }
+        const ws = store.getState().workspace || {};
+        const currentSelected = new Set(ws.selectedIds || []);
+        const currentChecked = new Set(ws.checkedIds || []);
+
+        if (evt.shiftKey) {
+          let anchor = lastAnchorIdx;
+          if (anchor < 0) {
+            const activeKey = ws.selectedIds?.[0];
+            anchor = activeKey
+              ? filtered.findIndex((it, i) => getQueueItemKey(it, i) === activeKey)
+              : -1;
+          }
+          if (anchor < 0) {
+            anchor = idx;
+          }
+          const start = Math.min(anchor, idx);
+          const end = Math.max(anchor, idx);
+          for (let i = start; i <= end; i += 1) {
+            const target = filtered[i];
+            if (target) {
+              currentChecked.add(getQueueItemKey(target, i));
+            }
+          }
+          lastAnchorIdx = idx;
+          store.patchWorkspace({
+            checkedIds: Array.from(currentChecked),
+            selectedIds: []
+          });
+          return;
+        }
+
+        if (evt.ctrlKey || evt.metaKey) {
+          const nextChecked = new Set(currentChecked);
+          for (const key of currentSelected) {
+            if (key !== itemKey) {
+              nextChecked.add(key);
+            }
+          }
+          if (nextChecked.has(itemKey)) {
+            nextChecked.delete(itemKey);
+          } else {
+            nextChecked.add(itemKey);
+          }
+          lastAnchorIdx = idx;
+          store.patchWorkspace({
+            checkedIds: Array.from(nextChecked),
+            selectedIds: []
+          });
+          return;
+        }
+
+        if (currentChecked.size > 0) {
+          if (currentChecked.has(itemKey)) {
+            currentChecked.delete(itemKey);
+          } else {
+            currentChecked.add(itemKey);
+          }
+          lastAnchorIdx = idx;
+          store.patchWorkspace({
+            checkedIds: Array.from(currentChecked),
+            selectedIds: []
+          });
+          return;
+        }
+
+        if (currentSelected.size === 1 && currentSelected.has(itemKey)) {
+          lastAnchorIdx = -1;
+          store.patchWorkspace({ selectedIds: [], checkedIds: [] });
+        } else {
+          lastAnchorIdx = idx;
+          store.patchWorkspace({ selectedIds: [itemKey], checkedIds: [] });
+        }
+      });
+
+      rowEl.addEventListener('dblclick', (evt) => {
+        if (evt.target?.closest?.('[data-row-select], .rc-clip-select-wrap')) {
+          return;
+        }
         const item = filtered[idx];
         if (!item) {
           return;
@@ -1384,10 +1572,12 @@ export function mountWorkspacePage(container, ctx) {
       `;
       actionsHost.querySelector('#wsClearBtn')?.addEventListener('click', () => {
         stageErrorMsg = '';
+        lastAnchorIdx = -1;
         store.clearWorkspaceQueue();
       });
       actionsHost.querySelector('#wsResetBtn')?.addEventListener('click', () => {
         stageErrorMsg = '';
+        lastAnchorIdx = -1;
         store.resetWorkspaceQueueToReady();
       });
       return;
@@ -1403,35 +1593,49 @@ export function mountWorkspacePage(container, ctx) {
     });
   }
 
-  async function inspectAndStageSources(newSourcePaths, { append = false, recursiveOverride = null } = {}) {
+  async function inspectAndStageSources(newSourcePaths, { append = false } = {}) {
     stageErrorMsg = '';
     const existingSources = append ? store.getState().workspace?.sourcePaths || [] : [];
     const mergedSources = Array.from(
       new Set([...existingSources, ...newSourcePaths].map((p) => String(p || '').trim()).filter(Boolean))
     );
     if (mergedSources.length === 0) {
-      store.patchWorkspace({ sourcePaths: [], stagedFiles: [], inspection: null, selectedIds: [] });
+      lastAnchorIdx = -1;
+      store.patchWorkspace({
+        sourcePaths: [],
+        stagedFiles: [],
+        inspection: null,
+        selectedIds: [],
+        checkedIds: []
+      });
       return;
     }
-    const recursive = recursiveOverride !== null ? Boolean(recursiveOverride) : Boolean(store.getState().workspace?.recursive);
     const outputDir = (outputDirEl?.value || store.getState().settings?.output_dir || '').trim();
     try {
       const res = await api.inspectSources({
         source_paths: mergedSources,
         output_dir: outputDir,
-        recursive
+        recursive: false
       });
       const files = (res?.files || []).map((f) => ({ ...f, source_path: f.path, status: 'ready' }));
+      const nextKeys = new Set(files.map((f, i) => getQueueItemKey(f, i)));
+      const ws = store.getState().workspace || {};
+      const nextSelected = append ? (ws.selectedIds || []).filter((k) => nextKeys.has(k)) : [];
+      const nextChecked = append ? (ws.checkedIds || []).filter((k) => nextKeys.has(k)) : [];
+      if (!append) {
+        lastAnchorIdx = -1;
+      }
       store.patchWorkspace({
         sourcePaths: mergedSources,
         stagedFiles: files,
         inspection: res,
-        selectedIds: []
+        selectedIds: nextSelected,
+        checkedIds: nextChecked
       });
     } catch (err) {
       stageErrorMsg = err?.detail || err?.message || 'Failed to inspect selected files/folders';
       showToast(stageErrorMsg, 'error');
-      renderPreflightAndProgress(store.getState());
+      renderPreflightBanners(store.getState());
     }
   }
 
@@ -1479,13 +1683,13 @@ export function mountWorkspacePage(container, ctx) {
     const stagedFiles = state.workspace?.stagedFiles || [];
     if (stagedFiles.length === 0) {
       stageErrorMsg = 'Add at least one image, vector, or video file before starting.';
-      renderPreflightAndProgress(state);
+      renderPreflightBanners(state);
       return;
     }
     const outputDir = (outputDirEl?.value || state.settings?.output_dir || '').trim();
     if (!outputDir) {
-      stageErrorMsg = 'Select an output destination folder in the Output & Export section.';
-      renderPreflightAndProgress(state);
+      stageErrorMsg = 'Select an output destination folder in the Output Setting section.';
+      renderPreflightBanners(state);
       return;
     }
     const meta = findProviderMeta(activeProvider);
@@ -1536,7 +1740,7 @@ export function mountWorkspacePage(container, ctx) {
       const created = await api.createJob({
         source_paths: sourcePaths,
         output_dir: outputDir,
-        recursive: Boolean(state.workspace?.recursive),
+        recursive: false,
         auto_start: true,
         settings_override: override
       });
@@ -1552,7 +1756,7 @@ export function mountWorkspacePage(container, ctx) {
       showToast(`Started batch #${created.job?.id ?? ''}`, 'success');
     } catch (err) {
       stageErrorMsg = err?.detail || err?.message || 'Unable to start batch job';
-      renderPreflightAndProgress(store.getState());
+      renderPreflightBanners(store.getState());
       showToast(stageErrorMsg, 'error');
     }
   }
@@ -1571,10 +1775,53 @@ export function mountWorkspacePage(container, ctx) {
     }
   }
 
+  function closeAddPopover() {
+    if (addPopover) {
+      addPopover.hidden = true;
+    }
+    addMenuBtn?.setAttribute('aria-expanded', 'false');
+  }
+
+  addMenuBtn?.addEventListener('click', () => {
+    if (store.getState().activeJob || !addPopover) {
+      closeAddPopover();
+      return;
+    }
+    const willOpen = Boolean(addPopover.hidden);
+    if (willOpen) {
+      CustomSelect.closeAll();
+      addPopover.hidden = false;
+      addMenuBtn.setAttribute('aria-expanded', 'true');
+    } else {
+      closeAddPopover();
+    }
+  });
+
+  const onDocClickAddMenu = (evt) => {
+    if (addPopover && !addPopover.hidden && !addMenuWrap?.contains(evt.target)) {
+      closeAddPopover();
+    }
+  };
+  const onDocKeyDownAddMenu = (evt) => {
+    if (evt.key === 'Escape' && addPopover && !addPopover.hidden) {
+      evt.preventDefault();
+      closeAddPopover();
+      addMenuBtn?.focus?.();
+    }
+  };
+  document.addEventListener('click', onDocClickAddMenu);
+  document.addEventListener('keydown', onDocKeyDownAddMenu);
+  cleanupFns.push(() => {
+    document.removeEventListener('click', onDocClickAddMenu);
+    document.removeEventListener('keydown', onDocKeyDownAddMenu);
+  });
+
   container.querySelector('#wsAddFilesBtn')?.addEventListener('click', () => {
+    closeAddPopover();
     void handlePickFiles();
   });
   container.querySelector('#wsAddFolderBtn')?.addEventListener('click', () => {
+    closeAddPopover();
     void handlePickFolders();
   });
 
@@ -1590,27 +1837,42 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   container.querySelector('#wsSelectAllBtn')?.addEventListener('click', () => {
-    const filtered = getFilteredRecords(store.getState());
-    store.patchWorkspace({ selectedIds: filtered.map((it, idx) => getQueueItemKey(it, idx)) });
+    const state = store.getState();
+    const filtered = getFilteredRecords(state);
+    const filteredKeys = filtered.map((it, idx) => getQueueItemKey(it, idx));
+    const checkedSet = new Set(state.workspace?.checkedIds || []);
+    const allChecked =
+      filteredKeys.length > 0 && filteredKeys.every((key) => checkedSet.has(key));
+    lastAnchorIdx = -1;
+    store.patchWorkspace({
+      checkedIds: allChecked ? [] : filteredKeys,
+      selectedIds: []
+    });
   });
   container.querySelector('#wsClearSelectionBtn')?.addEventListener('click', () => {
-    store.patchWorkspace({ selectedIds: [] });
+    lastAnchorIdx = -1;
+    store.patchWorkspace({ selectedIds: [], checkedIds: [] });
   });
   container.querySelector('#wsRemoveSelectedBtn')?.addEventListener('click', () => {
     const state = store.getState();
     if (state.activeJob) {
       return;
     }
-    const sel = new Set(state.workspace?.selectedIds || []);
+    const checkedSet = new Set(state.workspace?.checkedIds || []);
+    if (checkedSet.size === 0) {
+      return;
+    }
     const remainingFiles = (state.workspace?.stagedFiles || []).filter(
-      (it, idx) => !sel.has(getQueueItemKey(it, idx))
+      (it, idx) => !checkedSet.has(getQueueItemKey(it, idx))
     );
     const remainingPaths = remainingFiles.map((f) => f.source_path || f.path).filter(Boolean);
+    lastAnchorIdx = -1;
     store.patchWorkspace({
       sourcePaths: remainingPaths,
       stagedFiles: remainingFiles,
       inspection: remainingFiles.length === 0 ? null : state.workspace?.inspection,
-      selectedIds: []
+      selectedIds: [],
+      checkedIds: []
     });
   });
 
@@ -1755,7 +2017,30 @@ export function mountWorkspacePage(container, ctx) {
     }
   });
 
-  container.querySelector('#wsFetchModelsBtn')?.addEventListener('click', async () => {
+  modelFilterToggleBtn?.addEventListener('click', () => {
+    showAllModels = !showAllModels;
+    const cat = modelCatalogByProvider[activeProvider];
+    if (cat) {
+      const list = showAllModels ? cat.all : cat.recommended;
+      const items = list.map((id) => ({ value: id, label: id }));
+      const prevSelected = modelSelect.getValue();
+      if (prevSelected && !list.includes(prevSelected)) {
+        items.unshift({ value: prevSelected, label: prevSelected, meta: 'selected' });
+      }
+      modelSelect.setItems(items, false);
+      modelSelect.setValue(prevSelected || list[0] || '', true);
+      draft.models_by_provider = {
+        ...(draft.models_by_provider || {}),
+        [activeProvider]: list
+      };
+      if (modelStatsHint) {
+        modelStatsHint.textContent = `Showing ${list.length} of ${cat.totalCount} models (${cat.recommendedCount} recommended)`;
+      }
+    }
+    updateModelFilterToggleUi();
+  });
+
+  fetchModelsBtn?.addEventListener('click', async () => {
     flushActiveProviderIntoDraft();
     aiBanner = null;
     const meta = findProviderMeta(activeProvider);
@@ -1770,6 +2055,8 @@ export function mountWorkspacePage(container, ctx) {
       }
     }
     const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
+    fetchModelsBtn.disabled = true;
+    fetchModelsBtn.classList.add('is-spinning');
     try {
       const res = await api.fetchProviderModels({
         provider: activeProvider,
@@ -1777,7 +2064,33 @@ export function mountWorkspacePage(container, ctx) {
         api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
         show_all: showAllModels
       });
-      const list = res?.displayed_models || [];
+      const allList = Array.isArray(res?.models)
+        ? res.models
+        : Array.isArray(res?.displayed_models)
+          ? res.displayed_models
+          : [];
+      const recList = Array.isArray(res?.recommended_models)
+        ? res.recommended_models
+        : Array.isArray(res?.displayed_models)
+          ? res.displayed_models
+          : allList;
+      const totalCount = Number.isFinite(Number(res?.total_count))
+        ? Number(res.total_count)
+        : allList.length;
+      const recommendedCount = Number.isFinite(Number(res?.recommended_count))
+        ? Number(res.recommended_count)
+        : recList.length;
+
+      modelCatalogByProvider[activeProvider] = {
+        all: allList,
+        recommended: recList,
+        totalCount,
+        recommendedCount
+      };
+
+      const list = showAllModels
+        ? allList
+        : res?.displayed_models || recList;
       draft.models_by_provider = {
         ...(draft.models_by_provider || {}),
         [activeProvider]: list
@@ -1793,8 +2106,9 @@ export function mountWorkspacePage(container, ctx) {
       };
       draft.model = nextSelected;
       if (modelStatsHint) {
-        modelStatsHint.textContent = `Showing ${list.length} of ${res.total_count ?? list.length} models (${res.recommended_count ?? list.length} recommended)`;
+        modelStatsHint.textContent = `Showing ${list.length} of ${totalCount} models (${recommendedCount} recommended)`;
       }
+      updateModelFilterToggleUi();
       aiBanner = { tone: 'success', message: `Loaded ${list.length} model(s) from ${activeProvider}` };
       renderAiBannerAndVerify();
       void persistSettingPatch({
@@ -1807,6 +2121,9 @@ export function mountWorkspacePage(container, ctx) {
       aiBanner = { tone: 'danger', message: err?.detail || err?.message || 'Failed to fetch models' };
       renderAiBannerAndVerify();
       showToast(aiBanner.message, 'error');
+    } finally {
+      fetchModelsBtn.classList.remove('is-spinning');
+      fetchModelsBtn.disabled = false;
     }
   });
 
@@ -1869,6 +2186,13 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     const activeJob = state.activeJob;
+    if (addMenuBtn) {
+      addMenuBtn.disabled = Boolean(activeJob);
+    }
+    if (activeJob) {
+      closeAddPopover();
+    }
+
     const jobKey = activeJob ? `${activeJob.id}:${activeJob.status}` : '';
     if (activeJob && jobKey !== lastJobSnapshotKey) {
       lastJobSnapshotKey = jobKey;
@@ -1885,7 +2209,8 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     providerSelect.setItems(buildProviderOptions(), true);
-    renderPreflightAndProgress(state);
+    renderPreflightBanners(state);
+    renderCsvCompatNotice(state);
     renderQueueStage(state);
     renderFooter(state);
   }
