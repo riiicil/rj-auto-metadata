@@ -50,9 +50,14 @@ function addUniqueKeywords(existing, additions) {
   return { list: next, added };
 }
 
+function isRetryableExifStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'exif_failed' || s === 'exif_timeout';
+}
+
 /**
- * Open the split two-pane Metadata Studio modal with debounced SQLite autosave,
- * 6-platform metadata controls, keyword chips, and optional EXIF re-embedding.
+ * Open the split two-pane Metadata Editor modal with debounced SQLite autosave,
+ * 6-platform metadata controls, keyword chips, and dirty-gated optional EXIF re-embedding.
  */
 export function openItemDetailModal({
   item,
@@ -60,7 +65,8 @@ export function openItemDetailModal({
   api,
   thumbnailLoader,
   jobLocked = false,
-  onSaved
+  onSaved,
+  savedDisplayMs = 1800
 }) {
   const modalRoot = document.getElementById('modalRoot');
   if (!modalRoot || !item) {
@@ -73,7 +79,9 @@ export function openItemDetailModal({
   let closing = false;
   let reEmbedding = false;
   let dirty = false;
+  let sessionModified = false;
   let saveTimer = null;
+  let savedHideTimer = null;
   let inflightSave = null;
   let kwMode = 'chips';
 
@@ -100,7 +108,7 @@ export function openItemDetailModal({
   modalRoot.innerHTML = `
     <div class="modal-dialog modal-dialog--studio" role="dialog" aria-modal="true" aria-labelledby="modalItemTitle">
       <div class="modal-header">
-        <div class="modal-title" id="modalItemTitle">Metadata Studio — ${escapeHtml(currentItem.filename || 'Asset')}</div>
+        <div class="modal-title" id="modalItemTitle">Metadata Editor — ${escapeHtml(currentItem.filename || 'Asset')}</div>
         <button type="button" class="btn--ghost btn--sm" id="modalCloseBtn" aria-label="Close modal">
           ${renderIcon('x')}
         </button>
@@ -151,16 +159,7 @@ export function openItemDetailModal({
             `
                 : ''
             }
-            ${
-              currentItem.error_message
-                ? `
-              <div class="banner banner--danger">
-                ${renderIcon('xCircle')}
-                <span>${escapeHtml(currentItem.error_message)}</span>
-              </div>
-            `
-                : ''
-            }
+            <div id="modalErrorBannerHost" ${currentItem.error_message ? '' : 'hidden'}></div>
 
             <div class="field-group">
               <label class="field-label" for="modalTitleInput">
@@ -262,46 +261,50 @@ export function openItemDetailModal({
                 </div>
               </div>
 
-              <div class="platform-meta-group">
-                <span class="platform-meta-group-title">123RF</span>
-                <div class="field-group">
-                  <span class="field-label">Country</span>
-                  <div id="modalCountry123rfHost"></div>
-                </div>
-              </div>
-
-              <div class="platform-meta-group">
-                <span class="platform-meta-group-title">Vecteezy</span>
-                <div class="field-group">
-                  <span class="field-label">License</span>
-                  <div id="modalVecteezyLicenseHost"></div>
-                </div>
-              </div>
-
-              <div class="platform-meta-group">
-                <span class="platform-meta-group-title">Depositphotos</span>
-                <div class="settings-two-col">
+              <div class="platform-meta-pair">
+                <div class="platform-meta-group">
+                  <span class="platform-meta-group-title">123RF</span>
                   <div class="field-group">
-                    <span class="field-label">Nudity</span>
-                    <div id="modalDpNudityHost"></div>
+                    <span class="field-label">Country</span>
+                    <div id="modalCountry123rfHost"></div>
                   </div>
+                </div>
+
+                <div class="platform-meta-group">
+                  <span class="platform-meta-group-title">Vecteezy</span>
                   <div class="field-group">
-                    <span class="field-label">Editorial</span>
-                    <div id="modalDpEditorialHost"></div>
+                    <span class="field-label">License</span>
+                    <div id="modalVecteezyLicenseHost"></div>
                   </div>
                 </div>
               </div>
 
-              <div class="platform-meta-group">
-                <span class="platform-meta-group-title">MiriCanvas</span>
-                <div class="settings-two-col">
-                  <div class="field-group">
-                    <span class="field-label">Tier</span>
-                    <div id="modalMiriTierHost"></div>
+              <div class="platform-meta-pair">
+                <div class="platform-meta-group">
+                  <span class="platform-meta-group-title">Depositphotos</span>
+                  <div class="settings-two-col">
+                    <div class="field-group">
+                      <span class="field-label">Nudity</span>
+                      <div id="modalDpNudityHost"></div>
+                    </div>
+                    <div class="field-group">
+                      <span class="field-label">Editorial</span>
+                      <div id="modalDpEditorialHost"></div>
+                    </div>
                   </div>
-                  <div class="field-group">
-                    <span class="field-label">Content Type</span>
-                    <div id="modalMiriContentTypeHost"></div>
+                </div>
+
+                <div class="platform-meta-group">
+                  <span class="platform-meta-group-title">MiriCanvas</span>
+                  <div class="settings-two-col">
+                    <div class="field-group">
+                      <span class="field-label">Tier</span>
+                      <div id="modalMiriTierHost"></div>
+                    </div>
+                    <div class="field-group">
+                      <span class="field-label">Content Type</span>
+                      <div id="modalMiriContentTypeHost"></div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -311,13 +314,12 @@ export function openItemDetailModal({
       </div>
 
       <div class="modal-footer" style="justify-content:space-between;">
-        <span class="autosave-pill" id="modalAutosavePill" data-state="${jobLocked ? 'idle' : 'saved'}">${jobLocked ? 'Read-only' : 'Saved'}</span>
+        <span class="autosave-pill" id="modalAutosavePill" data-state="idle" ${jobLocked ? '' : 'hidden'}>${jobLocked ? 'Read-only' : ''}</span>
         <button
           type="button"
-          class="btn btn--primary"
+          class="btn btn--teal"
           id="modalReEmbedBtn"
-          ${canEmbedExif ? '' : 'disabled'}
-          title="${canEmbedExif ? 'Re-embed persisted IPTC/XMP metadata into the output file on disk' : !hasOutputFile ? 'Output file is not available for EXIF embedding' : 'Job must not be active'}"
+          disabled
         >
           ${renderIcon('sparkles')}<span>Re-embed EXIF (Optional)</span>
         </button>
@@ -349,15 +351,85 @@ export function openItemDetailModal({
   const adobeReleasesInput = modalRoot.querySelector('#modalAdobeReleasesInput');
   const autosavePill = modalRoot.querySelector('#modalAutosavePill');
   const exifStatusBadgeEl = modalRoot.querySelector('#modalExifStatusBadge');
+  const errorBannerHost = modalRoot.querySelector('#modalErrorBannerHost');
   const reEmbedBtn = modalRoot.querySelector('#modalReEmbedBtn');
+
+  function clearSavedHideTimer() {
+    if (savedHideTimer !== null) {
+      clearTimeout(savedHideTimer);
+      savedHideTimer = null;
+    }
+  }
+
+  function syncErrorBanner() {
+    if (!errorBannerHost || closed) {
+      return;
+    }
+    const msg = String(currentItem?.error_message || '').trim();
+    if (!msg) {
+      errorBannerHost.innerHTML = '';
+      errorBannerHost.hidden = true;
+      return;
+    }
+    errorBannerHost.hidden = false;
+    errorBannerHost.innerHTML = `
+      <div class="banner banner--danger">
+        ${renderIcon('xCircle')}
+        <span>${escapeHtml(msg)}</span>
+      </div>
+    `;
+  }
+
+  function syncReEmbedButtonState() {
+    if (!reEmbedBtn || closed) {
+      return;
+    }
+    const retryable = isRetryableExifStatus(currentItem?.exif_status);
+    const enabled = canEmbedExif && !reEmbedding && (sessionModified || retryable);
+    reEmbedBtn.disabled = !enabled;
+    if (jobLocked) {
+      reEmbedBtn.title = 'Job must not be active';
+    } else if (!hasOutputFile) {
+      reEmbedBtn.title = 'Output file is not available for EXIF embedding';
+    } else if (reEmbedding) {
+      reEmbedBtn.title = 'Embedding EXIF metadata...';
+    } else if (!sessionModified && !retryable) {
+      reEmbedBtn.title = 'Edit metadata to enable optional EXIF re-embedding';
+    } else if (retryable) {
+      reEmbedBtn.title = 'Retry EXIF embedding for this asset';
+    } else {
+      reEmbedBtn.title = 'Re-embed persisted IPTC/XMP metadata into the output file on disk';
+    }
+  }
 
   function setAutosavePillState(stateName, label) {
     if (!autosavePill || closed) {
       return;
     }
+    clearSavedHideTimer();
     autosavePill.dataset.state = stateName;
     autosavePill.textContent = label;
+    if (jobLocked) {
+      autosavePill.hidden = false;
+      return;
+    }
+    if (stateName === 'idle') {
+      autosavePill.hidden = true;
+      return;
+    }
+    autosavePill.hidden = false;
+    if (stateName === 'saved' && savedDisplayMs > 0) {
+      savedHideTimer = setTimeout(() => {
+        savedHideTimer = null;
+        if (!closed && !dirty && !reEmbedding && !jobLocked) {
+          setAutosavePillState('idle', '');
+        }
+      }, savedDisplayMs);
+    }
   }
+
+  syncErrorBanner();
+  syncReEmbedButtonState();
 
   function updateCounters() {
     const tVal = titleInput.value;
@@ -411,11 +483,16 @@ export function openItemDetailModal({
     if (updated && typeof updated === 'object') {
       currentItem = { ...currentItem, ...updated };
     }
+    if (reEmbedExif && !isRetryableExifStatus(currentItem.exif_status)) {
+      sessionModified = false;
+    }
     if (exifStatusBadgeEl && currentItem.exif_status) {
       const nextExifBadge = normalizeStatusBadge(currentItem.exif_status);
       exifStatusBadgeEl.className = `status-dot-badge status-dot-badge--${nextExifBadge.tone}`;
       exifStatusBadgeEl.textContent = nextExifBadge.label;
     }
+    syncErrorBanner();
+    syncReEmbedButtonState();
     if (typeof onSaved === 'function') {
       await onSaved(currentItem);
     }
@@ -432,7 +509,7 @@ export function openItemDetailModal({
       }
     }
     if (jobLocked || (!dirty && !reEmbedExif)) {
-      if (!dirty && !jobLocked) {
+      if (!dirty && !jobLocked && autosavePill?.dataset?.state === 'saving') {
         setAutosavePillState('saved', 'Saved');
       }
       return currentItem;
@@ -468,6 +545,8 @@ export function openItemDetailModal({
       return;
     }
     dirty = true;
+    sessionModified = true;
+    syncReEmbedButtonState();
     setAutosavePillState('saving', 'Saving...');
     clearSaveTimer();
     if (immediate) {
@@ -779,6 +858,7 @@ export function openItemDetailModal({
     }
     closed = true;
     clearSaveTimer();
+    clearSavedHideTimer();
     document.removeEventListener('keydown', onKeyDown);
     modalRoot.removeEventListener('click', onBackdropClick);
     cleanupFns.forEach((fn) => fn());
@@ -795,6 +875,8 @@ export function openItemDetailModal({
     const pendingAdded = syncKeywordsFromActiveMode();
     if (pendingAdded) {
       dirty = true;
+      sessionModified = true;
+      syncReEmbedButtonState();
     }
     try {
       await flushAutosave({ reEmbedExif: false });
@@ -836,12 +918,17 @@ export function openItemDetailModal({
     if (reEmbedding || jobLocked || closed) {
       return;
     }
+    const retryable = isRetryableExifStatus(currentItem?.exif_status);
+    if (!canEmbedExif || (!sessionModified && !retryable)) {
+      return;
+    }
     const pendingAdded = syncKeywordsFromActiveMode();
     if (pendingAdded) {
       dirty = true;
+      sessionModified = true;
     }
     reEmbedding = true;
-    reEmbedBtn.disabled = true;
+    syncReEmbedButtonState();
     try {
       const updated = await flushAutosave({ reEmbedExif: true });
       const nextExif = String(updated?.exif_status || '').toLowerCase();
@@ -856,9 +943,7 @@ export function openItemDetailModal({
       // Error surfaced via flushAutosave
     } finally {
       reEmbedding = false;
-      if (!closed && reEmbedBtn.isConnected) {
-        reEmbedBtn.disabled = !canEmbedExif;
-      }
+      syncReEmbedButtonState();
     }
   });
 

@@ -635,6 +635,7 @@
   .studio-toolbar:has(.rc-explorer-menu:not([hidden])),
   .modal-body:has(.custom-select.is-open),
   .item-modal-editor-pane:has(.custom-select.is-open),
+  .platform-meta-pair:has(.custom-select.is-open),
   .platform-meta-group:has(.custom-select.is-open) {
     position: relative;
     z-index: 500;
@@ -709,6 +710,11 @@
 
   .custom-select-menu.is-viewport-overlay {
     position: fixed;
+    left: auto;
+    right: auto;
+    top: auto;
+    bottom: auto;
+    width: max-content;
     z-index: 1500;
   }
 
@@ -1563,7 +1569,7 @@
   }
 
   .modal-dialog--studio {
-    width: min(940px, 100%);
+    width: min(980px, 100%);
     height: min(760px, calc(100vh - 48px));
   }
 

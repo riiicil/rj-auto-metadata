@@ -673,7 +673,9 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
     assert.equal(doc.querySelector('#resGalleryViewHost .gallery-card-subtitle').textContent, 'Synced Back To Gallery');
 
     doc.getElementById('resTabCsvBtn').click();
-    assert.equal(doc.getElementById('resCsvOutInput').value, 'C:\\Out\\output_csv');
+    assert.equal(doc.getElementById('resCsvOutInput'), null);
+    assert.equal(doc.getElementById('resBrowseCsvOutBtn'), null);
+    assert.equal(doc.getElementById('resOpenCsvOutBtn'), null);
     const adobeCard = doc.querySelector('[data-platform-card="adobe_stock"]');
     assert.equal(adobeCard.classList.contains('is-active'), true);
 
@@ -874,7 +876,8 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     assert.equal(doc.querySelectorAll('#resCsvTbody tr[data-csv-row-id]').length, 1);
 
     doc.querySelector('#resCsvPlatformHost [data-value="123rf"]').click();
-    assert.deepEqual(headerTexts(), ['oldfilename', '123rf_filename', 'description', 'keywords', 'country', 'Action']);
+    assert.deepEqual(headerTexts(), ['oldfilename', 'description', 'keywords', 'country', 'Action']);
+    assert.equal(headerTexts().includes('123rf_filename'), false);
     assert.equal(headerTexts().includes('Title'), false);
 
     doc.querySelector('#resCsvPlatformHost [data-value="vecteezy"]').click();
@@ -892,12 +895,11 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     assert.equal(doc.getElementById('resCsvItemCount').textContent, '3 / 3 compatible');
     assert.equal(doc.querySelector('#resCsvTbody tr[data-csv-row-id="31"] td div').textContent, 'hero');
 
-    doc.getElementById('resBrowseCsvOutBtn').click();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(doc.getElementById('resCsvOutInput').value, 'D:\\CustomCsv');
+    assert.equal(doc.getElementById('resCsvOutInput'), null);
+    assert.equal(doc.getElementById('resBrowseCsvOutBtn'), null);
     doc.getElementById('resExportCsvBtn').click();
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(exportCalls[0].body.output_dir, 'D:\\CustomCsv');
+    assert.equal(exportCalls[0].body.output_dir, undefined);
 
     // 5. Gallery Curator dual selection & Delete (N)
     doc.getElementById('resTabGalleryBtn').click();
@@ -1822,6 +1824,334 @@ test('mountResultsPage enforces Addendum 6 inline Delete Job, single-row toolbar
     doc.querySelector('#resStatusPopover [data-status-filter="completed"]').click();
     assert.equal(doc.getElementById('resStatusBtnLabel').textContent, 'Completed');
     assert.equal(listCards().length, 2);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('openItemDetailModal enforces Addendum 6 Metadata Editor title, paired cards, btn--teal dirty-gating, EXIF error retry, and auto-hiding pill', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const patches = [];
+    let nextExifStatus = 'exif_ok';
+    let nextErrorMessage = '';
+    const api = {
+      async patchAsset(id, body) {
+        patches.push({ id, body });
+        return {
+          id,
+          job_id: 15,
+          filename: 'photo.jpg',
+          extension: '.jpg',
+          output_path: 'C:\\Out\\photo.jpg',
+          media_type: 'image',
+          status: 'completed',
+          exif_status: body.re_embed_exif ? nextExifStatus : 'exif_ok',
+          error_message: body.re_embed_exif ? nextErrorMessage : '',
+          size_bytes: 2048,
+          ...body
+        };
+      }
+    };
+
+    openItemDetailModal({
+      item: {
+        id: 601,
+        job_id: 15,
+        filename: 'photo.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\Out\\photo.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 2048,
+        title: 'Clean Title',
+        description: 'Clean Description',
+        keywords: ['clean'],
+        adobe_category_id: '8',
+        shutterstock_category: 'Objects',
+        platform_meta: {}
+      },
+      settings: { title_max_chars: 180, desc_max_chars: 180 },
+      api,
+      jobLocked: false,
+      savedDisplayMs: 40
+    });
+
+    assert.equal(doc.getElementById('modalItemTitle').textContent, 'Metadata Editor — photo.jpg');
+    assert.equal(doc.querySelectorAll('.platform-meta-pair').length, 2);
+    const reEmbedBtn = doc.getElementById('modalReEmbedBtn');
+    assert.equal(reEmbedBtn.classList.contains('btn--teal'), true);
+    assert.equal(reEmbedBtn.classList.contains('btn--primary'), false);
+    assert.equal(reEmbedBtn.disabled, true);
+
+    const pill = doc.getElementById('modalAutosavePill');
+    assert.equal(pill.hidden, true);
+    assert.equal(pill.dataset.state, 'idle');
+
+    // Editing metadata enables Re-embed EXIF and triggers Saving -> Saved -> auto-hide idle
+    const titleEl = doc.getElementById('modalTitleInput');
+    titleEl.value = 'Edited Title';
+    titleEl.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(reEmbedBtn.disabled, false);
+    assert.equal(pill.hidden, false);
+    assert.equal(pill.dataset.state, 'saving');
+
+    await new Promise((r) => setTimeout(r, 340));
+    assert.equal(pill.dataset.state, 'saved');
+    assert.equal(pill.hidden, false);
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(pill.dataset.state, 'idle');
+    assert.equal(pill.hidden, true);
+
+    // Re-embed succeeds -> button resets to disabled until next edit
+    reEmbedBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(patches[patches.length - 1].body.re_embed_exif, true);
+    assert.equal(reEmbedBtn.disabled, true);
+
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+
+    // Prior exif_failed / exif_timeout enables Re-embed EXIF immediately and surfaces dynamic error banner
+    nextExifStatus = 'exif_ok';
+    nextErrorMessage = '';
+    openItemDetailModal({
+      item: {
+        id: 602,
+        job_id: 15,
+        filename: 'renamed_webp.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\Out\\renamed_webp.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_failed',
+        error_message: 'Format mismatch: file header is WebP, not .jpg',
+        size_bytes: 1024,
+        title: 'Mismatch Item',
+        description: 'Desc',
+        keywords: ['webp'],
+        platform_meta: {}
+      },
+      settings: {},
+      api,
+      jobLocked: false,
+      savedDisplayMs: 40
+    });
+
+    const retryBtn = doc.getElementById('modalReEmbedBtn');
+    const errHost = doc.getElementById('modalErrorBannerHost');
+    assert.equal(retryBtn.disabled, false);
+    assert.equal(errHost.hidden, false);
+    assert.ok(errHost.textContent.includes('Format mismatch: file header is WebP'));
+
+    retryBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(errHost.hidden, true);
+    assert.equal(retryBtn.disabled, true);
+
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountResultsPage enforces Addendum 6 fixed CSV table, extensionless stems, inline dropdowns, removed Export Directory, and reactive WS refresh', async () => {
+  const dom = installDomGlobals();
+  try {
+    const patchCalls = [];
+    let currentExports = [];
+    let currentItems = [
+      {
+        id: 201,
+        job_id: 20,
+        filename: 'portrait.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\Out\\portrait.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 4096,
+        title: 'Initial Portrait',
+        description: 'Studio portrait desc',
+        keywords: ['portrait'],
+        adobe_category_id: '13',
+        shutterstock_category: 'People',
+        platform_meta: {}
+      },
+      {
+        id: 202,
+        job_id: 20,
+        filename: 'hero.svg',
+        extension: '.svg',
+        output_path: 'C:\\Out\\hero.svg',
+        media_type: 'vector',
+        status: 'completed',
+        exif_status: 'skipped_unsupported',
+        size_bytes: 1024,
+        title: 'Hero Vector',
+        description: 'Clean icon',
+        keywords: ['vector'],
+        adobe_category_id: '8',
+        shutterstock_category: 'Objects',
+        platform_meta: {}
+      },
+      {
+        id: 203,
+        job_id: 20,
+        filename: 'clip.mp4',
+        extension: '.mp4',
+        output_path: 'C:\\Out\\clip.mp4',
+        media_type: 'video',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 8192,
+        title: 'Motion Clip',
+        description: 'Aerial video loop',
+        keywords: ['motion'],
+        adobe_category_id: '20',
+        shutterstock_category: 'Nature',
+        platform_meta: {}
+      }
+    ];
+
+    const ctx = createMockCtx(dom, {
+      api: {
+        async listJobItems(jobId) {
+          return { job_id: jobId, items: currentItems, total: currentItems.length };
+        },
+        async getJobExports() {
+          return { output_dir: 'C:\\Out\\output_csv', files: currentExports };
+        },
+        async patchAsset(id, body) {
+          patchCalls.push({ id, body });
+          const existing = currentItems.find((it) => it.id === id) || {};
+          const updated = {
+            ...existing,
+            ...body,
+            platform_meta: { ...(existing.platform_meta || {}), ...(body.platform_meta || {}) }
+          };
+          currentItems = currentItems.map((it) => (it.id === id ? updated : it));
+          return updated;
+        }
+      }
+    });
+
+    ctx.store.patch({
+      jobs: [{ id: 20, status: 'running', output_dir: 'C:\\Out', completed_items: 0, total_items: 3 }]
+    });
+    ctx.store.patchResults({
+      selectedJobId: 20,
+      activeTab: 'csv',
+      items: currentItems,
+      total: 3,
+      exports: currentExports
+    });
+
+    const unmount = mountResultsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 1. Export Directory sidebar controls removed; fixed-width CSV table + proportional <colgroup>
+    assert.equal(doc.getElementById('resCsvOutInput'), null);
+    assert.equal(doc.getElementById('resBrowseCsvOutBtn'), null);
+    assert.equal(doc.getElementById('resOpenCsvOutBtn'), null);
+    assert.equal(doc.querySelector('#resCsvViewHost table').classList.contains('csv-preview-table'), true);
+
+    const checkPlatformTable = (platId, expectedCount, expectedStems, expectedTitles) => {
+      doc.querySelector(`#resCsvPlatformHost [data-value="${platId}"]`).click();
+      const cols = doc.querySelectorAll('#resCsvColgroup col');
+      const ths = doc.querySelectorAll('#resCsvThead th');
+      assert.equal(cols.length, expectedCount);
+      assert.equal(ths.length, expectedCount);
+      const sumPct = cols.reduce((acc, col) => {
+        const styleAttr = col.getAttribute('style') || '';
+        const m = styleAttr.match(/width:\s*([\d.]+)%/i);
+        return acc + (m ? Number.parseFloat(m[1]) : 0);
+      }, 0);
+      assert.equal(Math.round(sumPct), 100);
+
+      const cells = doc.querySelectorAll('#resCsvTbody .csv-filename-cell');
+      assert.equal(cells.length, expectedStems.length);
+      for (let i = 0; i < cells.length; i += 1) {
+        assert.equal(cells[i].querySelectorAll('div').length, 1);
+        const stemEl = cells[i].querySelector('.csv-filename-stem');
+        assert.equal(stemEl.textContent, expectedStems[i]);
+        assert.equal(stemEl.getAttribute('title'), expectedTitles[i]);
+      }
+    };
+
+    checkPlatformTable('adobe_stock', 6, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+    checkPlatformTable('shutterstock', 8, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
+    checkPlatformTable('123rf', 5, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
+    checkPlatformTable('vecteezy', 6, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+    checkPlatformTable('depositphotos', 6, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
+    checkPlatformTable('miricanvas', 6, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+
+    // Finish job first so inline edits are unlocked
+    currentItems = currentItems.map((it) =>
+      it.id === 201 ? { ...it, title: 'Refreshed After Finish' } : it
+    );
+    ctx.store.applyWsEvent({ type: 'job_finished', job_id: 20, status: 'completed', completed_items: 3 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Switch back to Adobe Stock -> reactive job_finished updated title and unlocked inline dropdowns
+    doc.querySelector('#resCsvPlatformHost [data-value="adobe_stock"]').click();
+    assert.equal(doc.querySelector('#resCsvTbody tr[data-csv-row-id="201"] [data-csv-field="title"]').value, 'Refreshed After Finish');
+
+    // Inline Adobe Category searchable CustomSelect
+    const adobeRowSelect = doc.querySelector('#resCsvTbody tr[data-csv-row-id="201"] [data-csv-select="adobe_category_id"]');
+    adobeRowSelect.querySelector('.custom-select-trigger').click();
+    assert.equal(adobeRowSelect.querySelector('.custom-select-menu').classList.contains('is-viewport-overlay'), true);
+    adobeRowSelect.querySelector('[data-value="11"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(patchCalls[0].body.adobe_category_id, '11');
+
+    // Inline Shutterstock Category CustomSelect distinguishes Image (26+None) vs Video (19+None)
+    doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click();
+    const ssImgSelect = doc.querySelector('#resCsvTbody tr[data-csv-row-id="201"] [data-csv-select="shutterstock_category"]');
+    const ssVidSelect = doc.querySelector('#resCsvTbody tr[data-csv-row-id="203"] [data-csv-select="shutterstock_category"]');
+    assert.equal(ssImgSelect.querySelectorAll('.custom-select-option').length, 27);
+    assert.equal(ssVidSelect.querySelectorAll('.custom-select-option').length, 20);
+    ssVidSelect.querySelector('[data-value="Technology"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(patchCalls[1].body.shutterstock_category, 'Technology');
+
+    // Inline 123RF Country searchable CustomSelect
+    doc.querySelector('#resCsvPlatformHost [data-value="123rf"]').click();
+    assert.equal(doc.querySelectorAll('#resCsvThead th').some((th) => th.textContent.trim() === '123rf_filename'), false);
+    const rfCountrySelect = doc.querySelector('#resCsvTbody tr[data-csv-row-id="201"] [data-csv-select="country_123rf"]');
+    rfCountrySelect.querySelector('.custom-select-trigger').click();
+    const rfSearch = rfCountrySelect.querySelector('.custom-select-search input');
+    rfSearch.value = 'japan';
+    rfSearch.dispatchEvent({ type: 'input', bubbles: true });
+    rfSearch.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(patchCalls[2].body.platform_meta.country_123rf, 'JP');
+
+    // Reactive csv_export WS event refreshes sidebar platform badges without switching jobs
+    assert.ok(doc.querySelector('[data-platform-card="adobe_stock"]').textContent.includes('Not Exported'));
+    currentExports = [
+      {
+        platform: 'adobe_stock',
+        filename: 'adobe_stock_export.csv',
+        path: 'C:\\Out\\output_csv\\adobe_stock_export.csv',
+        exists: true,
+        size_bytes: 768,
+        needs_reexport: false,
+        compatible_count: 3,
+        total_completed: 3
+      }
+    ];
+    ctx.store.applyWsEvent({ type: 'csv_export', job_id: 20, ok: true });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(doc.querySelector('[data-platform-card="adobe_stock"]').textContent.includes('768 B'));
 
     unmount();
     ctx.autosave.dispose();

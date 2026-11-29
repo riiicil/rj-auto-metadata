@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16` `[COMPLETE]`), and Addendum 6 (`5.17`-`5.18` `[COMPLETE]`, `5.19`-`5.22` `[PLANNED]`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16` `[COMPLETE]`), and Addendum 6 (`5.17`-`5.20` `[COMPLETE]`, `5.21`-`5.22` `[PLANNED]`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -181,9 +181,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Add `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning; embed inline `Delete Job` inside Job dropdown; align Gallery single-row toolbar & Curator selection; add `Sort by`, icon-only Media Filter, and Status `rc-explorer-menu` popovers; remove EXIF badges from Gallery cards and remove footer `Completed` pill.
 - [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.20 — `feat(ui): compact Metadata Editor modal and refine Results CSV table` `[PLANNED]`
-- [ ] Rename modal header to `Metadata Editor — ...`, widen left preview column (~34%-36%), pair right-pane platform cards into compact 2-column grids, dirty-gate `Re-embed EXIF (Optional)`, auto-hide `#modalAutosavePill`, fix CSV table widths (`table-layout: fixed`) with inline Category/Country dropdowns, hide `123rf_filename` in UI, show uniform extensionless UI stems, remove `Export Directory` sidebar block, and refresh exports on `csv_export`/`job_finished` WS events.
-- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.20 — `feat(ui): compact Metadata Editor modal and refine Results CSV table` `[COMPLETE]`
+- [x] Rename modal header to `Metadata Editor — ...`, widen left preview column (~34%-36%), pair right-pane platform cards into compact 2-column grids, dirty-gate `Re-embed EXIF (Optional)`, auto-hide `#modalAutosavePill`, fix CSV table widths (`table-layout: fixed`) with inline Category/Country dropdowns, hide `123rf_filename` in UI, show uniform extensionless UI stems, remove `Export Directory` sidebar block, and refresh exports on `csv_export`/`job_finished` WS events.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.21 — `feat(ui): polish Settings dependency states and Logs viewer layout` `[PLANNED]`
 - [ ] Reorder Settings External Tools table (`Tool | Path | Version | Status | Action`), implement 4-state download/disabled `Installed` button lock, auto-hide `#setAutosavePill`, remove `#setViewLiveLogsBtn`, clean Logs footer (`#logsWsBadge`, `#logsOpenSettingsToolsBtn`), center Logs empty state, and sharpen level color hierarchy.

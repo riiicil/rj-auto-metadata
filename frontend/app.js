@@ -149,6 +149,52 @@ export async function bootstrapApp() {
   });
   wsClient.on('message', (evt) => {
     appStore.applyWsEvent(evt);
+    if (evt?.type === 'csv_export' && evt.job_id) {
+      const curState = appStore.getState();
+      if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
+        void apiBridge
+          .getJobExports(evt.job_id)
+          .then((expRes) => {
+            if (appStore.getState().results?.selectedJobId === evt.job_id && Array.isArray(expRes?.files)) {
+              appStore.patchResults({ exports: expRes.files });
+            }
+          })
+          .catch(() => {});
+      }
+    } else if (evt?.type === 'job_finished' && evt.job_id) {
+      void apiBridge
+        .listJobs({ limit: 50, offset: 0 })
+        .then((jobsRes) => {
+          if (Array.isArray(jobsRes?.jobs)) {
+            appStore.patch({ jobs: jobsRes.jobs });
+          }
+        })
+        .catch(() => {});
+      const curState = appStore.getState();
+      if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
+        void Promise.all([
+          apiBridge.listJobItems(evt.job_id, { limit: 200, offset: 0 }),
+          apiBridge.getJobExports(evt.job_id).catch(() => null)
+        ])
+          .then(([itemsRes, expRes]) => {
+            if (appStore.getState().results?.selectedJobId !== evt.job_id) {
+              return;
+            }
+            const patch = {};
+            if (Array.isArray(itemsRes?.items)) {
+              patch.items = itemsRes.items;
+              patch.total = itemsRes?.total ?? itemsRes.items.length;
+            }
+            if (Array.isArray(expRes?.files)) {
+              patch.exports = expRes.files;
+            }
+            if (Object.keys(patch).length > 0) {
+              appStore.patchResults(patch);
+            }
+          })
+          .catch(() => {});
+      }
+    }
   });
 
   const viewRoot = document.getElementById('appViewRoot');

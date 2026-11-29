@@ -356,13 +356,80 @@
   .items-table-scroll {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   .data-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 12px;
+  }
+
+  .csv-preview-table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  .csv-preview-table th,
+  .csv-preview-table td {
+    padding: 7px 8px;
+    overflow: hidden;
+  }
+
+  .csv-preview-table th {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .csv-preview-table .csv-cell-input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .csv-filename-cell {
+    min-width: 0;
+  }
+
+  .csv-filename-stem {
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .csv-preview-table .csv-toggle-cell {
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  .csv-preview-table .csv-action-cell {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .csv-preview-table .csv-select-cell {
+    overflow: visible;
+  }
+
+  .csv-inline-select-host {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .csv-inline-select-host .custom-select-trigger {
+    height: 26px;
+    padding: 0 7px;
+    font-size: 11.5px;
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .csv-inline-select-host .custom-select-trigger:hover:not(:disabled),
+  .csv-inline-select-host .custom-select.is-open .custom-select-trigger {
+    background: var(--bg-input);
+    border-color: var(--rc-control-border);
   }
 
   .data-table th {
@@ -573,7 +640,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 248px minmax(0, 1fr);
+    grid-template-columns: minmax(300px, 35%) minmax(0, 1fr);
     gap: 0;
     overflow: hidden;
   }
@@ -586,6 +653,10 @@
     flex-direction: column;
     gap: 10px;
     overflow-y: auto;
+  }
+
+  .item-modal-preview-pane .item-preview-box {
+    max-height: 280px;
   }
 
   .item-modal-editor-pane {
@@ -601,19 +672,33 @@
   .platform-meta-section {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     padding-top: 8px;
     border-top: 1px solid var(--rc-border-subtle);
+  }
+
+  .platform-meta-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    min-width: 0;
   }
 
   .platform-meta-group {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
+    gap: 6px;
+    padding: 8px 10px;
     border-radius: var(--radius-md);
     background: var(--bg-card);
     border: 1px solid var(--rc-border-subtle);
+    min-width: 0;
+  }
+
+  .platform-meta-group .custom-select-trigger,
+  .platform-meta-group .input-control {
+    height: 29px;
+    font-size: 11.5px;
   }
 
   .platform-meta-group-title {
@@ -627,7 +712,7 @@
   .platform-meta-three-col {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
   }
 
   .csv-pill-btn {
@@ -874,6 +959,7 @@
     .results-csv-layout,
     .item-modal-grid,
     .item-modal-grid--split,
+    .platform-meta-pair,
     .ws-preview-grid {
       grid-template-columns: minmax(0, 1fr);
     }

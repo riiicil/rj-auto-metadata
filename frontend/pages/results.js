@@ -5,7 +5,11 @@ import { openItemDetailModal } from '../components/item_detail_modal.js';
 import { openConfirmDialog, openCsvLockModal } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
 import {
+  ADOBE_CATEGORIES,
   EXPORT_PLATFORMS,
+  ISO_3166_COUNTRIES,
+  SHUTTERSTOCK_IMAGE_CATEGORIES,
+  SHUTTERSTOCK_VIDEO_CATEGORIES,
   VECTEEZY_LICENSES,
   isExtensionSupportedForPlatform,
   normalizeStatusBadge,
@@ -48,7 +52,7 @@ function getPlatformTableHeaders(platformId) {
     case 'shutterstock':
       return ['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature content', 'illustration', 'Action'];
     case '123rf':
-      return ['oldfilename', '123rf_filename', 'description', 'keywords', 'country', 'Action'];
+      return ['oldfilename', 'description', 'keywords', 'country', 'Action'];
     case 'vecteezy':
       return ['Filename', 'Title', 'Description', 'Keywords', 'License', 'Action'];
     case 'depositphotos':
@@ -58,6 +62,24 @@ function getPlatformTableHeaders(platformId) {
     case 'adobe_stock':
     default:
       return ['Filename', 'Title', 'Keywords', 'Category', 'Releases', 'Action'];
+  }
+}
+
+function getPlatformColWidths(platformId) {
+  switch (platformId) {
+    case 'shutterstock':
+      return ['12%', '20%', '19%', '16%', '8%', '9%', '8%', '8%'];
+    case '123rf':
+      return ['16%', '30%', '30%', '16%', '8%'];
+    case 'vecteezy':
+      return ['14%', '22%', '24%', '22%', '10%', '8%'];
+    case 'depositphotos':
+      return ['16%', '30%', '28%', '9%', '9%', '8%'];
+    case 'miricanvas':
+      return ['15%', '24%', '26%', '11%', '16%', '8%'];
+    case 'adobe_stock':
+    default:
+      return ['15%', '24%', '24%', '17%', '12%', '8%'];
   }
 }
 
@@ -101,8 +123,6 @@ export function mountResultsPage(container, ctx) {
   const { store, api, autosave, thumbnailLoader } = ctx;
   const cleanupFns = [];
 
-  let customExportDir = '';
-  let serverExportDir = '';
   let lastLoadedJobId = null;
   let lastJobItemsKey = '';
   let lastGridRenderKey = '';
@@ -110,6 +130,17 @@ export function mountResultsPage(container, ctx) {
   let lastAnchorIndex = -1;
   let isExporting = false;
   let scrolledFocusId = null;
+  let csvInlineSelects = [];
+  let lastSeenCsvExportRef = store.getState().lastCsvExport || null;
+  let lastSeenJobFinishedRef = store.getState().lastJobFinished || null;
+
+  function destroyCsvInlineSelects() {
+    for (const inst of csvInlineSelects) {
+      inst.destroy();
+    }
+    csvInlineSelects = [];
+  }
+  cleanupFns.push(() => destroyCsvInlineSelects());
 
   container.innerHTML = `
     <div class="page-shell">
@@ -249,7 +280,8 @@ export function mountResultsPage(container, ctx) {
             <span class="field-hint">Inline edits save to SQLite and mark existing CSVs as Needs Re-export</span>
           </div>
           <div class="items-table-scroll" id="resCsvTableScroll">
-            <table class="data-table">
+            <table class="data-table csv-preview-table">
+              <colgroup id="resCsvColgroup"></colgroup>
               <thead id="resCsvThead"></thead>
               <tbody id="resCsvTbody"></tbody>
             </table>
@@ -263,15 +295,6 @@ export function mountResultsPage(container, ctx) {
               <div class="card-subtitle">Synced with Workspace Auto-Export</div>
             </div>
             <button type="button" class="btn btn--sm" id="resSelectAllPlatformsBtn">Toggle All</button>
-          </div>
-
-          <div class="field-group">
-            <span class="field-label">Export Directory</span>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <input type="text" class="input-control" id="resCsvOutInput" readonly placeholder="<Output Folder>/output_csv" style="flex:1;" />
-              <button type="button" class="btn btn--sm" id="resBrowseCsvOutBtn">Browse</button>
-              <button type="button" class="btn btn--sm btn--icon" id="resOpenCsvOutBtn" aria-label="Open export folder">${renderIcon('folderOpen')}</button>
-            </div>
           </div>
 
           <div class="csv-platform-list" id="resPlatformList"></div>
@@ -297,16 +320,6 @@ export function mountResultsPage(container, ctx) {
 
   function getBaseOutputDir(state, job) {
     return (job?.output_dir || state.settings?.output_dir || '').trim();
-  }
-
-  function getDisplayExportDir(state, job) {
-    if (customExportDir) {
-      return customExportDir;
-    }
-    if (serverExportDir) {
-      return serverExportDir;
-    }
-    return resolveDefaultCsvOutputDir(getBaseOutputDir(state, job));
   }
 
   function getFilteredAndSortedItems(state) {
@@ -362,14 +375,12 @@ export function mountResultsPage(container, ctx) {
 
   async function refreshExportsOnly(jobId) {
     if (!jobId) {
-      serverExportDir = '';
       store.patchResults({ exports: [] });
       return;
     }
     try {
-      const expRes = await api.getJobExports(jobId, customExportDir);
+      const expRes = await api.getJobExports(jobId);
       if (store.getState().results.selectedJobId === jobId || getSelectedJob(store.getState())?.id === jobId) {
-        serverExportDir = expRes?.output_dir || '';
         store.patchResults({ exports: expRes?.files || [] });
       }
     } catch {
@@ -377,9 +388,33 @@ export function mountResultsPage(container, ctx) {
     }
   }
 
+  async function refreshJobItemsAndExports(jobId) {
+    if (!jobId) {
+      return;
+    }
+    try {
+      const [itemsRes, expRes] = await Promise.all([
+        api.listJobItems(jobId, { limit: 200, offset: 0 }),
+        api.getJobExports(jobId).catch(() => ({ files: [] }))
+      ]);
+      if (store.getState().results.selectedJobId !== jobId && getSelectedJob(store.getState())?.id !== jobId) {
+        return;
+      }
+      const items = itemsRes?.items || [];
+      lastGridRenderKey = '';
+      lastCsvTableKey = '';
+      store.patchResults({
+        items,
+        total: itemsRes?.total ?? items.length,
+        exports: expRes?.files || []
+      });
+    } catch {
+      // Non-fatal background refresh
+    }
+  }
+
   async function loadJobData(jobId) {
     if (!jobId) {
-      serverExportDir = '';
       lastAnchorIndex = -1;
       store.patchResults({ items: [], total: 0, exports: [], selectedItemIds: [], checkedItemIds: [] });
       return;
@@ -387,10 +422,9 @@ export function mountResultsPage(container, ctx) {
     try {
       const [itemsRes, expRes] = await Promise.all([
         api.listJobItems(jobId, { limit: 200, offset: 0 }),
-        api.getJobExports(jobId, customExportDir).catch(() => ({ files: [], output_dir: '' }))
+        api.getJobExports(jobId).catch(() => ({ files: [], output_dir: '' }))
       ]);
       const items = itemsRes?.items || [];
-      serverExportDir = expRes?.output_dir || '';
       lastAnchorIndex = -1;
       store.patchResults({
         selectedJobId: jobId,
@@ -547,9 +581,7 @@ export function mountResultsPage(container, ctx) {
     }
 
     const requestBody = { platforms: selectedPlatforms };
-    if (customExportDir) {
-      requestBody.output_dir = customExportDir;
-    } else if (!(job.output_dir || '').trim() && state.settings?.output_dir) {
+    if (!(job.output_dir || '').trim() && state.settings?.output_dir) {
       requestBody.output_dir = resolveDefaultCsvOutputDir(state.settings.output_dir);
     }
 
@@ -558,9 +590,6 @@ export function mountResultsPage(container, ctx) {
     try {
       const res = await api.exportJobCsvs(job.id, requestBody);
       const exportedCount = Object.keys(res?.exported_files || {}).length;
-      if (res?.output_dir) {
-        serverExportDir = res.output_dir;
-      }
       store.patch({ lastCsvExport: res });
       await refreshExportsOnly(job.id);
       if (Array.isArray(res?.failed_platforms) && res.failed_platforms.length > 0) {
@@ -901,12 +930,15 @@ export function mountResultsPage(container, ctx) {
     }
     if ((state.results?.activeTab || 'gallery') !== 'csv') {
       csvHost.hidden = true;
+      destroyCsvInlineSelects();
+      lastCsvTableKey = '';
       return;
     }
     csvHost.hidden = false;
 
     const platformId = state.results?.csvPlatform || 'adobe_stock';
     const headers = getPlatformTableHeaders(platformId);
+    const colWidths = getPlatformColWidths(platformId);
     const compatibleRows = filtered.filter((it) =>
       isExtensionSupportedForPlatform(platformId, getItemExtSource(it))
     );
@@ -922,11 +954,12 @@ export function mountResultsPage(container, ctx) {
     const tableKey = [
       job?.id || 'none',
       platformId,
+      job?.status || '',
       state.settings?.country_123rf || 'ID',
       compatibleRows
         .map(
           (it) =>
-            `${it.id}:${it.title || ''}:${it.description || ''}:${(it.keywords || []).join(',')}:${it.adobe_category_id || ''}:${it.shutterstock_category || ''}:${JSON.stringify(it.platform_meta || {})}`
+            `${it.id}:${it.filename || ''}:${it.title || ''}:${it.description || ''}:${(it.keywords || []).join(',')}:${it.adobe_category_id || ''}:${it.shutterstock_category || ''}:${JSON.stringify(it.platform_meta || {})}`
         )
         .join('|')
     ].join('::');
@@ -936,13 +969,18 @@ export function mountResultsPage(container, ctx) {
     }
     lastCsvTableKey = tableKey;
 
+    const colgroup = container.querySelector('#resCsvColgroup');
     const thead = container.querySelector('#resCsvThead');
     const tbody = container.querySelector('#resCsvTbody');
     if (!thead || !tbody) {
       return;
     }
 
-    thead.innerHTML = `<tr>${headers.map((label) => `<th>${escapeHtml(label)}</th>`).join('')}</tr>`;
+    if (colgroup) {
+      colgroup.innerHTML = colWidths.map((w) => `<col style="width:${w};" />`).join('');
+    }
+    thead.innerHTML = `<tr>${headers.map((label) => `<th title="${escapeHtml(label)}">${escapeHtml(label)}</th>`).join('')}</tr>`;
+    destroyCsvInlineSelects();
 
     if (!job || compatibleRows.length === 0) {
       const emptyMsg = !job
@@ -969,15 +1007,18 @@ export function mountResultsPage(container, ctx) {
       return `<button type="button" class="csv-pill-btn" data-csv-meta-toggle="${metaKey}" data-item-id="${itemId}" data-next-val="${escapeHtml(nextVal)}" ${disabledAttr}>${escapeHtml(currentVal)}</button>`;
     };
 
-    const buildFilenameCell = (displayName, item) => `
-      <td>
-        <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(displayName)}</div>
-        <div class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(item.media_type || '')}</div>
-      </td>
-    `;
+    const buildFilenameCell = (item) => {
+      const fullName = String(item?.filename || '');
+      const stemName = stripFileExtension(fullName) || fullName;
+      return `
+        <td class="csv-filename-cell">
+          <div class="csv-filename-stem" title="${escapeHtml(fullName)}">${escapeHtml(stemName)}</div>
+        </td>
+      `;
+    };
 
     const buildActionCell = (itemId) => `
-      <td>
+      <td class="csv-action-cell">
         <button type="button" class="btn btn--sm" data-csv-open-modal="${itemId}">Edit</button>
       </td>
     `;
@@ -990,13 +1031,13 @@ export function mountResultsPage(container, ctx) {
         if (platformId === 'shutterstock') {
           return `
             <tr data-csv-row-id="${item.id}">
-              ${buildFilenameCell(item.filename || '', item)}
+              ${buildFilenameCell(item)}
               <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
               <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td><input type="text" class="csv-cell-input" data-csv-field="shutterstock_category" data-item-id="${item.id}" value="${escapeHtml(item.shutterstock_category || '')}" placeholder="Category" ${disabledAttr} /></td>
-              <td>${buildToggleBtn(item.id, 'shutterstock_editorial', meta.shutterstock_editorial)}</td>
-              <td>${buildToggleBtn(item.id, 'shutterstock_mature', meta.shutterstock_mature)}</td>
-              <td>${buildToggleBtn(item.id, 'shutterstock_illustration', meta.shutterstock_illustration)}</td>
+              <td class="csv-select-cell"><div class="csv-inline-select-host" data-csv-select="shutterstock_category" data-item-id="${item.id}"></div></td>
+              <td class="csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_editorial', meta.shutterstock_editorial)}</td>
+              <td class="csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_mature', meta.shutterstock_mature)}</td>
+              <td class="csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_illustration', meta.shutterstock_illustration)}</td>
               ${buildActionCell(item.id)}
             </tr>
           `;
@@ -1005,11 +1046,10 @@ export function mountResultsPage(container, ctx) {
         if (platformId === '123rf') {
           return `
             <tr data-csv-row-id="${item.id}">
-              ${buildFilenameCell(item.filename || '', item)}
-              <td><span class="field-hint mono">""</span></td>
+              ${buildFilenameCell(item)}
               <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
               <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td><span class="badge badge--neutral mono">${escapeHtml(meta.country_123rf)}</span></td>
+              <td class="csv-select-cell"><div class="csv-inline-select-host" data-csv-select="country_123rf" data-item-id="${item.id}"></div></td>
               ${buildActionCell(item.id)}
             </tr>
           `;
@@ -1018,11 +1058,11 @@ export function mountResultsPage(container, ctx) {
         if (platformId === 'vecteezy') {
           return `
             <tr data-csv-row-id="${item.id}">
-              ${buildFilenameCell(item.filename || '', item)}
+              ${buildFilenameCell(item)}
               <td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
               <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
               <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td>${buildCycleBtn(item.id, 'vecteezy_license', meta.vecteezy_license, VECTEEZY_LICENSES)}</td>
+              <td class="csv-toggle-cell">${buildCycleBtn(item.id, 'vecteezy_license', meta.vecteezy_license, VECTEEZY_LICENSES)}</td>
               ${buildActionCell(item.id)}
             </tr>
           `;
@@ -1031,24 +1071,23 @@ export function mountResultsPage(container, ctx) {
         if (platformId === 'depositphotos') {
           return `
             <tr data-csv-row-id="${item.id}">
-              ${buildFilenameCell(item.filename || '', item)}
+              ${buildFilenameCell(item)}
               <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
               <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td>${buildToggleBtn(item.id, 'depositphotos_nudity', meta.depositphotos_nudity)}</td>
-              <td>${buildToggleBtn(item.id, 'depositphotos_editorial', meta.depositphotos_editorial)}</td>
+              <td class="csv-toggle-cell">${buildToggleBtn(item.id, 'depositphotos_nudity', meta.depositphotos_nudity)}</td>
+              <td class="csv-toggle-cell">${buildToggleBtn(item.id, 'depositphotos_editorial', meta.depositphotos_editorial)}</td>
               ${buildActionCell(item.id)}
             </tr>
           `;
         }
 
         if (platformId === 'miricanvas') {
-          const stemName = stripFileExtension(item.filename || '');
           return `
             <tr data-csv-row-id="${item.id}">
-              ${buildFilenameCell(stemName, item)}
+              ${buildFilenameCell(item)}
               <td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
               <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td>${buildCycleBtn(item.id, 'miricanvas_tier', meta.miricanvas_tier, ['Premium', 'Standard'])}</td>
+              <td class="csv-toggle-cell">${buildCycleBtn(item.id, 'miricanvas_tier', meta.miricanvas_tier, ['Premium', 'Standard'])}</td>
               <td><span class="badge badge--neutral">${escapeHtml(meta.miricanvas_content_type)}</span></td>
               ${buildActionCell(item.id)}
             </tr>
@@ -1057,16 +1096,94 @@ export function mountResultsPage(container, ctx) {
 
         return `
           <tr data-csv-row-id="${item.id}">
-            ${buildFilenameCell(item.filename || '', item)}
+            ${buildFilenameCell(item)}
             <td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
             <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-            <td><input type="text" class="csv-cell-input mono" data-csv-field="adobe_category_id" data-item-id="${item.id}" value="${escapeHtml(item.adobe_category_id || '')}" placeholder="1..21" ${disabledAttr} /></td>
+            <td class="csv-select-cell"><div class="csv-inline-select-host" data-csv-select="adobe_category_id" data-item-id="${item.id}"></div></td>
             <td><input type="text" class="csv-cell-input" data-csv-meta-key="adobe_releases" data-item-id="${item.id}" value="${escapeHtml(meta.adobe_releases)}" placeholder="Optional" ${disabledAttr} /></td>
             ${buildActionCell(item.id)}
           </tr>
         `;
       })
       .join('');
+
+    const adobeCatOptions = [{ value: '', label: 'None' }, ...ADOBE_CATEGORIES];
+    const ssImageCatOptions = [
+      { value: '', label: 'None' },
+      ...SHUTTERSTOCK_IMAGE_CATEGORIES.map((c) => ({ value: c, label: c }))
+    ];
+    const ssVideoCatOptions = [
+      { value: '', label: 'None' },
+      ...SHUTTERSTOCK_VIDEO_CATEGORIES.map((c) => ({ value: c, label: c }))
+    ];
+
+    tbody.querySelectorAll('[data-csv-select]').forEach((selectHost) => {
+      const field = selectHost.dataset.csvSelect;
+      const itemId = Number(selectHost.dataset.itemId);
+      const item = compatibleRows.find((it) => it.id === itemId);
+      if (!item) {
+        return;
+      }
+      const meta = resolveItemPlatformMeta(item, state.settings);
+
+      if (field === 'adobe_category_id') {
+        const sel = new CustomSelect(selectHost, {
+          items: adobeCatOptions,
+          value: String(item.adobe_category_id || ''),
+          placeholder: 'Category',
+          searchPlaceholder: 'Filter category...',
+          searchable: true,
+          disabled: jobLocked,
+          overlay: true,
+          menuMinWidth: 220,
+          ariaLabel: `Adobe Stock category for ${item.filename || 'item'}`,
+          onChange: (nextVal) => {
+            const latest = (store.getState().results?.items || []).find((it) => it.id === itemId) || item;
+            void saveInlineField(latest, 'adobe_category_id', nextVal || '');
+          }
+        });
+        csvInlineSelects.push(sel);
+      } else if (field === 'shutterstock_category') {
+        const isVid = String(item.media_type || '').toLowerCase() === 'video';
+        const sel = new CustomSelect(selectHost, {
+          items: isVid ? ssVideoCatOptions : ssImageCatOptions,
+          value: String(item.shutterstock_category || ''),
+          placeholder: 'Category',
+          searchPlaceholder: 'Filter category...',
+          searchable: true,
+          disabled: jobLocked,
+          overlay: true,
+          menuMinWidth: 220,
+          ariaLabel: `Shutterstock category for ${item.filename || 'item'}`,
+          onChange: (nextVal) => {
+            const latest = (store.getState().results?.items || []).find((it) => it.id === itemId) || item;
+            void saveInlineField(latest, 'shutterstock_category', nextVal || '');
+          }
+        });
+        csvInlineSelects.push(sel);
+      } else if (field === 'country_123rf') {
+        const curCountry = meta.country_123rf || 'ID';
+        const countryOptions = ISO_3166_COUNTRIES.some((c) => c.value === curCountry)
+          ? ISO_3166_COUNTRIES
+          : [{ value: curCountry, label: curCountry }, ...ISO_3166_COUNTRIES];
+        const sel = new CustomSelect(selectHost, {
+          items: countryOptions,
+          value: curCountry,
+          placeholder: 'Country',
+          searchPlaceholder: 'Search country or code...',
+          searchable: true,
+          disabled: jobLocked,
+          overlay: true,
+          menuMinWidth: 220,
+          ariaLabel: `123RF country for ${item.filename || 'item'}`,
+          onChange: (nextVal) => {
+            const latest = (store.getState().results?.items || []).find((it) => it.id === itemId) || item;
+            void saveInlinePlatformMeta(latest, 'country_123rf', String(nextVal || 'ID').toUpperCase());
+          }
+        });
+        csvInlineSelects.push(sel);
+      }
+    });
 
     tbody.querySelectorAll('[data-csv-field]').forEach((input) => {
       input.addEventListener('change', () => {
@@ -1123,14 +1240,8 @@ export function mountResultsPage(container, ctx) {
 
   function renderCsvPanel(state) {
     const listHost = container.querySelector('#resPlatformList');
-    const outInput = container.querySelector('#resCsvOutInput');
     const exportBtn = container.querySelector('#resExportCsvBtn');
     const job = getSelectedJob(state);
-    const displayExportDir = getDisplayExportDir(state, job);
-
-    if (outInput) {
-      outInput.value = displayExportDir;
-    }
 
     const selectedPlatforms = new Set(state.results?.selectedPlatforms || state.settings?.csv_export_platforms || []);
     const exportsMap = new Map((state.results?.exports || []).map((f) => [f.platform, f]));
@@ -1357,8 +1468,6 @@ export function mountResultsPage(container, ctx) {
         store.patch({ jobs: remaining });
         if (deletedSelected) {
           const nextId = remaining[0]?.id || null;
-          customExportDir = '';
-          serverExportDir = '';
           lastAnchorIndex = -1;
           store.patchResults({
             selectedJobId: nextId,
@@ -1393,8 +1502,6 @@ export function mountResultsPage(container, ctx) {
     onChange: (nextVal) => {
       const id = Number(nextVal);
       if (id) {
-        customExportDir = '';
-        serverExportDir = '';
         store.patchResults({ selectedJobId: id, focusItemId: null, selectedItemIds: [], checkedItemIds: [] });
       }
     }
@@ -1701,40 +1808,6 @@ export function mountResultsPage(container, ctx) {
     }
   });
 
-  container.querySelector('#resOpenCsvOutBtn')?.addEventListener('click', async () => {
-    const state = store.getState();
-    const job = getSelectedJob(state);
-    const csvDir = getDisplayExportDir(state, job);
-    const fallbackDir = getBaseOutputDir(state, job);
-    if (!window.rjMeta?.openPath) {
-      return;
-    }
-    if (csvDir) {
-      const opened = await window.rjMeta.openPath(csvDir).catch(() => false);
-      if (opened !== false || !fallbackDir || fallbackDir === csvDir) {
-        return;
-      }
-    }
-    if (fallbackDir) {
-      void window.rjMeta.openPath(fallbackDir);
-    }
-  });
-
-  container.querySelector('#resBrowseCsvOutBtn')?.addEventListener('click', async () => {
-    if (!window.rjMeta?.selectFolder) {
-      return;
-    }
-    const chosen = await window.rjMeta.selectFolder();
-    if (chosen) {
-      customExportDir = chosen;
-      const job = getSelectedJob(store.getState());
-      if (job) {
-        await refreshExportsOnly(job.id);
-      }
-      renderCsvPanel(store.getState());
-    }
-  });
-
   container.querySelector('#resSelectAllPlatformsBtn')?.addEventListener('click', () => {
     const current = store.getState().results?.selectedPlatforms || [];
     const nextList =
@@ -1775,9 +1848,26 @@ export function mountResultsPage(container, ctx) {
 
     if (job && job.id !== lastLoadedJobId) {
       lastLoadedJobId = job.id;
+      lastSeenCsvExportRef = state.lastCsvExport || null;
+      lastSeenJobFinishedRef = state.lastJobFinished || null;
       void loadJobData(job.id);
     } else if (!job && lastLoadedJobId !== null) {
       lastLoadedJobId = null;
+    } else if (job) {
+      if (state.lastCsvExport && state.lastCsvExport !== lastSeenCsvExportRef) {
+        lastSeenCsvExportRef = state.lastCsvExport;
+        const exportJobId = state.lastCsvExport.job_id ?? job.id;
+        if (exportJobId === job.id) {
+          void refreshExportsOnly(job.id);
+        }
+      }
+      if (state.lastJobFinished && state.lastJobFinished !== lastSeenJobFinishedRef) {
+        lastSeenJobFinishedRef = state.lastJobFinished;
+        const finishedJobId = state.lastJobFinished.job_id ?? job.id;
+        if (finishedJobId === job.id) {
+          void refreshJobItemsAndExports(job.id);
+        }
+      }
     }
 
     csvPlatformSelect.setValue(state.results?.csvPlatform || 'adobe_stock', true);

@@ -89,9 +89,10 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.rc-add-popover\s*\{/);
   assert.match(compCss, /\.custom-select-menu\.is-dropup/);
   assert.match(compCss, /\.custom-select-menu\.is-align-right/);
-  assert.match(compCss, /\.custom-select-menu\.is-viewport-overlay\s*\{/);
+  assert.match(compCss, /\.custom-select-menu\.is-viewport-overlay\s*\{[^}]*left:\s*auto;/s);
   assert.match(compCss, /\.custom-select-option-action\s*\{/);
   assert.match(compCss, /\.rc-explorer-menu\s*\{/);
+  assert.match(compCss, /\.platform-meta-pair:has\(\.custom-select\.is-open\)/);
   assert.match(compCss, /\.platform-meta-group:has\(\.custom-select\.is-open\)/);
   assert.match(compCss, /\.modal-dialog--studio\s*\{/);
   assert.match(compCss, /\.modal-dialog--preview\s*\{/);
@@ -103,7 +104,11 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);
   assert.match(pagesCss, /\.item-modal-grid--split\s*\{/);
   assert.match(pagesCss, /\.item-modal-editor-pane\s*\{/);
+  assert.match(pagesCss, /\.platform-meta-pair\s*\{/);
   assert.match(pagesCss, /\.platform-meta-three-col\s*\{/);
+  assert.match(pagesCss, /\.csv-preview-table\s*\{[^}]*table-layout:\s*fixed;/s);
+  assert.match(pagesCss, /\.csv-filename-stem\s*\{/);
+  assert.match(pagesCss, /\.csv-inline-select-host\s*\{/);
   assert.match(pagesCss, /\.csv-pill-btn\s*\{/);
   assert.match(pagesCss, /\.key-verify-summary\s*\{/);
   assert.match(pagesCss, /\.key-verify-details\s*\{/);

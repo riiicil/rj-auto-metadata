@@ -23,6 +23,7 @@ function createInitialState() {
     logs: [],
     circuitBreaker: null,
     lastCsvExport: null,
+    lastJobFinished: null,
     workspace: {
       sourcePaths: [],
       stagedFiles: [],
@@ -155,6 +156,7 @@ export class AppStore {
       activeItems: [],
       circuitBreaker: null,
       lastCsvExport: null,
+      lastJobFinished: null,
       workspace: {
         ...this._state.workspace,
         sourcePaths: [],
@@ -194,6 +196,7 @@ export class AppStore {
       activeItems: [],
       circuitBreaker: null,
       lastCsvExport: null,
+      lastJobFinished: null,
       workspace: {
         ...this._state.workspace,
         sourcePaths: restoredSources,
@@ -276,7 +279,8 @@ export class AppStore {
         ...this._state,
         activeJob: nextJob,
         circuitBreaker: null,
-        lastCsvExport: null
+        lastCsvExport: null,
+        lastJobFinished: null
       };
       this._notify();
       return;
@@ -434,30 +438,48 @@ export class AppStore {
     }
 
     if (type === 'csv_export') {
-      this._state = { ...this._state, lastCsvExport: evt };
+      this._state = { ...this._state, lastCsvExport: { ...evt } };
       this._notify();
       return;
     }
 
     if (type === 'job_finished') {
-      const nextActive = this._state.activeJob
-        ? {
-            ...this._state.activeJob,
-            status: evt.status ?? this._state.activeJob.status,
-            error_message: evt.error_message ?? this._state.activeJob.error_message ?? '',
-            completed_items: evt.completed_items ?? this._state.activeJob.completed_items,
-            failed_items: evt.failed_items ?? this._state.activeJob.failed_items,
-            skipped_items: evt.skipped_items ?? this._state.activeJob.skipped_items,
-            cancelled_items: evt.cancelled_items ?? this._state.activeJob.cancelled_items
-          }
-        : null;
-      const nextJobs = this._state.jobs.map((job) =>
-        nextActive && job.id === nextActive.id ? { ...job, ...nextActive } : job
-      );
+      const finishedJobId = evt.job_id ?? this._state.activeJob?.id ?? null;
+      const nextActive =
+        this._state.activeJob && (finishedJobId === null || this._state.activeJob.id === finishedJobId)
+          ? {
+              ...this._state.activeJob,
+              status: evt.status ?? this._state.activeJob.status,
+              error_message: evt.error_message ?? this._state.activeJob.error_message ?? '',
+              completed_items: evt.completed_items ?? this._state.activeJob.completed_items,
+              failed_items: evt.failed_items ?? this._state.activeJob.failed_items,
+              skipped_items: evt.skipped_items ?? this._state.activeJob.skipped_items,
+              cancelled_items: evt.cancelled_items ?? this._state.activeJob.cancelled_items
+            }
+          : this._state.activeJob;
+      const nextJobs = this._state.jobs.map((job) => {
+        if (finishedJobId === null || job.id !== finishedJobId) {
+          return job;
+        }
+        return {
+          ...job,
+          status: evt.status ?? job.status,
+          error_message: evt.error_message ?? job.error_message ?? '',
+          completed_items: evt.completed_items ?? job.completed_items,
+          failed_items: evt.failed_items ?? job.failed_items,
+          skipped_items: evt.skipped_items ?? job.skipped_items,
+          cancelled_items: evt.cancelled_items ?? job.cancelled_items
+        };
+      });
       this._state = {
         ...this._state,
         activeJob: nextActive,
-        jobs: nextJobs
+        jobs: nextJobs,
+        lastJobFinished: {
+          job_id: finishedJobId,
+          status: evt.status ?? nextActive?.status ?? '',
+          timestamp: evt.timestamp || ''
+        }
       };
       this._notify();
     }

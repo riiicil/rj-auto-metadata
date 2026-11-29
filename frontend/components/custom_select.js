@@ -425,9 +425,10 @@ export class CustomSelect {
     }
 
     if (isOverlay && (triggerRect.width > 0 || triggerRect.height > 0)) {
+      const measuredWidth = Math.min(menuRect.width || 0, 320);
       const desiredWidth = Math.min(
         Math.max(160, vw - 16),
-        Math.max(triggerRect.width || 0, menuRect.width || 0, this.menuMinWidth || 160)
+        Math.max(triggerRect.width || 0, measuredWidth, this.menuMinWidth || 160)
       );
       const shouldAlignRight =
         this.align === 'right' ||
@@ -440,7 +441,7 @@ export class CustomSelect {
       this.menuEl.style.left = `${Math.round(clampedLeft)}px`;
       this.menuEl.style.right = 'auto';
       this.menuEl.style.minWidth = `${Math.round(desiredWidth)}px`;
-      this.menuEl.style.maxWidth = `${Math.max(180, vw - 16)}px`;
+      this.menuEl.style.maxWidth = `${Math.min(340, Math.max(180, vw - 16))}px`;
 
       if (shouldDropup) {
         this.menuEl.style.top = 'auto';

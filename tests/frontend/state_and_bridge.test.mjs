@@ -282,9 +282,12 @@ test('AppStore synchronizes platforms on setSettings, handles Workspace reset/cl
     level: 'WARNING',
     message: 'Rate limit retry scheduled'
   });
+  store.applyWsEvent({ type: 'csv_export', job_id: 42, ok: true });
   store.applyWsEvent({ type: 'job_finished', job_id: 42, status: 'completed', completed_items: 1 });
 
   assert.equal(store.getState().activeJob.status, 'completed');
+  assert.equal(store.getState().lastCsvExport.job_id, 42);
+  assert.deepEqual(store.getState().lastJobFinished, { job_id: 42, status: 'completed', timestamp: '' });
   assert.equal(store.getState().results.items[0].title, 'Golden Hour');
   assert.equal(store.getState().logs.length, 1);
 
