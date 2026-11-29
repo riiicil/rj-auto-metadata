@@ -17,17 +17,31 @@ function normalizeItem(raw) {
  * Keyboard-accessible dark precision dropdown with optional live filtering.
  */
 export class CustomSelect {
+  static instances = new Set();
+
+  static closeAll(exceptInstance = null) {
+    for (const instance of [...CustomSelect.instances]) {
+      if (instance !== exceptInstance && instance.isOpen) {
+        instance.close();
+      }
+    }
+  }
+
   constructor(container, options = {}) {
     if (!container) {
       throw new Error('CustomSelect requires a host container element');
     }
     this.container = container;
+    this._doc = this.container.ownerDocument || document;
+    this._win = this._doc?.defaultView || globalThis.window || null;
     this.items = (options.items || []).map(normalizeItem);
     this.value = options.value !== undefined ? String(options.value) : '';
     this.placeholder = options.placeholder || 'Select an option';
+    this.searchPlaceholder = options.searchPlaceholder || 'Filter options...';
     this.emptyText = options.emptyText || 'No matching options';
     this.searchable = Boolean(options.searchable);
     this.disabled = Boolean(options.disabled);
+    this.align = options.align || 'auto';
     this.ariaLabel = options.ariaLabel || this.placeholder;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : null;
 
@@ -40,11 +54,18 @@ export class CustomSelect {
         this.close();
       }
     };
+    this._onWindowResize = () => {
+      if (this.isOpen) {
+        this._positionMenu();
+      }
+    };
 
+    CustomSelect.instances.add(this);
     this._renderSkeleton();
     this._syncTrigger();
     this._renderOptions();
-    document.addEventListener('click', this._onDocClick);
+    this._doc.addEventListener('click', this._onDocClick);
+    this._win?.addEventListener?.('resize', this._onWindowResize);
   }
 
   _renderSkeleton() {
@@ -78,7 +99,7 @@ export class CustomSelect {
       searchWrap.className = 'custom-select-search';
       this.searchInput = document.createElement('input');
       this.searchInput.type = 'text';
-      this.searchInput.placeholder = 'Filter options...';
+      this.searchInput.placeholder = this.searchPlaceholder;
       this.searchInput.setAttribute('aria-label', 'Filter options');
       this.searchInput.addEventListener('input', () => {
         this.searchQuery = this.searchInput.value.trim().toLowerCase();
@@ -97,8 +118,7 @@ export class CustomSelect {
     this.listEl.setAttribute('role', 'listbox');
     this.menuEl.appendChild(this.listEl);
 
-    this.triggerBtn.addEventListener('click', (evt) => {
-      evt.stopPropagation();
+    this.triggerBtn.addEventListener('click', () => {
       if (this.disabled) {
         return;
       }
@@ -231,40 +251,111 @@ export class CustomSelect {
     }
   }
 
+  _positionMenu() {
+    this.menuEl.classList.remove('is-dropup', 'is-align-right');
+    this.root.classList.remove('is-dropup', 'is-align-right');
+    this.listEl.style.maxHeight = '';
+
+    if (typeof this.triggerBtn.getBoundingClientRect !== 'function') {
+      if (this.align === 'right') {
+        this.menuEl.classList.add('is-align-right');
+        this.root.classList.add('is-align-right');
+      }
+      return;
+    }
+
+    const triggerRect = this.triggerBtn.getBoundingClientRect();
+    const vw = Number(this._win?.innerWidth) || 1280;
+    const vh = Number(this._win?.innerHeight) || 800;
+
+    let boundTop = 0;
+    let boundLeft = 0;
+    let boundBottom = vh;
+    let boundRight = vw;
+
+    const boundContainer = this.root.closest?.('.modal-dialog, .modal-body');
+    if (boundContainer && typeof boundContainer.getBoundingClientRect === 'function') {
+      const containerRect = boundContainer.getBoundingClientRect();
+      if (containerRect && containerRect.height > 0 && containerRect.width > 0) {
+        boundTop = Math.max(boundTop, containerRect.top);
+        boundLeft = Math.max(boundLeft, containerRect.left);
+        boundBottom = Math.min(boundBottom, containerRect.bottom);
+        boundRight = Math.min(boundRight, containerRect.right);
+      }
+    }
+
+    const spaceBelow = Math.max(0, boundBottom - triggerRect.bottom - 8);
+    const spaceAbove = Math.max(0, triggerRect.top - boundTop - 8);
+    const menuRect =
+      typeof this.menuEl.getBoundingClientRect === 'function'
+        ? this.menuEl.getBoundingClientRect()
+        : { height: 0, width: 0 };
+    const estimatedHeight = Math.max(
+      menuRect.height || 0,
+      Math.min(
+        270,
+        (this.searchable ? 42 : 0) + Math.min(Math.max(this.items.length, 1), 7) * 32 + 12
+      )
+    );
+
+    const shouldDropup = spaceBelow < Math.min(estimatedHeight, 220) && spaceAbove > spaceBelow;
+    this.menuEl.classList.toggle('is-dropup', shouldDropup);
+    this.root.classList.toggle('is-dropup', shouldDropup);
+
+    const availableSpace = shouldDropup ? spaceAbove : spaceBelow;
+    if (availableSpace > 0) {
+      this.listEl.style.maxHeight = `${Math.max(
+        100,
+        Math.min(230, Math.floor(availableSpace - (this.searchable ? 44 : 10)))
+      )}px`;
+    }
+
+    const menuWidth = Math.max(menuRect.width || 0, triggerRect.width || 0);
+    const shouldAlignRight =
+      this.align === 'right' ||
+      (this.align !== 'left' &&
+        triggerRect.left + menuWidth > boundRight - 8 &&
+        triggerRect.right - menuWidth >= boundLeft + 8);
+    this.menuEl.classList.toggle('is-align-right', shouldAlignRight);
+    this.root.classList.toggle('is-align-right', shouldAlignRight);
+  }
+
   open() {
     if (this.disabled) {
       return;
     }
+    CustomSelect.closeAll(this);
     this.isOpen = true;
     this.root.classList.add('is-open');
     this.menuEl.hidden = false;
     this.triggerBtn.setAttribute('aria-expanded', 'true');
+    this.searchQuery = '';
+    if (this.searchInput) {
+      this.searchInput.value = '';
+    }
     const selectedIdx = this._getFilteredItems().findIndex((item) => item.value === this.value);
     this.highlightIndex = selectedIdx >= 0 ? selectedIdx : 0;
     this._renderOptions();
+    this._positionMenu();
     if (this.searchInput) {
-      this.searchInput.value = '';
-      this.searchQuery = '';
-      this._renderOptions();
       this.searchInput.focus?.();
     }
   }
 
   close() {
     this.isOpen = false;
-    this.root.classList.remove('is-open');
+    this.root.classList.remove('is-open', 'is-dropup', 'is-align-right');
+    this.menuEl.classList.remove('is-dropup', 'is-align-right');
     this.menuEl.hidden = true;
+    this.listEl.style.maxHeight = '';
     this.triggerBtn.setAttribute('aria-expanded', 'false');
   }
 
   selectItem(item) {
-    const prev = this.value;
     this.value = item.value;
     this._syncTrigger();
     this.close();
-    if (this.onChange && prev !== this.value) {
-      this.onChange(this.value, item);
-    } else if (this.onChange) {
+    if (this.onChange) {
       this.onChange(this.value, item);
     }
   }
@@ -301,7 +392,12 @@ export class CustomSelect {
   }
 
   destroy() {
-    document.removeEventListener('click', this._onDocClick);
+    if (this.isOpen) {
+      this.close();
+    }
+    this._doc?.removeEventListener('click', this._onDocClick);
+    this._win?.removeEventListener?.('resize', this._onWindowResize);
+    CustomSelect.instances.delete(this);
   }
 }
 

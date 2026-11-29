@@ -499,8 +499,12 @@ export class ShimElement {
         handler(eventObj);
       }
     }
-    if (!propagationStopped && eventObj.bubbles && this.parentNode && this.parentNode.dispatchEvent) {
-      this.parentNode.dispatchEvent(eventObj);
+    if (!propagationStopped && eventObj.bubbles) {
+      if (this.parentNode && this.parentNode.dispatchEvent) {
+        this.parentNode.dispatchEvent(eventObj);
+      } else if (this === this.ownerDocument?.body && this.ownerDocument?.dispatchEvent) {
+        this.ownerDocument.dispatchEvent(eventObj);
+      }
     }
     return true;
   }
@@ -527,6 +531,10 @@ export class ShimElement {
   }
 
   scrollIntoView() {}
+
+  getBoundingClientRect() {
+    return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
 
   closest(selector) {
     const selectors = String(selector || '')
@@ -653,6 +661,8 @@ export function installDomGlobals({ rjMeta = null } = {}) {
 
   const winListeners = new Map();
   const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
     location: { hash: '#/' },
     rjMeta,
     addEventListener: (type, fn) => {
@@ -674,6 +684,7 @@ export function installDomGlobals({ rjMeta = null } = {}) {
       return true;
     }
   };
+  doc.defaultView = win;
 
   let blobSeq = 0;
   const revokedUrls = [];

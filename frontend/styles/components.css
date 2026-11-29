@@ -181,6 +181,108 @@
     color: var(--text-primary);
   }
 
+  .rj-btn-link {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent-bright);
+    cursor: pointer;
+    transition: color var(--transition-fast), opacity var(--transition-fast);
+  }
+
+  .rj-btn-link:hover:not(:disabled) {
+    color: var(--accent-text);
+    text-decoration: underline;
+  }
+
+  .rj-btn-link:focus-visible {
+    outline: none;
+    box-shadow: var(--rc-focus-halo);
+    border-radius: var(--radius-xs);
+  }
+
+  .rj-btn-link:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  @keyframes rjIconSpin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .btn.is-spinning svg,
+  svg.is-spinning {
+    animation: rjIconSpin 0.85s linear infinite;
+  }
+
+  .rc-add-menu-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .rc-add-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 168px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--rc-control-border);
+    box-shadow: var(--shadow-dropdown);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 600;
+  }
+
+  .rc-add-popover[hidden] {
+    display: none;
+  }
+
+  .rc-add-popover-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: var(--radius-xs);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    text-align: left;
+    background: transparent;
+    border: 0;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+
+  .rc-add-popover-item svg {
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .rc-add-popover-item:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+  }
+
+  .rc-add-popover-item:hover:not(:disabled) svg {
+    color: var(--accent-bright);
+  }
+
   .field-group {
     display: flex;
     flex-direction: column;
@@ -499,7 +601,9 @@
 
   .field-group:has(.custom-select.is-open),
   .hud-section-box:has(.custom-select.is-open),
-  .studio-toolbar:has(.custom-select.is-open) {
+  .studio-toolbar:has(.custom-select.is-open),
+  .modal-body:has(.custom-select.is-open),
+  .item-modal-editor-pane:has(.custom-select.is-open) {
     position: relative;
     z-index: 500;
   }
@@ -556,6 +660,19 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
+  }
+
+  .custom-select-menu.is-dropup,
+  .custom-select-menu.dropup {
+    top: auto;
+    bottom: calc(100% + 4px);
+  }
+
+  .custom-select-menu.is-align-right,
+  .custom-select-menu.align-right {
+    left: auto;
+    right: 0;
+    min-width: 100%;
   }
 
   .custom-select-search {
@@ -966,9 +1083,18 @@
     transition: background-color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
   }
 
+  .hud-queue-row.has-checkbox {
+    grid-template-columns: auto 44px minmax(0, 1fr) auto;
+  }
+
   .hud-queue-row:not(.is-running):not(.is-selected):hover {
     background: var(--bg-hover);
     border-color: var(--rc-border-card);
+  }
+
+  .hud-queue-row.is-checked {
+    border-color: var(--accent-border);
+    background: rgba(7, 145, 131, 0.06);
   }
 
   .hud-queue-row.is-selected {
@@ -1010,7 +1136,9 @@
   .row-border-glow rect {
     fill: none;
     stroke: var(--accent-primary);
+    stroke-linecap: round;
     stroke-dasharray: 28 72;
+    vector-effect: non-scaling-stroke;
     animation: rjRowGlowSpin 2.4s linear infinite;
   }
 
@@ -1257,6 +1385,11 @@
     width: min(520px, 100%);
   }
 
+  .modal-dialog--studio {
+    width: min(940px, 100%);
+    height: min(760px, calc(100vh - 48px));
+  }
+
   .modal-header {
     padding: 12px 16px;
     background: var(--bg-surface);
@@ -1281,6 +1414,13 @@
     min-height: 0;
     overflow-y: auto;
     padding: 16px;
+  }
+
+  .modal-body--split {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
   }
 
   .modal-footer {

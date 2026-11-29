@@ -63,3 +63,18 @@ test('electron main process registers every IPC channel invoked by preload', () 
   assert.match(mainSrc, /contextIsolation\s*:\s*true/);
   assert.match(mainSrc, /nodeIntegration\s*:\s*false/);
 });
+
+test('electron main process supports all expanded Addendum 5 media extensions', () => {
+  for (const ext of ['.tiff', '.tif', '.mpg', '.m2ts', '.asf', '.dv', '.gif']) {
+    assert.ok(
+      mainSrc.includes(`'${ext}'`),
+      `Expected main.ts ALLOWED_OPEN_FILE_EXTENSIONS to include "${ext}"`
+    );
+    const bare = ext.slice(1);
+    assert.ok(
+      mainSrc.includes(`'${bare}'`),
+      `Expected main.ts DEFAULT_MEDIA_EXTENSIONS to include "${bare}"`
+    );
+  }
+  assert.match(mainSrc, /export function buildFileDialogFilters/);
+});

@@ -185,6 +185,59 @@ test('CustomSelect filters items and updates selected value cleanly', () => {
   }
 });
 
+test('CustomSelect enforces single-open registry, outside-click dismissal, and modal/viewport dropup & align-right positioning', () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const modalDialog = doc.createElement('div');
+    modalDialog.className = 'modal-dialog';
+    modalDialog.getBoundingClientRect = () => ({ top: 60, left: 200, right: 1080, bottom: 700, width: 880, height: 640 });
+
+    const hostA = doc.createElement('div');
+    const hostB = doc.createElement('div');
+    modalDialog.appendChild(hostA);
+    modalDialog.appendChild(hostB);
+    doc.body.appendChild(modalDialog);
+
+    const items = Array.from({ length: 8 }, (_, idx) => ({ value: `opt-${idx}`, label: `Option ${idx}` }));
+    const selectA = new CustomSelect(hostA, { items, value: 'opt-0' });
+    const selectB = new CustomSelect(hostB, { items, value: 'opt-1', searchable: true });
+
+    selectA.triggerBtn.getBoundingClientRect = () => ({ top: 120, left: 240, right: 440, bottom: 152, width: 200, height: 32 });
+    selectB.triggerBtn.getBoundingClientRect = () => ({ top: 630, left: 900, right: 1060, bottom: 662, width: 160, height: 32 });
+    selectB.menuEl.getBoundingClientRect = () => ({ top: 0, left: 0, right: 240, bottom: 240, width: 240, height: 240 });
+
+    assert.equal(CustomSelect.instances.has(selectA), true);
+    assert.equal(CustomSelect.instances.has(selectB), true);
+
+    selectA.triggerBtn.click();
+    assert.equal(selectA.isOpen, true);
+    assert.equal(selectB.isOpen, false);
+
+    // Opening B closes A automatically and activates modal dropup + align-right positioning
+    selectB.triggerBtn.click();
+    assert.equal(selectA.isOpen, false);
+    assert.equal(selectB.isOpen, true);
+    assert.equal(selectB.menuEl.classList.contains('is-dropup'), true);
+    assert.equal(selectB.menuEl.classList.contains('is-align-right'), true);
+    assert.ok(selectB.listEl.style.maxHeight.endsWith('px'));
+
+    // Outside click dismisses open dropdown cleanly and close resets directional classes
+    doc.body.click();
+    assert.equal(selectB.isOpen, false);
+    assert.equal(selectB.menuEl.classList.contains('is-dropup'), false);
+    assert.equal(selectB.menuEl.classList.contains('is-align-right'), false);
+    assert.equal(selectB.listEl.style.maxHeight, '');
+
+    selectA.destroy();
+    selectB.destroy();
+    assert.equal(CustomSelect.instances.has(selectA), false);
+    assert.equal(CustomSelect.instances.has(selectB), false);
+  } finally {
+    dom.cleanup();
+  }
+});
+
 test('mountWorkspacePage supports multi-source staging, List/Grid thumbnails, AI config preservation, preview modal, and footer state machine', async () => {
   const dom = installDomGlobals({
     rjMeta: {

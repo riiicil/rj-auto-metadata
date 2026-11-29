@@ -31,11 +31,13 @@ function createInitialState() {
       search: '',
       recursive: false,
       selectedIds: [],
+      checkedIds: [],
       openSections: {
-        ai: true,
         output: true,
+        ai: true,
+        prompt: false,
         pipeline: false,
-        prompt: false
+        csv: false
       }
     },
     results: {
@@ -50,6 +52,7 @@ function createInitialState() {
       selectedPlatforms: EXPORT_PLATFORMS.map((p) => p.id),
       csvPlatform: 'adobe_stock',
       selectedItemIds: [],
+      checkedItemIds: [],
       focusItemId: null
     },
     logsUi: {
@@ -156,7 +159,8 @@ export class AppStore {
         sourcePaths: [],
         stagedFiles: [],
         inspection: null,
-        selectedIds: []
+        selectedIds: [],
+        checkedIds: []
       }
     };
     this._notify();
@@ -193,7 +197,8 @@ export class AppStore {
         ...this._state.workspace,
         sourcePaths: restoredSources,
         stagedFiles: restoredFiles,
-        selectedIds: []
+        selectedIds: [],
+        checkedIds: []
       }
     };
     this._notify();
@@ -304,6 +309,17 @@ export class AppStore {
             (evt.filename && entry.filename === evt.filename)
         );
         const existing = idx >= 0 ? items[idx] : {};
+        const nextStatus = evt.status ?? existing.status ?? 'pending';
+        const nextPipelineStep =
+          nextStatus !== 'running'
+            ? null
+            : Object.prototype.hasOwnProperty.call(evt, 'pipeline_step')
+              ? (evt.pipeline_step ?? null)
+              : (existing.pipeline_step ?? null);
+        const nextPlatformMeta =
+          evt.platform_meta && typeof evt.platform_meta === 'object'
+            ? { ...(existing.platform_meta || {}), ...evt.platform_meta }
+            : (existing.platform_meta || {});
         const updatedFields = {
           ...existing,
           id: evt.item_id ?? existing.id,
@@ -311,8 +327,10 @@ export class AppStore {
           filename: evt.filename ?? existing.filename,
           output_path: evt.output_path ?? existing.output_path ?? '',
           media_type: evt.media_type ?? existing.media_type ?? 'image',
-          status: evt.status ?? existing.status ?? 'pending',
+          status: nextStatus,
+          pipeline_step: nextPipelineStep,
           exif_status: evt.exif_status ?? existing.exif_status ?? 'pending',
+          size_bytes: evt.size_bytes ?? existing.size_bytes ?? 0,
           retry_count: evt.retry_count ?? existing.retry_count ?? 0,
           error_code: evt.error_code ?? existing.error_code ?? '',
           error_message: evt.error_message ?? existing.error_message ?? '',
@@ -320,7 +338,8 @@ export class AppStore {
           description: evt.description ?? existing.description ?? '',
           keywords: Array.isArray(evt.keywords) ? evt.keywords : existing.keywords || [],
           adobe_category_id: evt.adobe_category_id ?? existing.adobe_category_id ?? '',
-          shutterstock_category: evt.shutterstock_category ?? existing.shutterstock_category ?? ''
+          shutterstock_category: evt.shutterstock_category ?? existing.shutterstock_category ?? '',
+          platform_meta: nextPlatformMeta
         };
         if (idx >= 0) {
           items[idx] = updatedFields;
@@ -336,22 +355,37 @@ export class AppStore {
         evt.job_id === nextResults.selectedJobId &&
         Array.isArray(nextResults.items)
       ) {
-        const updatedResultsItems = nextResults.items.map((entry) =>
-          entry.id === evt.item_id
-            ? {
-                ...entry,
-                status: evt.status ?? entry.status,
-                exif_status: evt.exif_status ?? entry.exif_status,
-                title: evt.title ?? entry.title,
-                description: evt.description ?? entry.description,
-                keywords: Array.isArray(evt.keywords) ? evt.keywords : entry.keywords,
-                adobe_category_id: evt.adobe_category_id ?? entry.adobe_category_id,
-                shutterstock_category: evt.shutterstock_category ?? entry.shutterstock_category,
-                error_code: evt.error_code ?? entry.error_code,
-                error_message: evt.error_message ?? entry.error_message
-              }
-            : entry
-        );
+        const updatedResultsItems = nextResults.items.map((entry) => {
+          if (entry.id !== evt.item_id) {
+            return entry;
+          }
+          const nextStatus = evt.status ?? entry.status;
+          const nextPipelineStep =
+            nextStatus !== 'running'
+              ? null
+              : Object.prototype.hasOwnProperty.call(evt, 'pipeline_step')
+                ? (evt.pipeline_step ?? null)
+                : (entry.pipeline_step ?? null);
+          const nextPlatformMeta =
+            evt.platform_meta && typeof evt.platform_meta === 'object'
+              ? { ...(entry.platform_meta || {}), ...evt.platform_meta }
+              : (entry.platform_meta || {});
+          return {
+            ...entry,
+            status: nextStatus,
+            pipeline_step: nextPipelineStep,
+            exif_status: evt.exif_status ?? entry.exif_status,
+            size_bytes: evt.size_bytes ?? entry.size_bytes ?? 0,
+            title: evt.title ?? entry.title,
+            description: evt.description ?? entry.description,
+            keywords: Array.isArray(evt.keywords) ? evt.keywords : entry.keywords,
+            adobe_category_id: evt.adobe_category_id ?? entry.adobe_category_id,
+            shutterstock_category: evt.shutterstock_category ?? entry.shutterstock_category,
+            platform_meta: nextPlatformMeta,
+            error_code: evt.error_code ?? entry.error_code,
+            error_message: evt.error_message ?? entry.error_message
+          };
+        });
         nextResults = { ...nextResults, items: updatedResultsItems };
       }
 

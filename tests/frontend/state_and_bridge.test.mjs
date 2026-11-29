@@ -202,9 +202,20 @@ test('AppRouter handles 4 Studio routes, normalizes hashes, and triggers before-
 
 test('AppStore synchronizes platforms on setSettings, handles Workspace reset/clear, and merges WS events', () => {
   const store = new AppStore();
+  assert.deepEqual(store.getState().workspace.checkedIds, []);
+  assert.deepEqual(store.getState().results.checkedItemIds, []);
+  assert.deepEqual(store.getState().workspace.openSections, {
+    output: true,
+    ai: true,
+    prompt: false,
+    pipeline: false,
+    csv: false
+  });
+
   store.setSettings({ csv_export_platforms: ['adobe_stock', 'shutterstock'] });
   assert.deepEqual(store.getState().results.selectedPlatforms, ['adobe_stock', 'shutterstock']);
 
+  store.patchWorkspace({ checkedIds: ['file-1'] });
   store.patchResults({ selectedJobId: 42, items: [{ id: 100, status: 'pending', keywords: [] }] });
   store.setActiveJob(
     { id: 42, job_uid: 'uid-42', status: 'running', source_paths: ['C:\\Media\\one.jpg'], completed_items: 0, total_items: 1 },
@@ -215,10 +226,27 @@ test('AppStore synchronizes platforms on setSettings, handles Workspace reset/cl
     type: 'item_update',
     job_id: 42,
     item_id: 100,
+    status: 'running',
+    pipeline_step: 'ai_completion',
+    size_bytes: 2048,
+    platform_meta: { shutterstock_illustration: 'no' }
+  });
+  assert.equal(store.getState().activeItems[0].pipeline_step, 'ai_completion');
+  assert.equal(store.getState().activeItems[0].size_bytes, 2048);
+  assert.equal(store.getState().results.items[0].pipeline_step, 'ai_completion');
+  assert.equal(store.getState().results.items[0].platform_meta.shutterstock_illustration, 'no');
+
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 42,
+    item_id: 100,
     status: 'completed',
     exif_status: 'exif_ok',
     title: 'Golden Hour'
   });
+  assert.equal(store.getState().activeItems[0].pipeline_step, null);
+  assert.equal(store.getState().results.items[0].pipeline_step, null);
+
   store.applyWsEvent({
     type: 'log',
     job_id: 42,
@@ -235,10 +263,13 @@ test('AppStore synchronizes platforms on setSettings, handles Workspace reset/cl
   assert.equal(store.getState().activeJob, null);
   assert.equal(store.getState().workspace.stagedFiles[0].status, 'ready');
   assert.deepEqual(store.getState().workspace.sourcePaths, ['C:\\Media\\one.jpg']);
+  assert.deepEqual(store.getState().workspace.checkedIds, []);
 
+  store.patchWorkspace({ checkedIds: ['file-2'] });
   store.clearWorkspaceQueue();
   assert.equal(store.getState().workspace.stagedFiles.length, 0);
   assert.equal(store.getState().workspace.sourcePaths.length, 0);
+  assert.deepEqual(store.getState().workspace.checkedIds, []);
 });
 
 test('BridgeWsClient emits parsed JSON events and disconnects cleanly', async () => {

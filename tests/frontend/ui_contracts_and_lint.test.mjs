@@ -2,12 +2,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { EXPORT_PLATFORMS } from '../../frontend/services/validators.js';
+import {
+  EXPORT_PLATFORMS,
+  ISO_3166_COUNTRIES,
+  MEDIA_EXTENSIONS,
+  MIRICANVAS_CONTENT_TYPES,
+  PLATFORM_SUPPORTED_EXTENSIONS,
+  VECTEEZY_LICENSES,
+  detectMiriCanvasContentType,
+  isExtensionSupportedForPlatform,
+  normalizeStatusBadge
+} from '../../frontend/services/validators.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const frontendRoot = path.join(repoRoot, 'frontend');
 const electronSrcRoot = path.join(repoRoot, 'electron', 'src');
 const backendCsvPath = path.join(repoRoot, 'backend', 'app', 'services', 'csv_service.py');
+const backendMediaPrepPath = path.join(repoRoot, 'backend', 'app', 'services', 'media_prep_service.py');
 
 function walkFiles(dir, extensions) {
   const out = [];
@@ -73,8 +84,16 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.rc-dep-table\s*\{/);
   assert.match(compCss, /\.platform-toggle-card\.is-active\s*\{/);
   assert.match(compCss, /\.kw-chips-wrap\s*\{/);
+  assert.match(compCss, /\.rj-btn-link\s*\{/);
+  assert.match(compCss, /\.is-spinning\s*\{/);
+  assert.match(compCss, /\.rc-add-popover\s*\{/);
+  assert.match(compCss, /\.custom-select-menu\.is-dropup/);
+  assert.match(compCss, /\.custom-select-menu\.is-align-right/);
   assert.match(pagesCss, /\.hud-sidebar-scroll\s*\{/);
   assert.match(pagesCss, /\.hud-empty-state\s*\{/);
+  assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);
+  assert.match(pagesCss, /\.item-modal-grid--split\s*\{/);
+  assert.match(pagesCss, /\.item-modal-editor-pane\s*\{/);
 });
 
 test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {
@@ -89,10 +108,14 @@ test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version 
   assert.match(indexHtml, /id="navSettingsBtn"[^>]*data-route="settings"/);
   assert.doesNotMatch(indexHtml, /navOpenLogsBtn/);
   assert.match(indexHtml, /id="appVersionTag"/);
+  assert.match(indexHtml, /id="navResultsBtn"[\s\S]*?<path d="M18 22H4a2 2 0 0 1-2-2V6"/);
+  assert.match(indexHtml, /id="navSettingsBtn"[\s\S]*?<circle cx="12" cy="12" r="3"/);
 });
 
-test('EXPORT_PLATFORMS matches backend csv_service.py filenames cleanly', () => {
+test('EXPORT_PLATFORMS, MEDIA_EXTENSIONS, PLATFORM_SUPPORTED_EXTENSIONS, and metadata helpers match backend contracts', () => {
   const csvSrc = fs.readFileSync(backendCsvPath, 'utf-8');
+  const prepSrc = fs.readFileSync(backendMediaPrepPath, 'utf-8');
+
   for (const plat of EXPORT_PLATFORMS) {
     assert.ok(
       csvSrc.includes(`"${plat.filename}"`),
@@ -100,6 +123,51 @@ test('EXPORT_PLATFORMS matches backend csv_service.py filenames cleanly', () => 
     );
   }
   assert.equal(EXPORT_PLATFORMS.length, 6);
+
+  const mediaBlocksMatch = prepSrc.match(/IMAGE_EXTENSIONS[\s\S]*?SUPPORTED_MEDIA_EXTENSIONS/);
+  assert.ok(mediaBlocksMatch, 'Expected IMAGE/VECTOR/VIDEO extension sets in media_prep_service.py');
+  const backendExts = [...new Set([...mediaBlocksMatch[0].matchAll(/"(\.[a-z0-9]+)"/g)].map((m) => m[1]))];
+  assert.equal(MEDIA_EXTENSIONS.length, 21);
+  for (const ext of backendExts) {
+    assert.ok(MEDIA_EXTENSIONS.includes(ext), `MEDIA_EXTENSIONS missing backend extension ${ext}`);
+  }
+
+  const platExtBlockMatch = csvSrc.match(/PLATFORM_SUPPORTED_EXTENSIONS[\s\S]*?VECTEEZY_LICENSES/);
+  assert.ok(platExtBlockMatch, 'Missing PLATFORM_SUPPORTED_EXTENSIONS block in csv_service.py');
+  for (const plat of EXPORT_PLATFORMS) {
+    const match = platExtBlockMatch[0].match(
+      new RegExp(`"${plat.id}":\\s*frozenset\\(\\s*\\{([\\s\\S]*?)\\}\\s*\\)`)
+    );
+    assert.ok(match, `Missing PLATFORM_SUPPORTED_EXTENSIONS entry for ${plat.id} in csv_service.py`);
+    const expected = [...match[1].matchAll(/"(\.[a-z0-9]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(
+      [...PLATFORM_SUPPORTED_EXTENSIONS[plat.id]].sort(),
+      [...expected].sort(),
+      `PLATFORM_SUPPORTED_EXTENSIONS mismatch for ${plat.id}`
+    );
+  }
+
+  assert.equal(isExtensionSupportedForPlatform('depositphotos', 'clip.MP4'), true);
+  assert.equal(isExtensionSupportedForPlatform('123rf', 'icon.png'), false);
+  assert.deepEqual([...VECTEEZY_LICENSES], ['pro', 'free', 'editorial']);
+  assert.equal(MIRICANVAS_CONTENT_TYPES.includes('SVG element'), true);
+  assert.equal(detectMiriCanvasContentType('photo.JPG'), 'Photo');
+  assert.equal(detectMiriCanvasContentType('badge.png'), 'PNG element');
+  assert.equal(detectMiriCanvasContentType('vector.svg'), 'SVG element');
+  assert.equal(detectMiriCanvasContentType('clip.mp4'), 'None');
+
+  assert.ok(ISO_3166_COUNTRIES.length >= 240);
+  const codeSet = new Set(ISO_3166_COUNTRIES.map((c) => c.code));
+  assert.equal(codeSet.size, ISO_3166_COUNTRIES.length);
+  assert.ok(ISO_3166_COUNTRIES.some((c) => c.label === 'ID - Indonesia'));
+  assert.ok(ISO_3166_COUNTRIES.some((c) => c.label === 'US - United States'));
+
+  assert.equal(normalizeStatusBadge('running', 'prepare_media').label, 'Preparing');
+  assert.equal(normalizeStatusBadge('running', 'ai_completion').label, 'Generating');
+  assert.equal(normalizeStatusBadge('running', 'sanitize').label, 'Formatting');
+  assert.equal(normalizeStatusBadge('running', 'copy_output').label, 'Saving');
+  assert.equal(normalizeStatusBadge('running', 'embed_exif').label, 'Embedding');
+  assert.equal(normalizeStatusBadge('completed', 'embed_exif').label, 'Completed');
 });
 
 test('UI and Electron sources contain zero native emojis and zero hardcoded AI model slugs', () => {

@@ -8,6 +8,8 @@ export const MEDIA_EXTENSIONS = Object.freeze([
   '.jpg',
   '.jpeg',
   '.png',
+  '.tiff',
+  '.tif',
   '.svg',
   '.eps',
   '.ai',
@@ -18,8 +20,350 @@ export const MEDIA_EXTENSIONS = Object.freeze([
   '.flv',
   '.wmv',
   '.mpeg',
+  '.mpg',
+  '.m2ts',
+  '.asf',
+  '.dv',
+  '.gif',
   '.3gp'
 ]);
+
+export const PLATFORM_SUPPORTED_EXTENSIONS = Object.freeze({
+  adobe_stock: Object.freeze(['.ai', '.eps', '.svg', '.jpg', '.jpeg', '.png', '.mov', '.mp4', '.mpg', '.mpeg']),
+  shutterstock: Object.freeze(['.eps', '.jpg', '.jpeg', '.tiff', '.tif', '.mov', '.mp4']),
+  '123rf': Object.freeze(['.eps', '.jpg', '.jpeg', '.mov', '.mp4', '.wmv', '.avi', '.m2ts']),
+  vecteezy: Object.freeze(['.eps', '.ai', '.svg', '.jpg', '.jpeg', '.png', '.mp4', '.mov']),
+  depositphotos: Object.freeze([
+    '.eps',
+    '.ai',
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.mov',
+    '.mp4',
+    '.mpg',
+    '.mpeg',
+    '.avi',
+    '.wmv',
+    '.asf',
+    '.dv',
+    '.flv'
+  ]),
+  miricanvas: Object.freeze(['.svg', '.jpg', '.jpeg', '.png', '.mp4', '.gif'])
+});
+
+export const VECTEEZY_LICENSES = Object.freeze(['pro', 'free', 'editorial']);
+
+export const MIRICANVAS_TIERS = Object.freeze(['Premium', 'Standard']);
+
+export const MIRICANVAS_CONTENT_TYPES = Object.freeze([
+  'Photo',
+  'Photo (cut-out)',
+  'SVG element',
+  'PNG element',
+  'Background',
+  'None'
+]);
+
+export const ISO_3166_COUNTRIES = Object.freeze(
+  [
+    ['AD', 'Andorra'],
+    ['AE', 'United Arab Emirates'],
+    ['AF', 'Afghanistan'],
+    ['AG', 'Antigua & Barbuda'],
+    ['AI', 'Anguilla'],
+    ['AL', 'Albania'],
+    ['AM', 'Armenia'],
+    ['AO', 'Angola'],
+    ['AQ', 'Antarctica'],
+    ['AR', 'Argentina'],
+    ['AS', 'American Samoa'],
+    ['AT', 'Austria'],
+    ['AU', 'Australia'],
+    ['AW', 'Aruba'],
+    ['AX', 'Aland Islands'],
+    ['AZ', 'Azerbaijan'],
+    ['BA', 'Bosnia & Herzegovina'],
+    ['BB', 'Barbados'],
+    ['BD', 'Bangladesh'],
+    ['BE', 'Belgium'],
+    ['BF', 'Burkina Faso'],
+    ['BG', 'Bulgaria'],
+    ['BH', 'Bahrain'],
+    ['BI', 'Burundi'],
+    ['BJ', 'Benin'],
+    ['BL', 'Saint Barthelemy'],
+    ['BM', 'Bermuda'],
+    ['BN', 'Brunei'],
+    ['BO', 'Bolivia'],
+    ['BQ', 'Caribbean Netherlands'],
+    ['BR', 'Brazil'],
+    ['BS', 'Bahamas'],
+    ['BT', 'Bhutan'],
+    ['BV', 'Bouvet Island'],
+    ['BW', 'Botswana'],
+    ['BY', 'Belarus'],
+    ['BZ', 'Belize'],
+    ['CA', 'Canada'],
+    ['CC', 'Cocos (Keeling) Islands'],
+    ['CD', 'Congo - Kinshasa'],
+    ['CF', 'Central African Republic'],
+    ['CG', 'Congo - Brazzaville'],
+    ['CH', 'Switzerland'],
+    ['CI', "Cote d'Ivoire"],
+    ['CK', 'Cook Islands'],
+    ['CL', 'Chile'],
+    ['CM', 'Cameroon'],
+    ['CN', 'China'],
+    ['CO', 'Colombia'],
+    ['CR', 'Costa Rica'],
+    ['CU', 'Cuba'],
+    ['CV', 'Cape Verde'],
+    ['CW', 'Curacao'],
+    ['CX', 'Christmas Island'],
+    ['CY', 'Cyprus'],
+    ['CZ', 'Czechia'],
+    ['DE', 'Germany'],
+    ['DJ', 'Djibouti'],
+    ['DK', 'Denmark'],
+    ['DM', 'Dominica'],
+    ['DO', 'Dominican Republic'],
+    ['DZ', 'Algeria'],
+    ['EC', 'Ecuador'],
+    ['EE', 'Estonia'],
+    ['EG', 'Egypt'],
+    ['EH', 'Western Sahara'],
+    ['ER', 'Eritrea'],
+    ['ES', 'Spain'],
+    ['ET', 'Ethiopia'],
+    ['FI', 'Finland'],
+    ['FJ', 'Fiji'],
+    ['FK', 'Falkland Islands'],
+    ['FM', 'Micronesia'],
+    ['FO', 'Faroe Islands'],
+    ['FR', 'France'],
+    ['GA', 'Gabon'],
+    ['GB', 'United Kingdom'],
+    ['GD', 'Grenada'],
+    ['GE', 'Georgia'],
+    ['GF', 'French Guiana'],
+    ['GG', 'Guernsey'],
+    ['GH', 'Ghana'],
+    ['GI', 'Gibraltar'],
+    ['GL', 'Greenland'],
+    ['GM', 'Gambia'],
+    ['GN', 'Guinea'],
+    ['GP', 'Guadeloupe'],
+    ['GQ', 'Equatorial Guinea'],
+    ['GR', 'Greece'],
+    ['GS', 'South Georgia & South Sandwich Islands'],
+    ['GT', 'Guatemala'],
+    ['GU', 'Guam'],
+    ['GW', 'Guinea-Bissau'],
+    ['GY', 'Guyana'],
+    ['HK', 'Hong Kong SAR China'],
+    ['HM', 'Heard & McDonald Islands'],
+    ['HN', 'Honduras'],
+    ['HR', 'Croatia'],
+    ['HT', 'Haiti'],
+    ['HU', 'Hungary'],
+    ['ID', 'Indonesia'],
+    ['IE', 'Ireland'],
+    ['IL', 'Israel'],
+    ['IM', 'Isle of Man'],
+    ['IN', 'India'],
+    ['IO', 'British Indian Ocean Territory'],
+    ['IQ', 'Iraq'],
+    ['IR', 'Iran'],
+    ['IS', 'Iceland'],
+    ['IT', 'Italy'],
+    ['JE', 'Jersey'],
+    ['JM', 'Jamaica'],
+    ['JO', 'Jordan'],
+    ['JP', 'Japan'],
+    ['KE', 'Kenya'],
+    ['KG', 'Kyrgyzstan'],
+    ['KH', 'Cambodia'],
+    ['KI', 'Kiribati'],
+    ['KM', 'Comoros'],
+    ['KN', 'St. Kitts & Nevis'],
+    ['KP', 'North Korea'],
+    ['KR', 'South Korea'],
+    ['KW', 'Kuwait'],
+    ['KY', 'Cayman Islands'],
+    ['KZ', 'Kazakhstan'],
+    ['LA', 'Laos'],
+    ['LB', 'Lebanon'],
+    ['LC', 'St. Lucia'],
+    ['LI', 'Liechtenstein'],
+    ['LK', 'Sri Lanka'],
+    ['LR', 'Liberia'],
+    ['LS', 'Lesotho'],
+    ['LT', 'Lithuania'],
+    ['LU', 'Luxembourg'],
+    ['LV', 'Latvia'],
+    ['LY', 'Libya'],
+    ['MA', 'Morocco'],
+    ['MC', 'Monaco'],
+    ['MD', 'Moldova'],
+    ['ME', 'Montenegro'],
+    ['MF', 'St. Martin'],
+    ['MG', 'Madagascar'],
+    ['MH', 'Marshall Islands'],
+    ['MK', 'North Macedonia'],
+    ['ML', 'Mali'],
+    ['MM', 'Myanmar (Burma)'],
+    ['MN', 'Mongolia'],
+    ['MO', 'Macao SAR China'],
+    ['MP', 'Northern Mariana Islands'],
+    ['MQ', 'Martinique'],
+    ['MR', 'Mauritania'],
+    ['MS', 'Montserrat'],
+    ['MT', 'Malta'],
+    ['MU', 'Mauritius'],
+    ['MV', 'Maldives'],
+    ['MW', 'Malawi'],
+    ['MX', 'Mexico'],
+    ['MY', 'Malaysia'],
+    ['MZ', 'Mozambique'],
+    ['NA', 'Namibia'],
+    ['NC', 'New Caledonia'],
+    ['NE', 'Niger'],
+    ['NF', 'Norfolk Island'],
+    ['NG', 'Nigeria'],
+    ['NI', 'Nicaragua'],
+    ['NL', 'Netherlands'],
+    ['NO', 'Norway'],
+    ['NP', 'Nepal'],
+    ['NR', 'Nauru'],
+    ['NU', 'Niue'],
+    ['NZ', 'New Zealand'],
+    ['OM', 'Oman'],
+    ['PA', 'Panama'],
+    ['PE', 'Peru'],
+    ['PF', 'French Polynesia'],
+    ['PG', 'Papua New Guinea'],
+    ['PH', 'Philippines'],
+    ['PK', 'Pakistan'],
+    ['PL', 'Poland'],
+    ['PM', 'St. Pierre & Miquelon'],
+    ['PN', 'Pitcairn Islands'],
+    ['PR', 'Puerto Rico'],
+    ['PS', 'Palestinian Territories'],
+    ['PT', 'Portugal'],
+    ['PW', 'Palau'],
+    ['PY', 'Paraguay'],
+    ['QA', 'Qatar'],
+    ['RE', 'Reunion'],
+    ['RO', 'Romania'],
+    ['RS', 'Serbia'],
+    ['RU', 'Russia'],
+    ['RW', 'Rwanda'],
+    ['SA', 'Saudi Arabia'],
+    ['SB', 'Solomon Islands'],
+    ['SC', 'Seychelles'],
+    ['SD', 'Sudan'],
+    ['SE', 'Sweden'],
+    ['SG', 'Singapore'],
+    ['SH', 'St. Helena'],
+    ['SI', 'Slovenia'],
+    ['SJ', 'Svalbard & Jan Mayen'],
+    ['SK', 'Slovakia'],
+    ['SL', 'Sierra Leone'],
+    ['SM', 'San Marino'],
+    ['SN', 'Senegal'],
+    ['SO', 'Somalia'],
+    ['SR', 'Suriname'],
+    ['SS', 'South Sudan'],
+    ['ST', 'Sao Tome & Principe'],
+    ['SV', 'El Salvador'],
+    ['SX', 'Sint Maarten'],
+    ['SY', 'Syria'],
+    ['SZ', 'Eswatini'],
+    ['TC', 'Turks & Caicos Islands'],
+    ['TD', 'Chad'],
+    ['TF', 'French Southern Territories'],
+    ['TG', 'Togo'],
+    ['TH', 'Thailand'],
+    ['TJ', 'Tajikistan'],
+    ['TK', 'Tokelau'],
+    ['TL', 'Timor-Leste'],
+    ['TM', 'Turkmenistan'],
+    ['TN', 'Tunisia'],
+    ['TO', 'Tonga'],
+    ['TR', 'Turkiye'],
+    ['TT', 'Trinidad & Tobago'],
+    ['TV', 'Tuvalu'],
+    ['TW', 'Taiwan'],
+    ['TZ', 'Tanzania'],
+    ['UA', 'Ukraine'],
+    ['UG', 'Uganda'],
+    ['UM', 'U.S. Outlying Islands'],
+    ['US', 'United States'],
+    ['UY', 'Uruguay'],
+    ['UZ', 'Uzbekistan'],
+    ['VA', 'Vatican City'],
+    ['VC', 'St. Vincent & Grenadines'],
+    ['VE', 'Venezuela'],
+    ['VG', 'British Virgin Islands'],
+    ['VI', 'U.S. Virgin Islands'],
+    ['VN', 'Vietnam'],
+    ['VU', 'Vanuatu'],
+    ['WF', 'Wallis & Futuna'],
+    ['WS', 'Samoa'],
+    ['YE', 'Yemen'],
+    ['YT', 'Mayotte'],
+    ['ZA', 'South Africa'],
+    ['ZM', 'Zambia'],
+    ['ZW', 'Zimbabwe']
+  ].map(([code, name]) => Object.freeze({ code, name, value: code, label: `${code} - ${name}` }))
+);
+
+export const PIPELINE_STEP_BADGES = Object.freeze({
+  prepare_media: Object.freeze({ label: 'Preparing', tone: 'teal' }),
+  ai_completion: Object.freeze({ label: 'Generating', tone: 'teal' }),
+  sanitize: Object.freeze({ label: 'Formatting', tone: 'teal' }),
+  copy_output: Object.freeze({ label: 'Saving', tone: 'teal' }),
+  embed_exif: Object.freeze({ label: 'Embedding', tone: 'teal' })
+});
+
+export function extractFileExtension(filenameOrExt) {
+  const raw = String(filenameOrExt || '').trim().toLowerCase();
+  if (!raw) {
+    return '';
+  }
+  const base = raw.split(/[\\/]/).pop() || '';
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx === -1) {
+    return raw.startsWith('.') ? raw : `.${base}`;
+  }
+  const ext = base.slice(dotIdx);
+  return ext === '.' ? '' : ext;
+}
+
+export function isExtensionSupportedForPlatform(platform, filenameOrExt) {
+  const key = String(platform || '').trim().toLowerCase();
+  const allowed = PLATFORM_SUPPORTED_EXTENSIONS[key];
+  if (!allowed) {
+    return false;
+  }
+  const ext = extractFileExtension(filenameOrExt);
+  return Boolean(ext && allowed.includes(ext));
+}
+
+export function detectMiriCanvasContentType(extensionOrFilename) {
+  const ext = extractFileExtension(extensionOrFilename);
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return 'Photo';
+  }
+  if (ext === '.png') {
+    return 'PNG element';
+  }
+  if (ext === '.svg' || ext === '.eps' || ext === '.ai') {
+    return 'SVG element';
+  }
+  return 'None';
+}
 
 export const ADOBE_CATEGORIES = Object.freeze([
   { value: '1', label: '1. Animals' },
@@ -244,8 +588,15 @@ export function countWords(rawText) {
   return trimmed.split(/\s+/).length;
 }
 
-export function normalizeStatusBadge(rawStatus) {
+export function normalizeStatusBadge(rawStatus, rawPipelineStep = '') {
   const status = String(rawStatus || '').trim().toLowerCase();
+  const stepKey = String(rawPipelineStep || '').trim().toLowerCase();
+  if ((status === 'running' || status === 'processing') && stepKey && PIPELINE_STEP_BADGES[stepKey]) {
+    return PIPELINE_STEP_BADGES[stepKey];
+  }
+  if (PIPELINE_STEP_BADGES[status]) {
+    return PIPELINE_STEP_BADGES[status];
+  }
   const map = {
     ready: { label: 'Ready', tone: 'neutral' },
     pending: { label: 'Pending', tone: 'neutral' },

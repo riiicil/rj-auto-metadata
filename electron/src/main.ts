@@ -49,10 +49,36 @@ export const APP_PROTOCOL_SCHEME = 'app';
 export const APP_PROTOCOL_HOST = 'rjam';
 export const DEFAULT_FALLBACK_VERSION = '4.0.0-dev.0';
 
-const ALLOWED_OPEN_FILE_EXTENSIONS = new Set([
+export const DEFAULT_MEDIA_EXTENSIONS: readonly string[] = [
+  'jpg',
+  'jpeg',
+  'png',
+  'tiff',
+  'tif',
+  'svg',
+  'eps',
+  'ai',
+  'mp4',
+  'mov',
+  'mkv',
+  'avi',
+  'flv',
+  'wmv',
+  'mpeg',
+  'mpg',
+  'm2ts',
+  'asf',
+  'dv',
+  'gif',
+  '3gp'
+];
+
+export const ALLOWED_OPEN_FILE_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
   '.png',
+  '.tiff',
+  '.tif',
   '.webp',
   '.gif',
   '.svg',
@@ -65,6 +91,10 @@ const ALLOWED_OPEN_FILE_EXTENSIONS = new Set([
   '.flv',
   '.wmv',
   '.mpeg',
+  '.mpg',
+  '.m2ts',
+  '.asf',
+  '.dv',
   '.3gp',
   '.csv',
   '.txt',
@@ -974,14 +1004,25 @@ function getWindowFromIpcEvent(event: IpcMainInvokeEvent): BrowserWindowType | n
   return BrowserWindow.fromWebContents(event.sender);
 }
 
-function buildFileDialogFilters(allowedExtensions?: string[]): Electron.FileFilter[] {
-  if (!Array.isArray(allowedExtensions) || allowedExtensions.length === 0) {
-    return [];
+export function buildFileDialogFilters(
+  allowedExtensions?: string[],
+  fallbackToMedia = false
+): Electron.FileFilter[] {
+  const source = Array.isArray(allowedExtensions) ? allowedExtensions : [];
+  const normalized = Array.from(
+    new Set(
+      source
+        .map((ext) => String(ext || '').replace(/^\.+/, '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (normalized.length > 0) {
+    return [{ name: 'Allowed Files', extensions: normalized }];
   }
-  const normalized = allowedExtensions
-    .map((ext) => String(ext || '').replace(/^\.+/, '').trim())
-    .filter(Boolean);
-  return normalized.length > 0 ? [{ name: 'Allowed Files', extensions: normalized }] : [];
+  if (fallbackToMedia) {
+    return [{ name: 'Supported Media', extensions: [...DEFAULT_MEDIA_EXTENSIONS] }];
+  }
+  return [];
 }
 
 function registerWindowControlHandlers(): void {
@@ -1084,7 +1125,7 @@ function registerIpcHandlers(): void {
     if (!win) {
       return [];
     }
-    const filters = buildFileDialogFilters(allowedExtensions);
+    const filters = buildFileDialogFilters(allowedExtensions, true);
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile', 'multiSelections'],
       filters
