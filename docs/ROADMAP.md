@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16` `[COMPLETE]`), and Addendum 6 (`5.17` `[COMPLETE]`, `5.18`-`5.22` `[PLANNED]`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16` `[COMPLETE]`), and Addendum 6 (`5.17`-`5.18` `[COMPLETE]`, `5.19`-`5.22` `[PLANNED]`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -173,9 +173,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Add magic-byte format mismatch detection (`detect_magic_format` / `detect_format_mismatch`), automatic ExifTool `-m` retry for `.jpg`/`.jpeg`/`.tiff`/`.tif`/`.eps`/`.ai`, and diagnostic `classify_exif_error()` categories in `exif_service.py` + `jobs.py`/`queue_service.py`.
 - [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes (`151 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
 
-#### Sub-Phase 5.18 — `feat(ui): polish Workspace controls, AI Engine, and preview modal` `[PLANNED]`
-- [ ] Polish Workspace `#wsAddMenuBtn`, remove footer `Open Output`, fix active footer counter (`1/x`), auto-hide subtle `.autosave-pill`, wire AI Engine eye toggle to `POST /api/settings/reveal-keys` + compact Verify summary bar + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner + `custom_*` `override` + 0-platform CSV warning hint, and polish `WorkspacePreviewModal`.
-- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.18 — `feat(ui): polish Workspace controls, AI Engine, and preview modal` `[COMPLETE]`
+- [x] Polish Workspace `#wsAddMenuBtn`, remove footer `Open Output`, fix active footer counter (`1/x`), auto-hide subtle `.autosave-pill`, wire AI Engine eye toggle to `POST /api/settings/reveal-keys` + compact Verify summary bar + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner + `custom_*` `override` + 0-platform CSV warning hint, and polish `WorkspacePreviewModal`.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.19 — `feat(ui): upgrade Results Gallery popovers, job delete, and cards` `[PLANNED]`
 - [ ] Add `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning; embed inline `Delete Job` inside Job dropdown; align Gallery single-row toolbar & Curator selection; add `Sort by`, icon-only Media Filter, and Status `rc-explorer-menu` popovers; remove EXIF badges from Gallery cards and remove footer `Completed` pill.

@@ -134,6 +134,19 @@
     border-color: var(--accent-bright);
   }
 
+  .btn--teal {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-bright);
+    font-weight: 600;
+  }
+
+  .btn--teal:hover:not(:disabled) {
+    background: rgba(7, 145, 131, 0.24);
+    border-color: var(--accent-bright);
+    color: var(--text-primary);
+  }
+
   .rj-btn-glow {
     background: linear-gradient(135deg, rgba(7, 145, 131, 0.24), rgba(89, 212, 153, 0.16));
     border-color: var(--accent-border);
@@ -534,23 +547,31 @@
     font-size: 10.5px;
     font-weight: 500;
     border: 1px solid var(--rc-border-subtle);
-    background: var(--bg-elevated);
+    background: rgba(255, 255, 255, 0.02);
     color: var(--text-muted);
+    transition: opacity 180ms ease, color 150ms ease, border-color 150ms ease;
+  }
+
+  .autosave-pill[hidden] {
+    display: none;
   }
 
   .autosave-pill[data-state='saving'] {
-    color: var(--accent-bright);
-    border-color: var(--accent-border);
+    color: var(--text-secondary);
+    border-color: var(--rc-border-card);
+    background: rgba(255, 255, 255, 0.03);
   }
 
   .autosave-pill[data-state='saved'] {
-    color: var(--status-green);
-    border-color: var(--status-green-border);
+    color: var(--text-muted);
+    border-color: var(--rc-border-subtle);
+    background: rgba(255, 255, 255, 0.02);
   }
 
   .autosave-pill[data-state='error'] {
     color: var(--status-red);
     border-color: var(--status-red-border);
+    background: var(--status-red-soft);
   }
 
   .banner {
@@ -563,6 +584,14 @@
     background: var(--bg-elevated);
     font-size: 12px;
     line-height: 1.4;
+  }
+
+  .banner-dismiss {
+    margin-left: auto;
+    flex-shrink: 0;
+    padding: 0;
+    width: 20px;
+    height: 20px;
   }
 
   .banner--warning {
@@ -1386,6 +1415,10 @@
 
   .modal-dialog--sm {
     width: min(520px, 100%);
+  }
+
+  .modal-dialog--preview {
+    width: min(680px, 100%);
   }
 
   .modal-dialog--studio {

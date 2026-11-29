@@ -22,18 +22,27 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
   }
 
   let closed = false;
+  let onBackdropClick = null;
   const close = () => {
     if (closed) {
       return;
     }
     closed = true;
     document.removeEventListener('keydown', onKeyDown);
+    if (onBackdropClick) {
+      modalRoot.removeEventListener('click', onBackdropClick);
+    }
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
   };
 
   const onKeyDown = (evt) => {
     if (evt.key === 'Escape') {
+      close();
+    }
+  };
+  onBackdropClick = (evt) => {
+    if (evt.target === modalRoot) {
       close();
     }
   };
@@ -46,7 +55,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
   const sizeText = Number(item.size_bytes) > 0 ? formatByteSize(item.size_bytes) : '-';
 
   modalRoot.innerHTML = `
-    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="wsPreviewTitle">
+    <div class="modal-dialog modal-dialog--preview" role="dialog" aria-modal="true" aria-labelledby="wsPreviewTitle">
       <div class="modal-header">
         <div class="modal-title" id="wsPreviewTitle">${escapeHtml(item.filename || 'File Preview')}</div>
         <div style="display:flex;align-items:center;gap:8px;">
@@ -57,20 +66,20 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
         </div>
       </div>
 
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;padding:14px 16px;">
         ${
           item.error_message
             ? `<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(item.error_code ? `[${item.error_code}] ` : '')}${escapeHtml(item.error_message)}</span></div>`
             : ''
         }
 
-        <div class="item-modal-grid">
+        <div class="ws-preview-grid">
           <div class="item-preview-box" id="wsPreviewMediaBox">
             ${previewFallbackIcon(item.media_type)}
           </div>
 
           <div style="display:flex;flex-direction:column;gap:10px;min-width:0;">
-            <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px;">
+            <div class="card" style="padding:11px 12px;display:flex;flex-direction:column;gap:7px;">
               <span class="eyebrow-label">Asset Details</span>
               <div class="field-label">
                 <span>Media Type</span>
@@ -84,7 +93,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
                 <span>EXIF Status</span>
                 <span class="badge badge--${exifInfo.tone}">${escapeHtml(exifInfo.label)}</span>
               </div>
-              <div class="field-group" style="margin-top:4px;">
+              <div class="field-group" style="margin-top:3px;">
                 <span class="field-label">File Path</span>
                 <span class="mono field-hint" style="word-break:break-all;user-select:text;">${escapeHtml(displayPath || '-')}</span>
               </div>
@@ -93,7 +102,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
             ${
               item.title
                 ? `
-                  <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:6px;">
+                  <div class="card" style="padding:11px 12px;display:flex;flex-direction:column;gap:5px;">
                     <span class="eyebrow-label">Generated Title (Read-Only)</span>
                     <div style="font-size:12.5px;color:var(--text-primary);user-select:text;">${escapeHtml(item.title)}</div>
                   </div>
@@ -104,11 +113,10 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
         </div>
       </div>
 
-      <div class="modal-footer">
-        <button type="button" class="btn" id="wsPreviewCancelBtn">Close</button>
+      <div class="modal-footer" style="padding:10px 16px;">
         <button
           type="button"
-          class="btn btn--primary"
+          class="btn btn--sm btn--teal"
           id="wsPreviewShowGalleryBtn"
           ${isCompleted ? '' : 'disabled'}
           title="${isCompleted ? 'Open this completed asset in Results Gallery' : 'Available once processing completes'}"
@@ -123,12 +131,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
   document.addEventListener('keydown', onKeyDown);
 
   modalRoot.querySelector('#wsPreviewCloseBtn')?.addEventListener('click', close);
-  modalRoot.querySelector('#wsPreviewCancelBtn')?.addEventListener('click', close);
-  modalRoot.addEventListener('click', (evt) => {
-    if (evt.target === modalRoot) {
-      close();
-    }
-  });
+  modalRoot.addEventListener('click', onBackdropClick);
 
   modalRoot.querySelector('#wsPreviewShowGalleryBtn')?.addEventListener('click', () => {
     if (!isCompleted) {

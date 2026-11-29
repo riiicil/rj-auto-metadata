@@ -63,6 +63,31 @@ function getQueueItemKey(item, index) {
   return pathStr ? `path:${pathStr}` : `idx:${index}`;
 }
 
+function isMaskedKeyPlaceholder(key) {
+  const trimmed = String(key || '').trim();
+  if (!trimmed) {
+    return false;
+  }
+  return trimmed.startsWith('****') || (trimmed.includes('...') && trimmed.length <= 16);
+}
+
+function maskKeyForDisplay(key) {
+  const trimmed = String(key || '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed.startsWith('enc:v1:')) {
+    return '****';
+  }
+  if (isMaskedKeyPlaceholder(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.length <= 8) {
+    return '****';
+  }
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
 export function mountWorkspacePage(container, ctx) {
   const { store, api, router, autosave, thumbnailLoader } = ctx;
   const cleanupFns = [];
@@ -72,10 +97,15 @@ export function mountWorkspacePage(container, ctx) {
   let draft = cloneSettings(initialState.settings);
   let activeProvider = draft.provider || 'Gemini';
   let keysMasked = true;
+  let revealedProvider = '';
+  let revealedDirty = false;
+  let revealSeq = 0;
   let showAllModels = false;
   const modelCatalogByProvider = {};
   let verifyResults = [];
+  let verifyDetailsOpen = false;
   let aiBanner = null;
+  let aiBannerTimer = null;
   let lastAnchorIdx = -1;
   let stageErrorMsg = '';
   let lastJobSnapshotKey = '';
@@ -128,7 +158,7 @@ export function mountWorkspacePage(container, ctx) {
               <div class="rc-add-menu-wrap" id="wsAddMenuWrap">
                 <button
                   type="button"
-                  class="btn btn--sm btn--primary"
+                  class="btn btn--sm"
                   id="wsAddMenuBtn"
                   title="Add files or folders"
                   aria-haspopup="menu"
@@ -209,13 +239,13 @@ export function mountWorkspacePage(container, ctx) {
 
               <div class="field-group">
                 <div class="field-label">
-                  <label for="wsApiKeysInput">API Keys</label>
+                  <label for="wsApiKeysInput" id="wsApiKeysLabel">API Keys (0)</label>
                   <div style="display:flex;align-items:center;gap:4px;">
                     <button type="button" class="btn btn--sm btn--ghost" id="wsToggleKeysMaskBtn" title="Show or hide keys">
                       ${renderIcon('eye')}
                     </button>
                     <button type="button" class="btn btn--sm" id="wsImportKeysBtn">${renderIcon('upload')}<span>.txt</span></button>
-                    <button type="button" class="btn btn--sm" id="wsClearKeysBtn">Clear</button>
+                    <button type="button" class="btn btn--sm btn--icon" id="wsClearKeysBtn" title="Clear API keys" aria-label="Clear API keys">${renderIcon('trash')}</button>
                     <button type="button" class="btn btn--sm" id="wsVerifyKeysBtn">${renderIcon('key')}<span>Verify</span></button>
                   </div>
                 </div>
@@ -223,6 +253,9 @@ export function mountWorkspacePage(container, ctx) {
                   class="textarea-control mono"
                   id="wsApiKeysInput"
                   rows="2"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
                   placeholder="Paste API key(s) one per line or comma-separated..."
                 ></textarea>
                 <div class="key-verify-list" id="wsVerifyResultsHost"></div>
@@ -353,10 +386,7 @@ export function mountWorkspacePage(container, ctx) {
             <span class="hud-status-dot" aria-hidden="true"></span>
             <span id="wsFooterSummary">0 item(s) ready</span>
           </span>
-          <span class="autosave-pill" id="wsAutosavePill" data-state="idle">Ready</span>
-          <button type="button" class="btn btn--sm" id="wsOpenOutputFooterBtn">
-            ${renderIcon('folderOpen')}<span>Open Output</span>
-          </button>
+          <span class="autosave-pill" id="wsAutosavePill" data-state="idle" hidden></span>
         </div>
         <div class="hud-footer-actions" id="wsFooterActions"></div>
       </footer>
@@ -390,6 +420,47 @@ export function mountWorkspacePage(container, ctx) {
     return Promise.resolve(null);
   }
 
+  function updateApiKeysLabel(keysSource) {
+    const labelEl = container.querySelector('#wsApiKeysLabel');
+    if (!labelEl) {
+      return;
+    }
+    const list = Array.isArray(keysSource)
+      ? keysSource.filter((k) => String(k || '').trim())
+      : parseApiKeysInput(keysSource || '');
+    labelEl.textContent = `API Keys (${list.length})`;
+  }
+
+  function clearAiBannerTimer() {
+    if (aiBannerTimer !== null) {
+      clearTimeout(aiBannerTimer);
+      aiBannerTimer = null;
+    }
+  }
+  cleanupFns.push(clearAiBannerTimer);
+
+  function setAiBanner(next, { autoDismissMs } = {}) {
+    clearAiBannerTimer();
+    aiBanner = next || null;
+    renderAiBannerAndVerify();
+    const delay =
+      typeof autoDismissMs === 'number'
+        ? autoDismissMs
+        : aiBanner?.tone === 'success'
+          ? 3500
+          : 0;
+    if (aiBanner && delay > 0) {
+      const bannerRef = aiBanner;
+      aiBannerTimer = setTimeout(() => {
+        aiBannerTimer = null;
+        if (aiBanner === bannerRef) {
+          aiBanner = null;
+          renderAiBannerAndVerify();
+        }
+      }, delay);
+    }
+  }
+
   function applyKeyMaskStyle() {
     if (!apiKeysInput) {
       return;
@@ -402,9 +473,85 @@ export function mountWorkspacePage(container, ctx) {
   }
   applyKeyMaskStyle();
 
-  toggleKeysMaskBtn?.addEventListener('click', () => {
-    keysMasked = !keysMasked;
+  toggleKeysMaskBtn?.addEventListener('click', async () => {
+    const targetProvider = activeProvider;
+    const seq = ++revealSeq;
+
+    if (keysMasked) {
+      if (typeof api?.revealProviderKeys === 'function') {
+        toggleKeysMaskBtn.disabled = true;
+        try {
+          if (autosave?.hasPending?.()) {
+            await autosave.flush();
+          }
+          const res = await api.revealProviderKeys(targetProvider);
+          if (seq !== revealSeq || activeProvider !== targetProvider) {
+            return;
+          }
+          const revealedKeys = Array.isArray(res?.api_keys)
+            ? res.api_keys.map((k) => String(k || '').trim()).filter(Boolean)
+            : [];
+          keysMasked = false;
+          revealedProvider = targetProvider;
+          revealedDirty = false;
+          draft.api_keys_by_provider = {
+            ...(draft.api_keys_by_provider || {}),
+            [targetProvider]: [...revealedKeys]
+          };
+          if (apiKeysInput) {
+            apiKeysInput.value = revealedKeys.join('\n');
+          }
+          updateApiKeysLabel(revealedKeys);
+          applyKeyMaskStyle();
+        } catch (err) {
+          if (seq === revealSeq && activeProvider === targetProvider) {
+            keysMasked = true;
+            applyKeyMaskStyle();
+            showToast(err?.detail || err?.message || 'Failed to reveal API keys', 'error');
+          }
+        } finally {
+          if (toggleKeysMaskBtn) {
+            toggleKeysMaskBtn.disabled = false;
+          }
+        }
+        return;
+      }
+
+      keysMasked = false;
+      revealedProvider = targetProvider;
+      revealedDirty = false;
+      applyKeyMaskStyle();
+      return;
+    }
+
+    keysMasked = true;
     applyKeyMaskStyle();
+    if (revealedProvider === targetProvider) {
+      if (revealedDirty && autosave?.hasPending?.()) {
+        await autosave.flush();
+        if (seq !== revealSeq || activeProvider !== targetProvider) {
+          return;
+        }
+      }
+      const currentKeys = parseApiKeysInput(apiKeysInput?.value || '');
+      const storedKeys = store.getState().settings?.api_keys_by_provider?.[targetProvider];
+      const nextMasked =
+        !revealedDirty &&
+        Array.isArray(storedKeys) &&
+        storedKeys.length === currentKeys.length
+          ? [...storedKeys]
+          : currentKeys.map(maskKeyForDisplay);
+      draft.api_keys_by_provider = {
+        ...(draft.api_keys_by_provider || {}),
+        [targetProvider]: nextMasked
+      };
+      if (apiKeysInput) {
+        apiKeysInput.value = nextMasked.join('\n');
+      }
+      updateApiKeysLabel(nextMasked);
+      revealedProvider = '';
+      revealedDirty = false;
+    }
   });
 
   container.querySelectorAll('[data-toggle-section]').forEach((btn) => {
@@ -434,8 +581,7 @@ export function mountWorkspacePage(container, ctx) {
     }
     return providers.map((entry) => ({
       value: entry.name,
-      label: entry.name,
-      meta: entry.has_saved_keys ? `${entry.saved_key_count} key(s)` : entry.requires_api_key ? 'no keys' : 'optional'
+      label: entry.name
     }));
   }
 
@@ -466,19 +612,46 @@ export function mountWorkspacePage(container, ctx) {
     items: buildProviderOptions(),
     value: activeProvider,
     onChange: (nextProvider) => {
+      const prevProvider = activeProvider;
+      const wasRevealed = !keysMasked && revealedProvider === prevProvider;
+      const wasDirty = revealedDirty;
+
       flushActiveProviderIntoDraft();
+      const flushedKeys = [...(draft.api_keys_by_provider?.[prevProvider] || [])];
+      if (wasRevealed) {
+        const storedKeys = store.getState().settings?.api_keys_by_provider?.[prevProvider];
+        const maskedPrev =
+          !wasDirty && Array.isArray(storedKeys) && storedKeys.length === flushedKeys.length
+            ? [...storedKeys]
+            : flushedKeys.map(maskKeyForDisplay);
+        draft.api_keys_by_provider = {
+          ...(draft.api_keys_by_provider || {}),
+          [prevProvider]: maskedPrev
+        };
+      }
+
       const prevPatch = {
-        api_keys_by_provider: draft.api_keys_by_provider,
+        api_keys_by_provider: {
+          ...(draft.api_keys_by_provider || {}),
+          ...(wasRevealed && wasDirty ? { [prevProvider]: flushedKeys } : {})
+        },
         custom_base_url: draft.custom_base_url,
         selected_model_by_provider: draft.selected_model_by_provider
       };
+
+      revealSeq += 1;
+      keysMasked = true;
+      revealedProvider = '';
+      revealedDirty = false;
+      applyKeyMaskStyle();
+
       activeProvider = nextProvider;
       draft.provider = nextProvider;
       draft.model = draft.selected_model_by_provider?.[nextProvider] || '';
       verifyResults = [];
-      aiBanner = null;
+      verifyDetailsOpen = false;
+      setAiBanner(null);
       hydrateProviderUi(nextProvider);
-      renderAiBannerAndVerify();
       void persistSettingPatch(
         {
           ...prevPatch,
@@ -726,13 +899,24 @@ export function mountWorkspacePage(container, ctx) {
     steppers.desc_max_chars.setDisabled(!isCustom);
 
     if (persist) {
-      void persistSettingPatch({
+      const patch = {
         priority: draft.priority,
         title_min_words: draft.title_min_words,
         title_max_chars: draft.title_max_chars,
         desc_min_words: draft.desc_min_words,
         desc_max_chars: draft.desc_max_chars
-      });
+      };
+      if (isCustom) {
+        draft.custom_title_min = draft.title_min_words;
+        draft.custom_title_max = draft.title_max_chars;
+        draft.custom_desc_min = draft.desc_min_words;
+        draft.custom_desc_max = draft.desc_max_chars;
+        patch.custom_title_min = draft.title_min_words;
+        patch.custom_title_max = draft.title_max_chars;
+        patch.custom_desc_min = draft.desc_min_words;
+        patch.custom_desc_max = draft.desc_max_chars;
+      }
+      void persistSettingPatch(patch);
     }
   }
 
@@ -774,7 +958,18 @@ export function mountWorkspacePage(container, ctx) {
 
     const keys = draft.api_keys_by_provider?.[providerName] || [];
     if (apiKeysInput) {
-      apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
+      const keepRevealed = !keysMasked && revealedProvider === providerName;
+      if (document.activeElement !== apiKeysInput && !keepRevealed) {
+        apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
+      }
+      const activeKeysList = parseApiKeysInput(apiKeysInput.value);
+      if (keepRevealed) {
+        draft.api_keys_by_provider = {
+          ...(draft.api_keys_by_provider || {}),
+          [providerName]: activeKeysList
+        };
+      }
+      updateApiKeysLabel(activeKeysList);
     }
 
     const cat = modelCatalogByProvider[providerName];
@@ -796,7 +991,7 @@ export function mountWorkspacePage(container, ctx) {
 
     if (modelStatsHint) {
       if (cat) {
-        modelStatsHint.textContent = `Showing ${cachedModels.length} of ${cat.totalCount} models (${cat.recommendedCount} recommended)`;
+        modelStatsHint.textContent = `Showing ${cachedModels.length} of ${cat.totalCount} models`;
       } else {
         modelStatsHint.textContent =
           items.length > 0
@@ -817,15 +1012,20 @@ export function mountWorkspacePage(container, ctx) {
       noticeHost.innerHTML = '';
       return;
     }
-    const records = getActiveQueueRecords(state);
-    if (records.length === 0) {
-      noticeHost.innerHTML = '';
-      return;
-    }
     const activePlatforms = Array.isArray(draft.csv_export_platforms)
       ? draft.csv_export_platforms
       : [];
     if (activePlatforms.length === 0) {
+      noticeHost.innerHTML = `
+        <div class="banner banner--warning" id="wsCsvZeroPlatformHint">
+          ${renderIcon('alertTriangle')}
+          <span>Auto-export is enabled, but 0 CSV platforms are selected. Select at least one platform to generate CSVs on finish.</span>
+        </div>
+      `;
+      return;
+    }
+    const records = getActiveQueueRecords(state);
+    if (records.length === 0) {
       noticeHost.innerHTML = '';
       return;
     }
@@ -968,27 +1168,98 @@ export function mountWorkspacePage(container, ctx) {
             : aiBanner.tone === 'warning'
               ? 'alertTriangle'
               : 'xCircle';
-        bannerHost.innerHTML = `<div class="banner banner--${aiBanner.tone}">${renderIcon(iconName)}<span>${escapeHtml(aiBanner.message)}</span></div>`;
+        const dismissBtn =
+          aiBanner.tone !== 'success'
+            ? `<button type="button" class="btn btn--sm btn--ghost banner-dismiss" id="wsDismissAiBannerBtn" title="Dismiss" aria-label="Dismiss message">${renderIcon('x')}</button>`
+            : '';
+        bannerHost.innerHTML = `<div class="banner banner--${aiBanner.tone}">${renderIcon(iconName)}<span style="flex:1;min-width:0;">${escapeHtml(aiBanner.message)}</span>${dismissBtn}</div>`;
+        bannerHost.querySelector('#wsDismissAiBannerBtn')?.addEventListener('click', () => {
+          setAiBanner(null);
+        });
       } else {
         bannerHost.innerHTML = '';
       }
     }
 
     const verifyHost = container.querySelector('#wsVerifyResultsHost');
-    if (verifyHost) {
-      verifyHost.innerHTML = verifyResults
-        .map(
-          (row) => `
-          <div class="key-verify-row">
-            <span class="mono">${escapeHtml(row.masked_key || `#${row.index}`)}</span>
-            <span class="badge badge--${row.valid ? 'green' : 'red'}">
-              ${row.valid ? 'Valid' : `Invalid (${row.http_status ?? 'err'})`}
-            </span>
-          </div>
-        `
-        )
-        .join('');
+    if (!verifyHost) {
+      return;
     }
+    if (verifyResults.length === 0) {
+      verifyHost.innerHTML = '';
+      return;
+    }
+
+    const validCount = verifyResults.filter((row) => Boolean(row.valid)).length;
+    const invalidCount = verifyResults.length - validCount;
+    const sortedRows = [...verifyResults].sort(
+      (a, b) => Number(Boolean(a.valid)) - Number(Boolean(b.valid)) || (a.index ?? 0) - (b.index ?? 0)
+    );
+
+    verifyHost.innerHTML = `
+      <div class="key-verify-summary" id="wsVerifySummaryBar">
+        <span class="key-verify-counts">
+          <span class="key-verify-count is-valid">${validCount} valid</span>
+          <span class="key-verify-sep">&middot;</span>
+          <span class="key-verify-count ${invalidCount > 0 ? 'is-invalid' : ''}">${invalidCount} invalid</span>
+        </span>
+        <div class="key-verify-actions">
+          ${
+            invalidCount > 0
+              ? '<button type="button" class="rj-btn-link key-verify-remove-invalid" id="wsRemoveInvalidKeysBtn">Remove Invalid</button>'
+              : ''
+          }
+          <button
+            type="button"
+            class="rj-btn-link"
+            id="wsToggleVerifyDetailsBtn"
+            aria-expanded="${verifyDetailsOpen ? 'true' : 'false'}"
+          >${verifyDetailsOpen ? 'Hide' : 'Details'}</button>
+          <button
+            type="button"
+            class="btn btn--sm btn--ghost key-verify-dismiss"
+            id="wsDismissVerifyBtn"
+            title="Dismiss verification results"
+            aria-label="Dismiss verification results"
+          >${renderIcon('x')}</button>
+        </div>
+      </div>
+      <div class="key-verify-details" id="wsVerifyDetailsList" ${verifyDetailsOpen ? '' : 'hidden'}>
+        ${sortedRows
+          .map(
+            (row) => `
+              <div class="key-verify-row">
+                <span class="mono">${escapeHtml(row.masked_key || `#${(row.index ?? 0) + 1}`)}</span>
+                <span class="badge badge--${row.valid ? 'green' : 'red'}">
+                  ${row.valid ? 'Valid' : `Invalid (${escapeHtml(String(row.http_status ?? 'err'))})`}
+                </span>
+              </div>
+            `
+          )
+          .join('')}
+      </div>
+    `;
+
+    verifyHost.querySelector('#wsToggleVerifyDetailsBtn')?.addEventListener('click', () => {
+      verifyDetailsOpen = !verifyDetailsOpen;
+      renderAiBannerAndVerify();
+    });
+    verifyHost.querySelector('#wsDismissVerifyBtn')?.addEventListener('click', () => {
+      verifyResults = [];
+      verifyDetailsOpen = false;
+      renderAiBannerAndVerify();
+    });
+    verifyHost.querySelector('#wsRemoveInvalidKeysBtn')?.addEventListener('click', (evt) => {
+      const btn = evt.currentTarget;
+      if (btn) {
+        btn.disabled = true;
+      }
+      void handleRemoveInvalidKeys().finally(() => {
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+        }
+      });
+    });
   }
 
   function getActiveQueueRecords(state) {
@@ -1455,7 +1726,6 @@ export function mountWorkspacePage(container, ctx) {
     const summaryEl = container.querySelector('#wsFooterSummary');
     const footerBadgeEl = container.querySelector('#wsFooterBadge');
     const autosavePill = container.querySelector('#wsAutosavePill');
-    const openOutBtn = container.querySelector('#wsOpenOutputFooterBtn');
     const actionsHost = container.querySelector('#wsFooterActions');
 
     const job = state.activeJob;
@@ -1470,12 +1740,21 @@ export function mountWorkspacePage(container, ctx) {
 
     if (summaryEl) {
       if (job) {
+        const total = Number(job.total_items ?? (state.activeItems || []).length ?? 0);
         const done =
           Number(job.completed_items ?? 0) +
           Number(job.failed_items ?? 0) +
           Number(job.skipped_items ?? 0) +
           Number(job.cancelled_items ?? 0);
-        summaryEl.textContent = `Job #${job.id} (${done}/${job.total_items ?? 0})`;
+        const running =
+          isRunning || isStopping
+            ? (state.activeItems || []).filter(
+                (it) => String(it?.status || '').toLowerCase() === 'running'
+              ).length
+            : 0;
+        const displayed =
+          isRunning || isStopping ? Math.min(total, done + running) : Math.min(total, done);
+        summaryEl.textContent = `Job #${job.id} (${displayed}/${total})`;
       } else {
         summaryEl.textContent = `${stagedFiles.length} item(s) ready`;
       }
@@ -1497,6 +1776,7 @@ export function mountWorkspacePage(container, ctx) {
     if (autosavePill) {
       const asStatus = state.autosaveStatus || 'idle';
       autosavePill.dataset.state = asStatus;
+      autosavePill.hidden = asStatus === 'idle';
       autosavePill.textContent =
         asStatus === 'saving'
           ? 'Saving...'
@@ -1504,11 +1784,7 @@ export function mountWorkspacePage(container, ctx) {
             ? 'Saved'
             : asStatus === 'error'
               ? 'Save Error'
-              : 'Synced';
-    }
-
-    if (openOutBtn) {
-      openOutBtn.disabled = !outPath;
+              : '';
     }
 
     if (!actionsHost) {
@@ -1697,8 +1973,7 @@ export function mountWorkspacePage(container, ctx) {
     if (isCustom) {
       const check = validateCustomBaseUrlClient(customUrlInput?.value || draft.custom_base_url);
       if (!check.valid) {
-        aiBanner = { tone: 'danger', message: check.error };
-        renderAiBannerAndVerify();
+        setAiBanner({ tone: 'danger', message: check.error });
         showToast(check.error, 'error');
         return;
       }
@@ -1709,6 +1984,11 @@ export function mountWorkspacePage(container, ctx) {
 
     const filePaths = stagedFiles.map((f) => f.source_path || f.path).filter(Boolean);
     const sourcePaths = filePaths.length > 0 ? filePaths : state.workspace?.sourcePaths || [];
+    const selectedPriority = priorityControl.getValue() || 'Detailed';
+    const titleMinWords = steppers.title_min_words.getValue();
+    const titleMaxChars = steppers.title_max_chars.getValue();
+    const descMinWords = steppers.desc_min_words.getValue();
+    const descMaxChars = steppers.desc_max_chars.getValue();
     const override = {
       provider: activeProvider,
       model: draft.model || draft.selected_model_by_provider?.[activeProvider] || '',
@@ -1725,15 +2005,23 @@ export function mountWorkspacePage(container, ctx) {
       auto_retry: switches.auto_retry.getChecked(),
       rename: switches.rename.getChecked(),
       move_processed_originals: switches.move_processed_originals.getChecked(),
-      priority: priorityControl.getValue() || 'Detailed',
+      priority: selectedPriority,
       keyword_count: steppers.keyword_count.getValue(),
       hint: hintInputEl?.value?.trim() || '',
       inject_keywords: injectKwInputEl?.value?.trim() || '',
       custom_instruction: customInstrEl?.value?.trim() || '',
-      title_min_words: steppers.title_min_words.getValue(),
-      title_max_chars: steppers.title_max_chars.getValue(),
-      desc_min_words: steppers.desc_min_words.getValue(),
-      desc_max_chars: steppers.desc_max_chars.getValue()
+      title_min_words: titleMinWords,
+      title_max_chars: titleMaxChars,
+      desc_min_words: descMinWords,
+      desc_max_chars: descMaxChars,
+      ...(selectedPriority === 'Custom'
+        ? {
+            custom_title_min: titleMinWords,
+            custom_title_max: titleMaxChars,
+            custom_desc_min: descMinWords,
+            custom_desc_max: descMaxChars
+          }
+        : {})
     };
 
     try {
@@ -1912,28 +2200,107 @@ export function mountWorkspacePage(container, ctx) {
     });
   }
 
+  async function handleRemoveInvalidKeys() {
+    const invalidIndices = new Set(
+      verifyResults
+        .filter((r) => !r.valid && Number.isInteger(r.index))
+        .map((r) => r.index)
+    );
+    if (invalidIndices.size === 0) {
+      return;
+    }
+
+    const targetProvider = activeProvider;
+    const parsedCurrent = parseApiKeysInput(apiKeysInput?.value || '');
+    let baseKeys =
+      parsedCurrent.length > 0
+        ? parsedCurrent
+        : [...(draft.api_keys_by_provider?.[targetProvider] || [])];
+    const hadMaskedPlaceholders = baseKeys.some(isMaskedKeyPlaceholder);
+
+    if (hadMaskedPlaceholders && typeof api?.revealProviderKeys === 'function') {
+      try {
+        const revealed = await api.revealProviderKeys(targetProvider);
+        if (activeProvider !== targetProvider) {
+          return;
+        }
+        if (Array.isArray(revealed?.api_keys) && revealed.api_keys.length === baseKeys.length) {
+          baseKeys = revealed.api_keys;
+        }
+      } catch (err) {
+        showToast(err?.detail || err?.message || 'Failed to resolve keys for removal', 'error');
+        return;
+      }
+    }
+
+    const survivingKeys = baseKeys.filter((_, idx) => !invalidIndices.has(idx));
+    const removedCount = baseKeys.length - survivingKeys.length;
+    if (removedCount <= 0) {
+      return;
+    }
+
+    const displayKeys =
+      keysMasked && hadMaskedPlaceholders
+        ? survivingKeys.map(maskKeyForDisplay)
+        : survivingKeys;
+    draft.api_keys_by_provider = {
+      ...(draft.api_keys_by_provider || {}),
+      [targetProvider]: [...survivingKeys]
+    };
+    if (apiKeysInput) {
+      apiKeysInput.value = displayKeys.join('\n');
+    }
+    updateApiKeysLabel(survivingKeys);
+    if (!keysMasked && revealedProvider === targetProvider) {
+      revealedDirty = false;
+    }
+
+    let nextIdx = 0;
+    verifyResults = verifyResults
+      .filter((r) => !invalidIndices.has(r.index))
+      .map((r) => ({ ...r, index: nextIdx++ }));
+    if (verifyResults.length === 0) {
+      verifyDetailsOpen = false;
+    }
+    renderAiBannerAndVerify();
+
+    await persistSettingPatch(
+      { api_keys_by_provider: draft.api_keys_by_provider },
+      { immediate: true, refreshProviders: true }
+    );
+    showToast(`Removed ${removedCount} invalid key(s)`, 'success');
+  }
+
   customUrlInput?.addEventListener('input', () => {
     const meta = findProviderMeta(activeProvider);
     if (meta?.is_custom || activeProvider.toLowerCase() === 'custom') {
       draft.custom_base_url = customUrlInput.value.trim();
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
-        aiBanner = { tone: 'danger', message: check.error };
-        renderAiBannerAndVerify();
+        setAiBanner({ tone: 'danger', message: check.error });
         return;
       }
-      aiBanner = null;
-      renderAiBannerAndVerify();
+      setAiBanner(null);
       void persistSettingPatch({ custom_base_url: draft.custom_base_url });
     }
   });
 
   apiKeysInput?.addEventListener('input', () => {
     const parsed = parseApiKeysInput(apiKeysInput.value);
+    if (!keysMasked) {
+      revealedProvider = activeProvider;
+      revealedDirty = true;
+    }
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: parsed
     };
+    updateApiKeysLabel(parsed);
+    if (parsed.length === 0 && verifyResults.length > 0) {
+      verifyResults = [];
+      verifyDetailsOpen = false;
+      renderAiBannerAndVerify();
+    }
     void persistSettingPatch(
       { api_keys_by_provider: draft.api_keys_by_provider },
       { refreshProviders: true }
@@ -1948,9 +2315,11 @@ export function mountWorkspacePage(container, ctx) {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: []
     };
+    revealedDirty = false;
+    updateApiKeysLabel([]);
     verifyResults = [];
-    aiBanner = null;
-    renderAiBannerAndVerify();
+    verifyDetailsOpen = false;
+    setAiBanner(null);
     void persistSettingPatch(
       { api_keys_by_provider: draft.api_keys_by_provider },
       { refreshProviders: true }
@@ -1975,6 +2344,11 @@ export function mountWorkspacePage(container, ctx) {
     if (apiKeysInput) {
       apiKeysInput.value = parsed.join('\n');
     }
+    if (!keysMasked) {
+      revealedProvider = activeProvider;
+      revealedDirty = true;
+    }
+    updateApiKeysLabel(parsed);
     showToast(`Imported ${parsed.length} key(s)`, 'success');
     void persistSettingPatch(
       { api_keys_by_provider: draft.api_keys_by_provider },
@@ -1984,14 +2358,13 @@ export function mountWorkspacePage(container, ctx) {
 
   container.querySelector('#wsVerifyKeysBtn')?.addEventListener('click', async () => {
     flushActiveProviderIntoDraft();
-    aiBanner = null;
+    setAiBanner(null);
     const meta = findProviderMeta(activeProvider);
     const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
     if (isCustom) {
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
-        aiBanner = { tone: 'danger', message: check.error };
-        renderAiBannerAndVerify();
+        setAiBanner({ tone: 'danger', message: check.error });
         showToast(check.error, 'error');
         return;
       }
@@ -2005,15 +2378,16 @@ export function mountWorkspacePage(container, ctx) {
         model: modelSelect.getValue() || undefined
       });
       verifyResults = res?.results || [];
-      aiBanner = {
-        tone: res.invalid_count > 0 ? 'warning' : 'success',
-        message: `Verified ${res.total} key(s): ${res.valid_count} valid, ${res.invalid_count} invalid`
-      };
-      renderAiBannerAndVerify();
+      verifyDetailsOpen = false;
+      if (verifyResults.length === 0) {
+        setAiBanner({ tone: 'warning', message: 'No API keys available to verify for this provider.' });
+      } else {
+        renderAiBannerAndVerify();
+      }
     } catch (err) {
-      aiBanner = { tone: 'danger', message: err?.detail || err?.message || 'Key verification failed' };
-      renderAiBannerAndVerify();
-      showToast(aiBanner.message, 'error');
+      const msg = err?.detail || err?.message || 'Key verification failed';
+      setAiBanner({ tone: 'danger', message: msg });
+      showToast(msg, 'error');
     }
   });
 
@@ -2034,7 +2408,7 @@ export function mountWorkspacePage(container, ctx) {
         [activeProvider]: list
       };
       if (modelStatsHint) {
-        modelStatsHint.textContent = `Showing ${list.length} of ${cat.totalCount} models (${cat.recommendedCount} recommended)`;
+        modelStatsHint.textContent = `Showing ${list.length} of ${cat.totalCount} models`;
       }
     }
     updateModelFilterToggleUi();
@@ -2042,14 +2416,13 @@ export function mountWorkspacePage(container, ctx) {
 
   fetchModelsBtn?.addEventListener('click', async () => {
     flushActiveProviderIntoDraft();
-    aiBanner = null;
+    setAiBanner(null);
     const meta = findProviderMeta(activeProvider);
     const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
     if (isCustom) {
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
-        aiBanner = { tone: 'danger', message: check.error };
-        renderAiBannerAndVerify();
+        setAiBanner({ tone: 'danger', message: check.error });
         showToast(check.error, 'error');
         return;
       }
@@ -2106,11 +2479,13 @@ export function mountWorkspacePage(container, ctx) {
       };
       draft.model = nextSelected;
       if (modelStatsHint) {
-        modelStatsHint.textContent = `Showing ${list.length} of ${totalCount} models (${recommendedCount} recommended)`;
+        modelStatsHint.textContent = `Showing ${list.length} of ${totalCount} models`;
       }
       updateModelFilterToggleUi();
-      aiBanner = { tone: 'success', message: `Loaded ${list.length} model(s) from ${activeProvider}` };
-      renderAiBannerAndVerify();
+      setAiBanner(
+        { tone: 'success', message: `Loaded ${list.length} model(s) from ${activeProvider}` },
+        { autoDismissMs: 3500 }
+      );
       void persistSettingPatch({
         models_by_provider: draft.models_by_provider,
         selected_model_by_provider: draft.selected_model_by_provider,
@@ -2118,9 +2493,9 @@ export function mountWorkspacePage(container, ctx) {
       });
       renderFooter(store.getState());
     } catch (err) {
-      aiBanner = { tone: 'danger', message: err?.detail || err?.message || 'Failed to fetch models' };
-      renderAiBannerAndVerify();
-      showToast(aiBanner.message, 'error');
+      const msg = err?.detail || err?.message || 'Failed to fetch models';
+      setAiBanner({ tone: 'danger', message: msg });
+      showToast(msg, 'error');
     } finally {
       fetchModelsBtn.classList.remove('is-spinning');
       fetchModelsBtn.disabled = false;
@@ -2157,7 +2532,6 @@ export function mountWorkspacePage(container, ctx) {
     }
   };
   container.querySelector('#wsOpenOutputBtn')?.addEventListener('click', openOutputHandler);
-  container.querySelector('#wsOpenOutputFooterBtn')?.addEventListener('click', openOutputHandler);
 
   hintInputEl?.addEventListener('input', () => {
     draft.hint = hintInputEl.value;

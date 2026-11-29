@@ -4,15 +4,24 @@ import { showToast } from '../components/toast.js';
  * Debounced settings persistence coordinator that flushes automatically on route changes.
  */
 export class SettingsAutosave {
-  constructor({ api, store, delayMs = 500 } = {}) {
+  constructor({ api, store, delayMs = 500, savedDisplayMs = 1800 } = {}) {
     this._api = api;
     this._store = store;
     this._delayMs = Math.max(50, Number(delayMs) || 500);
+    this._savedDisplayMs = Math.max(0, Number(savedDisplayMs ?? 1800) || 0);
     this._pendingPatch = {};
     this._timer = null;
+    this._savedResetTimer = null;
     this._inFlight = null;
     this._needsProviderRefresh = false;
     this._waiters = [];
+  }
+
+  _clearSavedResetTimer() {
+    if (this._savedResetTimer !== null) {
+      clearTimeout(this._savedResetTimer);
+      this._savedResetTimer = null;
+    }
   }
 
   hasPending() {
@@ -24,6 +33,7 @@ export class SettingsAutosave {
       return Promise.resolve(null);
     }
 
+    this._clearSavedResetTimer();
     this._pendingPatch = { ...this._pendingPatch, ...partial };
     if (refreshProviders) {
       this._needsProviderRefresh = true;
@@ -67,6 +77,7 @@ export class SettingsAutosave {
   }
 
   async flush() {
+    this._clearSavedResetTimer();
     if (this._timer !== null) {
       clearTimeout(this._timer);
       this._timer = null;
@@ -102,6 +113,19 @@ export class SettingsAutosave {
           }
         }
         this._store.patch({ autosaveStatus: 'saved', autosaveError: '' });
+        if (this._savedDisplayMs > 0) {
+          this._clearSavedResetTimer();
+          this._savedResetTimer = setTimeout(() => {
+            this._savedResetTimer = null;
+            if (
+              this._store.getState().autosaveStatus === 'saved' &&
+              !this.hasPending() &&
+              !this._inFlight
+            ) {
+              this._store.patch({ autosaveStatus: 'idle', autosaveError: '' });
+            }
+          }, this._savedDisplayMs);
+        }
         this._resolveWaiters(res);
         return res;
       } catch (err) {
@@ -123,6 +147,7 @@ export class SettingsAutosave {
   }
 
   dispose() {
+    this._clearSavedResetTimer();
     if (this._timer !== null) {
       clearTimeout(this._timer);
       this._timer = null;

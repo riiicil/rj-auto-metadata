@@ -1335,3 +1335,249 @@ test('openItemDetailModal supports debounced autosave, backdrop flush, searchabl
     dom.cleanup();
   }
 });
+
+test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, compact Verify summary, Custom bounds override, CSV 0-platform warning, and preview modal polish', async () => {
+  const revealCalls = [];
+  const createPayloads = [];
+  const realKeysByProvider = {
+    Gemini: ['AIzaSyRealAlpha1111', 'AIzaSyRealInvalid2222', 'AIzaSyRealGamma3333'],
+    Custom: ['sk-custom-secret-9999']
+  };
+  const maskKey = (k) => `${k.slice(0, 4)}...${k.slice(-4)}`;
+
+  const dom = installDomGlobals({
+    rjMeta: {
+      selectFiles: async () => ['C:\\In\\a.jpg', 'C:\\In\\b.jpg', 'C:\\In\\c.jpg'],
+      selectFolders: async () => [],
+      selectFolder: async () => 'C:\\Out',
+      openPath: async () => true
+    }
+  });
+  try {
+    const ctx = createMockCtx(dom, {
+      api: {
+        async saveSettings(payload) {
+          ctx.savedPatches.push(payload);
+          const next = { ...ctx.store.getState().settings, ...payload };
+          if (payload.api_keys_by_provider) {
+            const maskedMap = {};
+            for (const [prov, list] of Object.entries(payload.api_keys_by_provider)) {
+              const rawList = Array.isArray(list) ? list : [];
+              const prevReal = realKeysByProvider[prov] || [];
+              const updatedReal = rawList.map((entry, idx) =>
+                entry.includes('...') ? (prevReal[idx] || entry) : entry
+              );
+              realKeysByProvider[prov] = updatedReal;
+              maskedMap[prov] = updatedReal.map((entry) =>
+                entry.includes('...') ? entry : maskKey(entry)
+              );
+            }
+            next.api_keys_by_provider = maskedMap;
+          }
+          return { settings: next };
+        },
+        async revealProviderKeys(provider) {
+          revealCalls.push(provider);
+          const keys = realKeysByProvider[provider] || [];
+          return { provider, api_keys: [...keys], count: keys.length };
+        },
+        async verifyProviderKeys({ provider, api_keys }) {
+          const list = Array.isArray(api_keys) ? api_keys : [];
+          return {
+            provider,
+            total: list.length,
+            valid_count: Math.max(0, list.length - 1),
+            invalid_count: list.length > 0 ? 1 : 0,
+            results: list.map((key, index) => ({
+              index,
+              masked_key: key.includes('...') ? key : maskKey(key),
+              valid: index !== 1,
+              http_status: index === 1 ? 401 : 200
+            }))
+          };
+        },
+        async fetchProviderModels() {
+          return {
+            provider: 'Gemini',
+            models: ['vision-pro', 'text-only'],
+            recommended_models: ['vision-pro'],
+            displayed_models: ['vision-pro'],
+            total_count: 2,
+            recommended_count: 1
+          };
+        },
+        async inspectSources() {
+          return {
+            files: [
+              { path: 'C:\\In\\a.jpg', filename: 'a.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1024 },
+              { path: 'C:\\In\\b.jpg', filename: 'b.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1024 },
+              { path: 'C:\\In\\c.jpg', filename: 'c.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1024 }
+            ],
+            unsupported_count: 0
+          };
+        },
+        async createJob(body) {
+          createPayloads.push(body);
+          return {
+            job: {
+              id: 7,
+              job_uid: 'job-7',
+              status: 'running',
+              source_paths: body.source_paths || [],
+              output_dir: body.output_dir || 'C:\\Out',
+              total_items: 3,
+              completed_items: 0,
+              failed_items: 0,
+              skipped_items: 0,
+              cancelled_items: 0
+            },
+            items: [
+              { id: 701, job_id: 7, filename: 'a.jpg', media_type: 'image', status: 'running', pipeline_step: 'prepare_media', exif_status: 'pending' },
+              { id: 702, job_id: 7, filename: 'b.jpg', media_type: 'image', status: 'pending', exif_status: 'pending' },
+              { id: 703, job_id: 7, filename: 'c.jpg', media_type: 'image', status: 'pending', exif_status: 'pending' }
+            ]
+          };
+        }
+      }
+    });
+
+    ctx.autosave.dispose();
+    ctx.autosave = new SettingsAutosave({ api: ctx.api, store: ctx.store, delayMs: 50, savedDisplayMs: 45 });
+    ctx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Gemini',
+      api_keys_by_provider: {
+        Gemini: realKeysByProvider.Gemini.map(maskKey),
+        Custom: realKeysByProvider.Custom.map(maskKey)
+      },
+      models_by_provider: { Gemini: ['vision-pro'] },
+      selected_model_by_provider: { Gemini: 'vision-pro' },
+      model: 'vision-pro',
+      priority: 'Detailed',
+      auto_export_csv: true,
+      csv_export_platforms: ['adobe_stock']
+    });
+    ctx.store.patch({ autosaveStatus: 'idle', autosaveError: '' });
+
+    const unmount = mountWorkspacePage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+
+    // 1. Neutral +Add, removed footer Open Output, subtle auto-hiding autosave pill
+    const addBtn = doc.getElementById('wsAddMenuBtn');
+    assert.equal(addBtn.classList.contains('btn--primary'), false);
+    assert.equal(addBtn.classList.contains('btn--sm'), true);
+    assert.equal(doc.getElementById('wsOpenOutputFooterBtn'), null);
+
+    const autosavePill = doc.getElementById('wsAutosavePill');
+    assert.equal(autosavePill.hidden, true);
+    assert.equal(autosavePill.dataset.state, 'idle');
+
+    // 2. Clean Provider dropdown (no key-count meta), API Keys (x) label, trash Clear icon, no spellcheck
+    const providerMetas = doc.querySelectorAll('#wsProviderSelectHost .custom-select-option-meta');
+    assert.equal(providerMetas.length, 0);
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (3)');
+    const clearBtn = doc.getElementById('wsClearKeysBtn');
+    assert.equal(clearBtn.classList.contains('btn--icon'), true);
+    assert.equal(clearBtn.textContent.trim(), '');
+
+    const keysInput = doc.getElementById('wsApiKeysInput');
+    assert.equal(keysInput.getAttribute('spellcheck'), 'false');
+    assert.equal(keysInput.getAttribute('autocomplete'), 'off');
+    assert.equal(keysInput.getAttribute('autocapitalize'), 'off');
+    assert.equal(keysInput.value, 'AIza...1111\nAIza...2222\nAIza...3333');
+
+    // 3. True API key reveal on Eye toggle + re-mask on hide and provider switch
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(revealCalls, ['Gemini']);
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
+    assert.equal(keysInput.style.webkitTextSecurity, 'none');
+
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(keysInput.value, 'AIza...1111\nAIza...2222\nAIza...3333');
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
+    doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.value, 'sk-c...9999');
+    doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(keysInput.value, 'AIza...1111\nAIza...2222\nAIza...3333');
+
+    // 4. Compact Verify summary bar + invalid-first Details + Remove Invalid + dismiss
+    doc.getElementById('wsVerifyKeysBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    const summaryBar = doc.getElementById('wsVerifySummaryBar');
+    assert.ok(summaryBar);
+    assert.ok(summaryBar.textContent.includes('2 valid'));
+    assert.ok(summaryBar.textContent.includes('1 invalid'));
+    const detailsList = doc.getElementById('wsVerifyDetailsList');
+    assert.equal(detailsList.hidden, true);
+    doc.getElementById('wsToggleVerifyDetailsBtn').click();
+    assert.equal(doc.getElementById('wsVerifyDetailsList').hidden, false);
+    const verifyRows = doc.querySelectorAll('#wsVerifyDetailsList .key-verify-row');
+    assert.equal(verifyRows[0].textContent.includes('AIza...2222'), true);
+
+    doc.getElementById('wsRemoveInvalidKeysBtn').click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
+    assert.equal(keysInput.value, 'AIza...1111\nAIza...3333');
+    assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('2 valid'));
+    assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('0 invalid'));
+    doc.getElementById('wsDismissVerifyBtn').click();
+    assert.equal(doc.getElementById('wsVerifySummaryBar'), null);
+
+    // 5. Simplified model stats hint + autosave pill auto-hide after savedDisplayMs
+    doc.getElementById('wsFetchModelsBtn').click();
+    await new Promise((r) => setTimeout(r, 85));
+    assert.equal(doc.getElementById('wsModelStatsHint').textContent, 'Showing 1 of 2 models');
+    assert.ok(doc.getElementById('wsAiBannerHost').textContent.includes('Loaded 1 model(s) from Gemini'));
+    assert.equal(doc.getElementById('wsAutosavePill').hidden, false);
+    assert.equal(doc.getElementById('wsAutosavePill').dataset.state, 'saved');
+    await new Promise((r) => setTimeout(r, 85));
+    assert.equal(doc.getElementById('wsAutosavePill').hidden, true);
+    assert.equal(doc.getElementById('wsAutosavePill').dataset.state, 'idle');
+
+    // 6. 0-platform warning hint in CSV Settings
+    doc.querySelector('[data-ws-platform="adobe_stock"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(doc.getElementById('wsCsvZeroPlatformHint'));
+
+    // 7. Custom bounds override in Start + 1/x active footer counter + polished Preview Modal
+    doc.getElementById('wsAddMenuBtn').click();
+    doc.getElementById('wsAddFilesBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+
+    doc.querySelector('#wsPriorityHost [data-value="Custom"]').click();
+    doc.querySelectorAll('#wsTitleMaxHost .stepper-btn')[0].click();
+    const expectedTitleMax = Number(doc.querySelector('#wsTitleMaxHost .stepper-input').value);
+
+    doc.getElementById('wsStartBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(createPayloads[0].settings_override.priority, 'Custom');
+    assert.equal(createPayloads[0].settings_override.custom_title_max, expectedTitleMax);
+    assert.equal(createPayloads[0].settings_override.title_max_chars, expectedTitleMax);
+    assert.equal(doc.getElementById('wsFooterSummary').textContent, 'Job #7 (1/3)');
+
+    ctx.store.applyWsEvent({ type: 'item_update', job_id: 7, item_id: 702, status: 'running', pipeline_step: 'ai_completion' });
+    assert.equal(doc.getElementById('wsFooterSummary').textContent, 'Job #7 (2/3)');
+
+    doc.querySelector('#wsQueueHost .hud-queue-row').dispatchEvent({ type: 'dblclick', bubbles: true });
+    assert.ok(doc.querySelector('.modal-dialog--preview'));
+    assert.equal(doc.getElementById('wsPreviewCancelBtn'), null);
+    const showGalleryBtn = doc.getElementById('wsPreviewShowGalleryBtn');
+    assert.equal(showGalleryBtn.classList.contains('btn--primary'), false);
+    assert.equal(showGalleryBtn.classList.contains('btn--teal'), true);
+    doc.getElementById('wsPreviewCloseBtn').click();
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});

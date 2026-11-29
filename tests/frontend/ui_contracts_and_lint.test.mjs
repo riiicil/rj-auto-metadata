@@ -91,6 +91,8 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.custom-select-menu\.is-align-right/);
   assert.match(compCss, /\.platform-meta-group:has\(\.custom-select\.is-open\)/);
   assert.match(compCss, /\.modal-dialog--studio\s*\{/);
+  assert.match(compCss, /\.modal-dialog--preview\s*\{/);
+  assert.match(compCss, /\.btn--teal\s*\{/);
   assert.match(pagesCss, /\.hud-sidebar-scroll\s*\{/);
   assert.match(pagesCss, /\.hud-empty-state\s*\{/);
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);
@@ -98,6 +100,9 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.item-modal-editor-pane\s*\{/);
   assert.match(pagesCss, /\.platform-meta-three-col\s*\{/);
   assert.match(pagesCss, /\.csv-pill-btn\s*\{/);
+  assert.match(pagesCss, /\.key-verify-summary\s*\{/);
+  assert.match(pagesCss, /\.key-verify-details\s*\{/);
+  assert.match(pagesCss, /\.ws-preview-grid\s*\{/);
 });
 
 test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {

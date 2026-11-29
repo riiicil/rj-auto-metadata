@@ -78,10 +78,16 @@ test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoin
   assert.equal(calls[4].init.method, 'POST');
   assert.deepEqual(JSON.parse(calls[4].init.body), { item_ids: [7, 8] });
 
+  await bridge.revealProviderKeys('Gemini');
+  assert.equal(calls[5].url, 'http://127.0.0.1:8777/api/settings/reveal-keys');
+  assert.equal(calls[5].init.method, 'POST');
+  assert.equal(calls[5].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+  assert.deepEqual(JSON.parse(calls[5].init.body), { provider: 'Gemini' });
+
   const blob = await bridge.fetchThumbnailBlob('/api/assets/7/thumbnail', { size: 320 });
   assert.equal(blob.type, 'image/jpeg');
-  assert.equal(calls[5].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
-  assert.equal(calls[5].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+  assert.equal(calls[6].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
+  assert.equal(calls[6].init.headers['X-Bridge-Token'], 'secret-bridge-token');
 
   await assert.rejects(
     () => bridge.exportJobCsvs(10, { output_dir: 'C:\\Out', platforms: ['adobe_stock'] }),
@@ -130,6 +136,20 @@ test('SettingsAutosave coalesces debounced edits, refreshes providers on demand,
   assert.equal(savedPayloads.length, 2);
   assert.equal(savedPayloads[1].country_123rf, 'JP');
   autosave.dispose();
+
+  const timedAutosave = new SettingsAutosave({ api, store, delayMs: 50, savedDisplayMs: 45 });
+  await timedAutosave.queuePatch({ workers: 4 });
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(store.getState().autosaveStatus, 'idle');
+
+  await timedAutosave.queuePatch({ workers: 5 });
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  void timedAutosave.queuePatch({ workers: 6 });
+  assert.equal(store.getState().autosaveStatus, 'saving');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  timedAutosave.dispose();
 });
 
 test('ThumbnailLoader caches blob URLs, deduplicates inflight requests, and revokes LRU evictions', async () => {

@@ -6,30 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI`) — Sub-Phase `5.17` `[COMPLETE]` on `task/electron-vanilla-ui` (`5.18`-`5.22` pending)
+- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI`) — Sub-Phase `5.18` `[COMPLETE]` on `task/electron-vanilla-ui` (`5.19`-`5.22` pending)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `fix(backend): add key reveal API, prompt/CSV fixes, and EXIF checks` (`bd426eb` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.17` commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `24` frontend `node --test`, `151` backend `pytest`, Ruff clean, git tracked-ignored clean)
+- **Latest Commit**: *(this commit)* `feat(ui): polish Workspace controls, AI Engine, and preview modal` (`7862986` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.18` commit
+- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `25` frontend `node --test`, `151` backend `pytest`, Ruff clean, git tracked-ignored clean) + `[CDP_SMOKE_518_OK]` (`0` console/runtime/HTTP errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.17` (Addendum 6 backend foundation on `task/electron-vanilla-ui`) is complete and verified:
-- **Sub-Phase 5.16 Audit (`bd426eb`)**: Audited all deliverables in `tests/backend/`, `tests/frontend/`, `DESIGN.md`, `docs/ARCHITECTURE.md`, and `.\scripts\check.ps1` (`[CHECK_OK]`, `136` pytest / `24` frontend tests). No code or test gaps found; noted that `bd426eb` ran at `2026-11-30 00:14 WIB` and logged Session Entry 12 in `docs/agent-logs/2026-11-29.md` instead of `2026-11-30.md`.
-- **Authenticated Key Reveal (`backend/app/api/settings.py`, `backend/app/schemas/schemas.py`)**: Added `POST /api/settings/reveal-keys` (`RevealKeysRequest`/`RevealKeysResponse`, `X-Bridge-Token` protected, `Cache-Control: no-store`, scoped to requested provider, never logged, filters undecryptable `enc:v1:` blobs), while keeping `GET /api/settings` and `PUT /api/settings` strictly masked.
-- **`Custom` Priority Stale Bounds Sync (`ai_prompt.py`, `pipeline_service.py`, `queue_service.py`, `api/jobs.py`, `api/settings.py`)**: Added `CUSTOM_BOUNDS_FIELD_PAIRS` and `sync_custom_bounds_override()` so explicit `title_*`/`desc_*` overrides synchronize with `custom_*` in `Custom` mode across job creation, runtime override loading, prompt construction, and settings saves.
-- **Auto-CSV Zero-Platform Warning (`backend/app/services/queue_service.py`)**: Fixed silent skip when `auto_export_csv=True` and `csv_export_platforms=[]` by emitting a `WARNING` job log and `csv_export` WS event (`skipped=True`, `reason="NO_PLATFORMS_SELECTED"`).
-- **EXIF Resilience & Diagnostics (`backend/app/services/exif_service.py`, `api/jobs.py`, `queue_service.py`)**: Added `detect_magic_format()` / `detect_format_mismatch()` pre-check (blocking ExifTool spawn on mismatched headers like WebP/PNG/HEIC/HTML renamed to `.jpg`/`.tiff`/`.png`), `build_minor_error_retry_args()` (`-m` retry for `.jpg`/`.jpeg`/`.tiff`/`.tif`/`.eps`/`.ai`), `classify_exif_error()` diagnostic classification (`format_mismatch`, `read_only_or_locked`, `corrupted_container`, `worker_error`, `exiftool_error`), and `error_category` on `ExifWriteResult`; expanded backend suites to `151` passing tests.
+Sub-Phase `5.18` (Addendum 6 Workspace Studio, AI Engine & Preview Modal polish on `task/electron-vanilla-ui`) is complete and verified:
+- **Sub-Phase 5.17 Audit (`7862986`)**: Audited all deliverables (`POST /api/settings/reveal-keys`, `sync_custom_bounds_override()`, auto-CSV 0-platform `WARNING` + `csv_export` WS skip event, EXIF `detect_magic_format`/`detect_format_mismatch`/`-m` retry/`classify_exif_error()`, and `151` pytest cases) against Addendum 6 (`bahan/pre_refactor_audit_report.md`) with zero missing, partial, or non-compliant items.
+- **Bridge & Autosave Auto-Hide (`frontend/services/{api_bridge,settings_autosave}.js`, `frontend/styles/components.css`)**: Added `ApiBridge.revealProviderKeys(provider)` (`POST /api/settings/reveal-keys`), added `savedDisplayMs=1800` auto-hide timer on `SettingsAutosave` returning `saved` -> `idle` cleanly (cleared on `queuePatch`/`flush`/`dispose`), toned down `.autosave-pill` styling with `[hidden]` support, and added `.btn--teal` / `.modal-dialog--preview` / `.banner-dismiss`.
+- **Workspace Studio, AI Engine & Preview Modal (`frontend/pages/workspace.js`, `frontend/components/workspace_preview_modal.js`, `frontend/styles/pages.css`)**: Switched `#wsAddMenuBtn` to neutral `btn btn--sm`; removed footer `#wsOpenOutputFooterBtn`; updated active processing counter to `Math.min(total, done + running)` (`1/x`); wired `#wsAutosavePill` hidden on `idle`; removed provider dropdown key-count `meta`; added live `API Keys (x)` label and icon-only trash Clear button; added `spellcheck="false" autocomplete="off" autocapitalize="off"` + Eye toggle calling `POST /api/settings/reveal-keys` (re-masking on hide and provider switch); rebuilt Verify results into compact `.key-verify-summary` (`X valid · Y invalid`, `Remove Invalid`, collapsible invalid-first `Details` max-height `140px`, dismiss `x`); simplified `#wsModelStatsHint` to `Showing X of Y models` + auto-dismissing `3.5s` success banners; included `custom_*` in `Start` `override` when `priority === 'Custom'`; added `#wsCsvZeroPlatformHint` warning; and removed `#wsPreviewCancelBtn` while switching `Show in Gallery` to `.btn--teal` inside `.modal-dialog--preview`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.18 (`feat(ui): polish Workspace controls, AI Engine, and preview modal`)**:
-   - Update `frontend/pages/workspace.js`, `frontend/components/workspace_preview_modal.js`, `frontend/services/{api_bridge,settings_autosave}.js`, and `frontend/styles/{components,pages}.css` per Addendum 6 (`1a`-`1e`, `#1`-`#4`, `custom_*` `override` on `Start`, and 0-platform `CSV Settings` warning hint).
-2. **Sub-Phase 5.19–5.22**: Continue sequentially through Results Gallery popovers (`5.19`), compact Metadata Editor & fixed-width CSV dropdowns (`5.20`), Settings/Logs polish (`5.21`), and Addendum 6 test/doc/build verification (`5.22`).
+1. **Sub-Phase 5.19 (`feat(ui): upgrade Results Gallery popovers, job delete, and cards`)**:
+   - Extend `CustomSelect` (`frontend/components/custom_select.js`) with optional per-option hover action button (`actionIcon`/`onAction`) + viewport-safe CSV overlay positioning, replace standalone `#resDeleteJobBtn` with inline hover trash inside `#resJobSelectHost`, keep `#resSelectionBar` single-row & 1:1 with Workspace selection, upgrade Results Sort/Media/Status controls to `RJ_Auto_Clipper`-style `rc-explorer-menu` popovers, remove EXIF badges from Gallery Grid/List cards, and remove `Completed` pill from `#resFooterBadges`.
+2. **Sub-Phase 5.20–5.22**: Continue sequentially through compact `Metadata Editor` modal & fixed-width CSV table with inline Category/Country dropdowns (`5.20`), Settings/Logs polish (`5.21`), and Addendum 6 test/doc/build verification (`5.22`).
 
 ---
 
@@ -46,7 +44,7 @@ Sub-Phase `5.17` (Addendum 6 backend foundation on `task/electron-vanilla-ui`) i
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `24` frontend tests, `151` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `25` frontend tests, `151` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -57,7 +55,8 @@ Sub-Phase `5.17` (Addendum 6 backend foundation on `task/electron-vanilla-ui`) i
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 37 | 2026-11-30 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.17`: Audited `5.16` (`bd426eb`), added `POST /api/settings/reveal-keys`, synchronized `Custom` bounds override across prompt/pipeline/queue/API, added auto-CSV 0-platform warning/WS event, added EXIF magic-byte mismatch detection/`-m` retry/`classify_exif_error()`, expanded backend tests (`151` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.18`: Workspace Studio, AI Engine reveal/Verify summary, and Preview Modal polish |
+| 38 | 2026-11-30 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.18`: Audited `5.17` (`7862986`, 0 findings), polished Workspace (`#wsAddMenuBtn`, removed footer `Open Output`, `1/x` active counter, auto-hiding subtle `.autosave-pill`, live `POST /api/settings/reveal-keys` Eye reveal + `spellcheck="false"`, compact Verify summary + `Remove Invalid`, clean Provider dropdown + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner, `custom_*` `override`, 0-platform CSV warning), tightened `WorkspacePreviewModal` (`btn--teal`), verified `25` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_518_OK]` | Sub-Phase `5.19`: Results Gallery popovers, inline `Delete Job`, and redesigned cards |
+| 37 | 2026-11-30 | `task/electron-vanilla-ui` | `7862986` | Sub-Phase `5.17`: Audited `5.16` (`bd426eb`), added `POST /api/settings/reveal-keys`, synchronized `Custom` bounds override across prompt/pipeline/queue/API, added auto-CSV 0-platform warning/WS event, added EXIF magic-byte mismatch detection/`-m` retry/`classify_exif_error()`, expanded backend tests (`151` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.18`: Workspace Studio, AI Engine reveal/Verify summary, and Preview Modal polish |
 | 36 | 2026-11-30 | `task/electron-vanilla-ui` | `bd426eb` | Sub-Phase `5.16`: Audited `5.15`, expanded backend (`136` pytest: live ExifTool `-stay_open` `.jpg`/`.tiff`, WS `pipeline_step` + `size_bytes`) & frontend (`24` tests: Workspace/Results/Modal edge cases & CSS lint), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` + `build.ps1 -Clean`, and verified packaged CDP (`[CDP_SMOKE_516_DIST_OK]`, `0` errors) | Sub-Phase `5.17`: Addendum 6 backend fixes |
 | 35 | 2026-11-29 | `task/electron-vanilla-ui` | `4ab8f37` | Sub-Phase `5.15`: Upgraded Results Gallery (removed `CSV & Export`/`Edit Item`/`Refresh`, icon-only `Grid \| List`, horizontal `.rc-clip-card.is-list` cards, dual selection + `Delete (N)` vs `Delete Job`), filtered 6-platform CSV preview (`Action` header, `output_csv` default), split scrollable autosave Metadata Studio modal (6-platform controls + searchable 249-country 123RF picker, `Re-embed EXIF (Optional)`, zero raw filepath, `x/y chars`), and removed `123RF Country Code` from Settings (`21` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_515_OK]`) | Sub-Phase `5.16`: Expand Addendum 5 suites, sync docs, and verify rebuilt `dist/` build |
 | 34 | 2026-11-29 | `task/electron-vanilla-ui` | `61caef7` | Sub-Phase `5.14`: Refined Workspace Studio (removed progress strip & recursive switch, Curator toolbar + flush-right `+ Add` popover + dual checkbox selection, pixel-space `.row-border-glow`, live `pipeline_step` badges, and 5-accordion Inspector with `Output Setting`, 2-col `AI Engine` + `.rj-btn-link` + spinning refresh, and `CSV Settings` w/ `output_csv` hint & mixed-format notice; `20` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_OK]`) | Sub-Phase `5.15`: Results Gallery/CSV, split autosave Studio modal & Settings |

@@ -155,6 +155,12 @@ export class ApiBridge {
     return this.request('PUT', '/api/settings', { body: settings });
   }
 
+  revealProviderKeys(provider) {
+    return this.request('POST', '/api/settings/reveal-keys', {
+      body: { provider }
+    });
+  }
+
   importLegacySettings(body = {}) {
     return this.request('POST', '/api/settings/import-legacy', { body });
   }
