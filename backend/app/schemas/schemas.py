@@ -461,12 +461,14 @@ class JobItemOut(BaseModel):
     filename: str
     extension: str
     media_type: str
+    size_bytes: int = 0
     status: str
     title: str = ""
     description: str = ""
     keywords: list[str] = Field(default_factory=list)
     adobe_category_id: str = ""
     shutterstock_category: str = ""
+    platform_meta: dict[str, str] = Field(default_factory=dict)
     exif_status: str = "pending"
     retry_count: int = 0
     error_code: str | None = None
@@ -485,7 +487,50 @@ class JobItemPatchRequest(BaseModel):
     keywords: list[str] | str | None = None
     adobe_category_id: str | None = None
     shutterstock_category: str | None = None
+    platform_meta: dict[str, str | None] | None = None
     re_embed_exif: bool = False
+
+    @field_validator("platform_meta", mode="before")
+    @classmethod
+    def _clean_platform_meta(cls, value: Any) -> dict[str, str | None] | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("platform_meta must be a JSON object mapping string keys to string or null values.")
+        cleaned: dict[str, str | None] = {}
+        for raw_key, raw_val in value.items():
+            key = str(raw_key or "").strip()
+            if not key:
+                continue
+            if raw_val is None:
+                cleaned[key] = None
+            else:
+                cleaned[key] = str(raw_val).strip()
+        return cleaned
+
+
+class DeleteAssetResponse(BaseModel):
+    """Response payload for DELETE /api/assets/{item_id}."""
+
+    deleted: bool = True
+    item_id: int
+    job_id: int
+    job: JobOut | None = None
+
+
+class BulkDeleteAssetsRequest(BaseModel):
+    """Request payload for POST /api/assets/bulk-delete."""
+
+    item_ids: list[int] = Field(default_factory=list)
+
+
+class BulkDeleteAssetsResponse(BaseModel):
+    """Response payload for POST /api/assets/bulk-delete."""
+
+    deleted_ids: list[int] = Field(default_factory=list)
+    missing_ids: list[int] = Field(default_factory=list)
+    deleted_count: int = 0
+    updated_jobs: list[JobOut] = Field(default_factory=list)
 
 
 class ReEmbedExifResponse(BaseModel):

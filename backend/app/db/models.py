@@ -202,6 +202,10 @@ class JobItem(SQLModel, table=True):
     )
     adobe_category_id: str = Field(default="")
     shutterstock_category: str = Field(default="")
+    platform_meta_json: str = Field(
+        default="{}",
+        sa_column=Column(Text, nullable=False, default="{}"),
+    )
     exif_status: str = Field(default="pending")
     retry_count: int = Field(default=0)
     error_code: str | None = Field(default=None)

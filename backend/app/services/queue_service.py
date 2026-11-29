@@ -111,7 +111,8 @@ def discover_media_files(
                 requires_ghostscript = True
         elif media_type == "video":
             videos += 1
-            requires_ffmpeg = True
+            if ext != ".gif":
+                requires_ffmpeg = True
 
     inventory = {
         "total_files": len(candidates),
@@ -151,7 +152,8 @@ def _summarize_discovered_media(
                 requires_ghostscript = True
         elif media_type == "video":
             videos += 1
-            requires_ffmpeg = True
+            if ext != ".gif":
+                requires_ffmpeg = True
 
     return {
         "total_files": len(supported) + unsupported_count,
@@ -602,7 +604,13 @@ class QueueService:
             },
         )
 
-    def _emit_item_update(self, job_uid: str, item: JobItem) -> None:
+    def _emit_item_update(
+        self,
+        job_uid: str,
+        item: JobItem,
+        *,
+        pipeline_step: str | None = None,
+    ) -> None:
         emit_job_event(
             "jobs",
             {
@@ -614,6 +622,7 @@ class QueueService:
                 "output_path": item.output_path,
                 "media_type": item.media_type,
                 "status": item.status.value,
+                "pipeline_step": pipeline_step,
                 "exif_status": item.exif_status,
                 "retry_count": item.retry_count,
                 "error_code": item.error_code,
@@ -842,7 +851,38 @@ class QueueService:
                         session.refresh(item)
                         source_path = Path(item.source_path)
                         filename = item.filename
-                        self._emit_item_update(job_uid, item)
+                        item_output_path = item.output_path
+                        item_media_type = item.media_type
+                        item_exif_status = item.exif_status
+                        item_retry_count = item.retry_count
+                        item_title = item.title
+                        item_adobe_cat = item.adobe_category_id
+                        item_ss_cat = item.shutterstock_category
+                        self._emit_item_update(job_uid, item, pipeline_step=None)
+
+                    def _handle_step(step_name: str) -> None:
+                        emit_job_event(
+                            "jobs",
+                            {
+                                "type": "item_update",
+                                "job_id": job_id,
+                                "job_uid": job_uid,
+                                "item_id": item_id,
+                                "filename": filename,
+                                "output_path": item_output_path,
+                                "media_type": item_media_type,
+                                "status": ItemStatus.RUNNING.value,
+                                "pipeline_step": step_name,
+                                "exif_status": item_exif_status,
+                                "retry_count": item_retry_count,
+                                "error_code": None,
+                                "error_message": None,
+                                "title": item_title,
+                                "adobe_category_id": item_adobe_cat,
+                                "shutterstock_category": item_ss_cat,
+                                "timestamp": format_utc_iso(utc_now()),
+                            },
+                        )
 
                     asset_task = asyncio.create_task(
                         process_single_asset(
@@ -855,6 +895,7 @@ class QueueService:
                             reserved_paths=reserved_paths,
                             path_lock=path_lock,
                             request_index=worker_slot + item_id,
+                            on_step=_handle_step,
                         )
                     )
                     force_wait_task = asyncio.create_task(runtime.force_cancel_event.wait())

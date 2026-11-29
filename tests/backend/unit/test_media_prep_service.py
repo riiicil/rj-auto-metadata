@@ -41,11 +41,18 @@ def test_classify_media_type_and_job_temp_dir_cleanup(
 ) -> None:
     assert classify_media_type("photo.JPG") == "image"
     assert classify_media_type("render.png") == "image"
+    assert classify_media_type("scan.tiff") == "image"
+    assert classify_media_type("photo.TIF") == "image"
     assert classify_media_type("icon.svg") == "vector"
     assert classify_media_type("logo.EPS") == "vector"
     assert classify_media_type("artwork.ai") == "vector"
     assert classify_media_type("clip.mp4") == "video"
     assert classify_media_type("clip.mkv") == "video"
+    assert classify_media_type("clip.mpg") == "video"
+    assert classify_media_type("clip.m2ts") == "video"
+    assert classify_media_type("clip.asf") == "video"
+    assert classify_media_type("clip.dv") == "video"
+    assert classify_media_type("loop.gif") == "video"
     assert classify_media_type("notes.txt") == "unsupported"
 
     base_tmp = tmp_path / "temp_root"
@@ -385,3 +392,92 @@ async def test_prepare_video_frames_ffmpeg_and_opencv_fallback(
     cv_prep = await prepare_media(video_file, tmp_path / "work_cv")
     assert len(cv_prep.vision_paths) == 3
     shutil.rmtree(work, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_prepare_tiff_and_gif_pillow_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # 1. TIFF image prepares single-pass resized vision JPEG
+    src_tiff = tmp_path / "studio_scan.tiff"
+    tiff_img = Image.new("RGB", (2048, 1024), color=(14, 150, 140))
+    try:
+        tiff_img.save(src_tiff, format="TIFF")
+    finally:
+        tiff_img.close()
+
+    res_tiff = await prepare_media(src_tiff, tmp_path / "work_tiff")
+    assert res_tiff.media_type == "image"
+    assert res_tiff.is_video is False
+    assert len(res_tiff.vision_paths) == 1
+    with Image.open(res_tiff.vision_paths[0]) as out_tiff:
+        assert out_tiff.format == "JPEG"
+        assert out_tiff.size == (DEFAULT_VISION_MAX_EDGE_PX, 512)
+
+    # 2. Static GIF without FFmpeg/OpenCV falls back to Pillow cleanly
+    monkeypatch.setattr(media_prep_service, "get_tool_path", lambda _t: None)
+    monkeypatch.setitem(sys.modules, "cv2", None)
+
+    static_gif = tmp_path / "static_banner.gif"
+    gif_frame = Image.new("RGB", (1400, 700), color=(20, 120, 180))
+    try:
+        gif_frame.save(static_gif, format="GIF")
+    finally:
+        gif_frame.close()
+
+    res_static = await prepare_media(static_gif, tmp_path / "work_static_gif")
+    assert res_static.media_type == "video"
+    assert res_static.is_video is True
+    assert len(res_static.vision_paths) == 1
+    with Image.open(res_static.vision_paths[0]) as out_static:
+        assert out_static.format == "JPEG"
+        assert out_static.size == (DEFAULT_VISION_MAX_EDGE_PX, 512)
+
+    # 3. Animated GIF extracts multiple sampled frames when FFmpeg exits non-zero
+    anim_gif = tmp_path / "animated_loop.gif"
+    frames = [
+        Image.new("RGB", (400, 200), color=color)
+        for color in ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255))
+    ]
+    try:
+        frames[0].save(
+            anim_gif,
+            format="GIF",
+            save_all=True,
+            append_images=frames[1:],
+            duration=80,
+            loop=0,
+        )
+    finally:
+        for fr in frames:
+            fr.close()
+
+    class FailingFfmpegProc:
+        pid = 65432
+        returncode = 1
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b"ffmpeg error on gif"
+
+        async def wait(self) -> int:
+            return 1
+
+    async def failing_ffmpeg(*_cmd: str, **_kwargs):
+        return FailingFfmpegProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_ffmpeg)
+
+    res_anim = await prepare_media(
+        anim_gif,
+        tmp_path / "work_anim_gif",
+        ffmpeg_path="C:/tools/ffmpeg.exe",
+        ffprobe_path="C:/tools/ffprobe.exe",
+    )
+    assert res_anim.media_type == "video"
+    assert res_anim.is_video is True
+    assert len(res_anim.vision_paths) == 3
+    for frame_path in res_anim.vision_paths:
+        with Image.open(frame_path) as out_anim:
+            assert out_anim.format == "JPEG"
+            assert out_anim.size == (400, 200)

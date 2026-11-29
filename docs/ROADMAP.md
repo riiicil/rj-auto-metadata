@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), and Addendum 4 Studio UI/UX redesign (`5.6`-`5.10`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11` `[COMPLETE]`, `5.12`-`5.16` `[PLANNED]`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -138,6 +138,33 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 #### Sub-Phase 5.10 — `test(ui): update test suites and verify rebuilt dev and dist builds` `[COMPLETE]`
 - [x] Update `tests/frontend/*.test.mjs` covering all Addendum 4 behaviors, sync `DESIGN.md` & `docs/ARCHITECTURE.md`, run full `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
 - [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.11 — `fix(backend): resolve ExifTool timeout, pipeline steps, and item API` `[COMPLETE]`
+- [x] Filter standalone `"--"` lines inside `ExifToolWorker.execute()` (`-stay_open` stdin mode) to resolve the `30.0s` timeout while preserving `"--"` in one-shot `_run_exiftool_argfile`.
+- [x] Expand supported extensions across `media_prep_service.py` and `exif_service.py`: `.tiff`/`.tif` (`IMAGE_EXTENSIONS` + `xmp_iptc`), and `.mpg`/`.m2ts`/`.asf`/`.dv`/`.gif` (`VIDEO_EXTENSIONS` with Pillow GIF fallback and CSV-only EXIF skip).
+- [x] Add `JobItem.platform_meta_json` + additive SQLite startup migration in `database.py`, expose `platform_meta` and real `size_bytes` on `JobItemOut` & `JobItemPatchRequest`, emit granular `pipeline_step` (`prepare_media`, `ai_completion`, `sanitize`, `copy_output`, `embed_exif`) over WebSocket `item_update`, and add `DELETE /api/assets/{item_id}` + `POST /api/assets/bulk-delete` with active-job `409` guard, rollup recomputation, and stale-CSV marking.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`130 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 5.12 — `feat(export): align 6-platform CSV schemas, filters, and output_csv` `[PLANNED]`
+- [ ] Add `resolve_csv_output_dir()` resolving default CSV exports to `<Output Folder>/output_csv` across `csv_service.py`, `queue_service.py`, and `exports.py`.
+- [ ] Align all 6 platform CSV schemas (Adobe Stock `Releases`, Shutterstock `Editorial`/`Mature content`/`illustration`, 123RF per-item `country`, Vecteezy 5-col without `Id`, Depositphotos 5-col flags, MiriCanvas 6-col `uniqueId=""` and `", "` keywords + `tier`/`contentType`) and add `PLATFORM_SUPPORTED_EXTENSIONS` format filtering + zero-compatible CSV skip.
+- [ ] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes + Ruff clean + inline docs updated & committed.
+
+#### Sub-Phase 5.13 — `fix(ui): upgrade CustomSelect, shell icons, validators, and state` `[PLANNED]`
+- [ ] Upgrade `CustomSelect` (single-open registry + `.dropup`/`.align-right`), align sidebar SVG icons, sync `validators.js`/`electron/src/main.ts` extensions & metadata helpers, update `state.js` dual selection & 5-accordion defaults, and add Addendum 5 shared CSS tokens/rules.
+- [ ] Gate: `node --check`, Electron `typecheck` + `build`, and `node --test tests/frontend/*.test.mjs` pass + inline docs updated & committed.
+
+#### Sub-Phase 5.14 — `feat(ui): refine Workspace toolbar, selection, glow, and inspector` `[PLANNED]`
+- [ ] Remove `#wsProgressStrip` & `#wsRecursiveSwitch`, fix pixel-space `.row-border-glow`, align Curator `.toolbar-left`/`.toolbar-right` + `+ Add` popover + dual selection checkboxes, render live `pipeline_step` badges, and reorder/redesign 5 Inspector accordions (`Output Setting`, `AI Engine`, `Prompt & Length Bounds`, `Pipeline & Concurrency`, `CSV Settings`).
+- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.15 — `feat(ui): upgrade Results Gallery/CSV, split Studio modal, and Settings` `[PLANNED]`
+- [ ] Refine Results Gallery (`Grid | List` icons, horizontal `.rc-clip-card` `.view-list`, dual selection + `Delete (N)` vs `Delete Job`), Results CSV preview (`Action` header, filtered 6-platform schemas, `output_csv` default), split scrollable autosave Metadata Studio Modal (`Re-embed EXIF (Optional)`, 6-platform controls + searchable ISO 3166-1 alpha-2 country picker), and remove `123RF Country Code` from Settings.
+- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.16 — `test(ui): expand Addendum 5 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Expand `tests/frontend/*.test.mjs` & `tests/backend/`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [ ] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
 
 ---
 

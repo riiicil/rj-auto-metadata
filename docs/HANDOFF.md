@@ -6,27 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 `[COMPLETE]` — Sub-Phase `5.10` `[COMPLETE]` on `task/electron-vanilla-ui`
+- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI`) — Sub-Phase `5.11` `[COMPLETE]` on `task/electron-vanilla-ui`
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `fix(ui): align RJ Suite visual parity, fonts, inspector, and controls` (`41e4339` prior)
-- **Working Tree**: Clean on RJ Suite parity polish commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: `17` frontend `node --test`, `122` backend `pytest`, `Ruff`, Electron `tsc`/build); `.\scripts\build.ps1 -Clean` exited `0`; live Electron + packaged `dist\win-unpacked\RJ Auto Metadata.exe` CDP screenshots inspected & verified (`0` console/CSP/runtime errors)
+- **Latest Commit**: *(this commit)* `fix(backend): resolve ExifTool timeout, pipeline steps, and item API` (`39cefee` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.11` commit
+- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `17` frontend `node --test`, `130` backend `pytest`, Ruff clean, git tracked-ignored clean)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 5 (`5.1`-`5.10`, including Addendum 4 Studio UI/UX redesign and the RJ Suite 1:1 visual/typography/inspector/control parity pass) is 100% implemented and verified on `task/electron-vanilla-ui`:
-- **RJ Suite Parity Fixes (`frontend/`, `DESIGN.md`, `tests/frontend/ui_contracts_and_lint.test.mjs`)**: Fixed variable `@font-face` weight ranges (`Inter` `100 900`, `JetBrains Mono` `100 900`, `Plus Jakarta Sans` `200 800`), removed monospace pollution on UI copy/steppers/footers, aligned exact `36px` titlebar & `36x36` rounded activity bar buttons, fixed `.hud-section-box` vertical squishing inside `.hud-sidebar-scroll` (`overflow: visible; flex-shrink: 0`), upgraded switches/steppers/segmented tabs/glow CTAs, removed duplicate CSV Export CTA, defined `.card-title`/`.card-subtitle`, and rebuilt `Settings` with `.rc-settings-pane` / `.rc-settings-section-head` / `.rc-settings-panel` -> `.rc-settings-row` rows.
-- **Updated Test & Contract Suites (`tests/frontend/`, `frontend/services/settings_autosave.js`)**: Upgraded `_dom_shim.mjs` (`isConnected`, `disabled`/`hidden` sync, `insertBefore`, `closest`, `URL.createObjectURL`/`revokeObjectURL`, `navigator.clipboard.writeText`, 4-route nav chrome), added debounced `_waiters` resolution in `SettingsAutosave`, and updated `preload_contract.test.mjs`, `state_and_bridge.test.mjs`, `pages_and_controls.test.mjs`, and `ui_contracts_and_lint.test.mjs` (`17 passed, 0 failed`).
-- **Synced Spec Docs (`DESIGN.md`, `docs/ARCHITECTURE.md`)**: Aligned `DESIGN.md` RJ Suite alignment section (`40px` titlebar, `--rc-border-subtle`, `--rc-control-border`, `--rc-focus-halo`, `#ffffff`, `#10b981` emerald cards, 4 routes `Workspace`/`Results`/`Logs`/`Settings`, docked `.hud-footer`) and `docs/ARCHITECTURE.md` endpoints/modules with `5.6`-`5.9` reality.
-- **Packaged Executable Verification (`.\scripts\build.ps1 -Clean`)**: Rebuilt PyInstaller `--onedir` backend + Electron NSIS/Portable/ZIP (`releases\v4.0.0-dev.0.zip`) with zero bundled external tools or secret leaks, and verified `dist\win-unpacked\RJ Auto Metadata.exe` live via CDP across all 4 routes + real PyInstaller SVG thumbnail rendering (`0` console/CSP/runtime errors).
+Sub-Phase `5.11` (the first work package of Addendum 5 on `task/electron-vanilla-ui`) is complete and verified:
+- **ExifTool `-stay_open` Timeout Fix & Profiles (`backend/app/services/exif_service.py`)**: Filtered standalone `"--"` lines in `ExifToolWorker.execute()` for stdin `-stay_open` mode (preventing ExifTool from interpreting `-execute<N>` as a filename and hanging for `30.0s`) while retaining `"--"` in one-shot `_run_exiftool_argfile()`. Expanded `EMBED_PROFILES` with `.tiff`/`.tif` (`xmp_iptc`) and explicit CSV-only skips for `.mpg`, `.m2ts`, `.asf`, `.dv`, `.gif`.
+- **Expanded Input Extensions & GIF Fallback (`backend/app/services/media_prep_service.py`, `queue_service.py`)**: Added `.tiff`/`.tif` to `IMAGE_EXTENSIONS` and `.mpg`/`.m2ts`/`.asf`/`.dv`/`.gif` to `VIDEO_EXTENSIONS`, implemented `_extract_gif_frames_pillow_sync` fallback inside `extract_video_frames()` when FFmpeg fails or is absent, and kept `requires_ffmpeg` false for `.gif`-only batches.
+- **SQLite `platform_meta_json`, Real `size_bytes`, Granular `pipeline_step`, & Asset Deletion (`backend/app/{db,schemas,api,services}/`)**: Added `JobItem.platform_meta_json` + additive SQLite `ALTER TABLE` startup migration in `database.py`, exposed `size_bytes` (from `output_path` fallback `source_path`) and `platform_meta` on `JobItemOut` & `JobItemPatchRequest`, wired `on_step` in `queue_service.py:_process_item_id()` to emit `pipeline_step` (`prepare_media`, `ai_completion`, `sanitize`, `copy_output`, `embed_exif`) over `WS /ws/jobs` (cleared on retry/terminal), and added `DELETE /api/assets/{item_id}` + `POST /api/assets/bulk-delete` with active-job `409` guard, rollup recomputation, and CSV dirtying (files on disk preserved).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. Await owner instruction to merge `task/electron-vanilla-ui` into `dev` (`git merge --no-ff`) or start `Phase TBD` (`v4.0.0` release manifest sync + `README`/`CHANGELOG`/`CONTRIBUTING` refresh). Never push to `origin` without explicit owner confirmation.
+1. **Sub-Phase 5.12 (`backend/app/services/csv_service.py`, `queue_service.py`, `api/exports.py`)**: Implement `resolve_csv_output_dir()` (`<Output Folder>/output_csv` default), align all 6 platform CSV schemas & `PLATFORM_SUPPORTED_EXTENSIONS` format filtering + zero-compatible CSV skip, and update `docs/references/` + CSV unit tests.
+2. **Sub-Phases 5.13-5.16 (`frontend/`, `electron/`, `tests/`)**: Complete remaining Addendum 5 UI upgrades, test suite expansion, and packaged CDP verification per [`docs/ROADMAP.md`](ROADMAP.md).
+3. **Git Boundary**: Keep work on `task/electron-vanilla-ui`; do NOT merge to `dev` or push to `origin` without explicit owner authorization.
 
 ---
 
@@ -36,14 +37,16 @@ Phase 5 (`5.1`-`5.10`, including Addendum 4 Studio UI/UX redesign and the RJ Sui
 - **Trap 2 (Temp Chrome Session Cleanup on Windows)**: Wait ~400ms after `taskkill /T /F` on Electron before removing temporary `electron-session-dev` folders so Chromium LevelDB handles release cleanly.
 - **Trap 3 (Autosave Race Across Provider Switching)**: Flush current provider inputs (`api_keys_by_provider[prev]`, `custom_base_url`, `selected_model_by_provider[prev]`) before switching `activeProvider` and queuing autosave.
 - **Trap 4 (`ELECTRON_RUN_AS_NODE` Shell Env)**: Always clear `Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue` before launching Electron in PowerShell.
+- **Trap 5 (ExifTool `-stay_open` Stdin `--` Directive)**: Never pass a standalone `"--"` line to `ExifToolWorker` `-stay_open` stdin before `-execute<N>`; keep `"--"` only in argfile subprocess runs.
 
 ---
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `17` frontend tests, `122` pytest, Ruff, git ignored check)
-2. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
-3. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `17` frontend tests, `130` pytest, Ruff, git ignored check)
+2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
+3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
+4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
 
 ---
 
@@ -51,7 +54,8 @@ Phase 5 (`5.1`-`5.10`, including Addendum 4 Studio UI/UX redesign and the RJ Sui
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 30 | 2026-11-29 | `task/electron-vanilla-ui` | *(this commit)* | RJ Suite 1:1 Parity Pass: fixed variable `@font-face` ranges (`100 900`), `36px` chrome, `36x36` rounded nav, `.hud-sidebar-scroll` + unclipped `.hud-section-box`, dark-glass switches/Inter steppers, single CSV Export CTA, `.rc-settings-panel` horizontal rows, verified via `check.ps1`, `build.ps1 -Clean`, and inspected CDP PNG screenshots | Await owner instruction for `--no-ff` merge to `dev` / `Phase TBD` |
+| 31 | 2026-11-29 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.11`: Fixed ExifTool `-stay_open` `--` timeout, expanded `.tiff`/`.tif`/`.mpg`/`.m2ts`/`.asf`/`.dv`/`.gif` (+ Pillow GIF fallback), added `JobItem.platform_meta_json` migration, `size_bytes`, granular `pipeline_step` WS events, and `DELETE` / `bulk-delete` asset APIs (`130` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.12`: 6-platform CSV schema alignment, format filters, and `output_csv` default |
+| 30 | 2026-11-29 | `task/electron-vanilla-ui` | `39cefee` | RJ Suite 1:1 Parity Pass: fixed variable `@font-face` ranges (`100 900`), `36px` chrome, `36x36` rounded nav, `.hud-sidebar-scroll` + unclipped `.hud-section-box`, dark-glass switches/Inter steppers, single CSV Export CTA, `.rc-settings-panel` horizontal rows, verified via `check.ps1`, `build.ps1 -Clean`, and inspected CDP PNG screenshots | Sub-Phase `5.11`: Addendum 5 ExifTool timeout, expanded extensions & item API |
 | 29 | 2026-11-29 | `task/electron-vanilla-ui` | `41e4339` | Sub-Phase `5.10`: Updated `tests/frontend/*.test.mjs` (`17 passed`), fixed `SettingsAutosave` `_waiters`, synced `DESIGN.md`/`ARCHITECTURE.md`, ran `scripts/check.ps1` (`[CHECK_OK]`) + `scripts/build.ps1 -Clean` & verified packaged `RJ Auto Metadata.exe` CDP (`0` errors) | Visual parity inspection vs `RJ_Curator` / `RJ_Auto_Clipper` |
 | 28 | 2026-11-29 | `task/electron-vanilla-ui` | `26e1214` | Sub-Phase `5.9`: Rebuilt `results.js` (`Gallery \| CSV` sync, emerald toggles, `Needs Re-export`, `423` retry modal), `item_detail_modal.js` (chips + `Save & Re-embed EXIF`), `logs.js`, 2-tab `settings.js`, and cleaned legacy CSS (`0` CDP errors) | Sub-Phase `5.10`: Rewrite frontend tests, sync `DESIGN.md`/`ARCHITECTURE.md`, `check.ps1` + `build.ps1` & packaged CDP smoke |
 | 27 | 2026-11-29 | `task/electron-vanilla-ui` | `63467ac` | Sub-Phase `5.8`: Rebuilt Workspace Studio (`workspace.js` multi-source staging, List/Grid thumbnails, AI Engine Inspector w/ autosave, `.hud-footer` state machine) + read-only `workspace_preview_modal.js` (`0` CDP errors) | Sub-Phase `5.9`: Results `Gallery \| CSV`, `Logs` polish, 2-tab `Settings` & legacy CSS cleanup |

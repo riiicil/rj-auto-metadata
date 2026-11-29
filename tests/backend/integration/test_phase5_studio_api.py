@@ -20,6 +20,7 @@ from app.core.config import reset_settings_cache
 from app.core.logger import clear_event_history, clear_job_log_cache
 from app.core.security import get_bridge_token
 from app.db.database import get_engine, init_db, reset_engine
+from app.db.models import Job, JobItem, JobStatus
 from app.main import app
 from app.services.csv_service import PLATFORM_FILENAMES, check_csv_files_locked
 from app.services.exif_service import ExifStatus, ExifWriteResult
@@ -437,5 +438,284 @@ def test_additive_job_columns_migration_for_56(
         with Session(engine) as session:
             assert session is not None
     finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    reset_engine()
+
+    # 1) Verify additive migration adds platform_meta_json onto pre-existing job_items table
+    legacy_db_dir = tmp_path / "legacy_items_db"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(legacy_db_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(legacy_db_dir / "logs"))
+    reset_settings_cache()
+    try:
+        engine = get_engine()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                """
+                CREATE TABLE jobs (
+                    id INTEGER PRIMARY KEY,
+                    job_uid VARCHAR NOT NULL UNIQUE,
+                    label VARCHAR NOT NULL DEFAULT 'batch',
+                    input_dir VARCHAR NOT NULL DEFAULT '',
+                    output_dir VARCHAR NOT NULL DEFAULT '',
+                    provider VARCHAR NOT NULL DEFAULT 'Gemini',
+                    model VARCHAR NOT NULL DEFAULT '',
+                    status VARCHAR NOT NULL DEFAULT 'pending',
+                    total_items INTEGER NOT NULL DEFAULT 0,
+                    completed_items INTEGER NOT NULL DEFAULT 0,
+                    failed_items INTEGER NOT NULL DEFAULT 0,
+                    skipped_items INTEGER NOT NULL DEFAULT 0,
+                    cancelled_items INTEGER NOT NULL DEFAULT 0,
+                    settings_snapshot_json TEXT NOT NULL DEFAULT '{}',
+                    error_message TEXT,
+                    started_at DATETIME,
+                    finished_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+            conn.exec_driver_sql(
+                """
+                CREATE TABLE job_items (
+                    id INTEGER PRIMARY KEY,
+                    job_id INTEGER NOT NULL,
+                    source_path VARCHAR NOT NULL,
+                    output_path VARCHAR,
+                    filename VARCHAR NOT NULL,
+                    extension VARCHAR NOT NULL DEFAULT '',
+                    media_type VARCHAR NOT NULL DEFAULT 'image',
+                    status VARCHAR NOT NULL DEFAULT 'pending',
+                    title VARCHAR NOT NULL DEFAULT '',
+                    description VARCHAR NOT NULL DEFAULT '',
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    adobe_category_id VARCHAR NOT NULL DEFAULT '',
+                    shutterstock_category VARCHAR NOT NULL DEFAULT '',
+                    exif_status VARCHAR NOT NULL DEFAULT 'pending',
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    error_code VARCHAR,
+                    error_message TEXT,
+                    started_at DATETIME,
+                    finished_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+        init_db(engine)
+        with engine.connect() as conn:
+            item_cols = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(job_items)").fetchall()
+            }
+        assert "platform_meta_json" in item_cols
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+    # 2) Full REST check for size_bytes, platform_meta merge/delete, and single/bulk asset delete
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        src_dir = tmp_path / "delete_src"
+        out_dir = tmp_path / "delete_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        img_a = _make_jpg(src_dir / "alpha.jpg", color=(10, 100, 100))
+        img_b = _make_png(src_dir / "beta.png")
+        img_c = _make_svg(src_dir / "gamma.svg")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/chat/completions"):
+                return httpx.Response(200, json=_chat_ok("Studio Composition"), request=request)
+            return httpx.Response(404, json={"error": "unexpected"}, request=request)
+
+        queue = get_queue_service()
+        queue._transport = httpx.MockTransport(handler)
+
+        async def fake_embed(file_path: Path, metadata: Any, **kwargs: Any) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=4)
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+        monkeypatch.setattr(jobs_api, "embed_metadata", fake_embed)
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "api_keys_by_provider": {"OpenAI": ["sk-studio-511-key"]},
+                    "auto_export_csv": True,
+                    "csv_export_platforms": ["adobe_stock"],
+                },
+            )
+
+            # Create job without running first -> size_bytes falls back to source_path
+            staged = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(img_a), str(img_b), str(img_c)],
+                    "output_dir": str(out_dir),
+                    "auto_start": False,
+                },
+            )
+            assert staged.status_code == 201
+            staged_items = staged.json()["items"]
+            assert len(staged_items) == 3
+            for it in staged_items:
+                expected_src_size = Path(it["source_path"]).stat().st_size
+                assert it["size_bytes"] == expected_src_size
+                assert it["platform_meta"] == {}
+
+            # Run a completed job
+            created = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(img_a), str(img_b), str(img_c)],
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                },
+            )
+            assert created.status_code == 201
+            job_id = created.json()["job"]["id"]
+            done_job = _wait_terminal(tc, job_id)
+            assert done_job["status"] == "completed"
+            assert done_job["completed_items"] == 3
+
+            items_list = tc.get(f"/api/jobs/{job_id}/items").json()["items"]
+            first_item, second_item, third_item = items_list
+
+            # size_bytes uses output_path when present, and returns 0 when both output and source are missing
+            assert first_item["output_path"]
+            assert first_item["size_bytes"] == Path(first_item["output_path"]).stat().st_size
+
+            with Session(get_engine()) as session:
+                db_item = session.get(JobItem, third_item["id"])
+                assert db_item is not None
+                saved_out = db_item.output_path
+                saved_src = db_item.source_path
+                db_item.output_path = str(tmp_path / "missing_out.svg")
+                db_item.source_path = str(tmp_path / "missing_src.svg")
+                session.add(db_item)
+                session.commit()
+            missing_get = tc.get(f"/api/assets/{third_item['id']}")
+            assert missing_get.status_code == 200
+            assert missing_get.json()["size_bytes"] == 0
+            with Session(get_engine()) as session:
+                db_item = session.get(JobItem, third_item["id"])
+                assert db_item is not None
+                db_item.output_path = saved_out
+                db_item.source_path = saved_src
+                session.add(db_item)
+                session.commit()
+
+            # Verify platform_meta merge, key removal on null, and CSV dirtying
+            patch_meta = tc.patch(
+                f"/api/assets/{first_item['id']}",
+                json={
+                    "platform_meta": {
+                        "country_123rf": "JP",
+                        "tier_miricanvas": "Standard",
+                        "editorial_shutterstock": "yes",
+                    }
+                },
+            )
+            assert patch_meta.status_code == 200
+            assert patch_meta.json()["platform_meta"] == {
+                "country_123rf": "JP",
+                "tier_miricanvas": "Standard",
+                "editorial_shutterstock": "yes",
+            }
+            patch_del_key = tc.patch(
+                f"/api/assets/{first_item['id']}",
+                json={"platform_meta": {"editorial_shutterstock": None}},
+            )
+            assert patch_del_key.status_code == 200
+            assert patch_del_key.json()["platform_meta"] == {
+                "country_123rf": "JP",
+                "tier_miricanvas": "Standard",
+            }
+            exp_dirty = tc.get(f"/api/exports/{job_id}").json()["files"]
+            assert any(
+                f["platform"] == "adobe_stock" and f["needs_reexport"] is True for f in exp_dirty
+            )
+
+            # Re-export cleanly so needs_reexport resets to False, then test DELETE single item
+            assert tc.post(f"/api/exports/{job_id}", json={"platforms": ["adobe_stock"]}).status_code == 200
+            assert tc.delete("/api/assets/999999").status_code == 404
+
+            out_path_first = Path(first_item["output_path"])
+            src_path_first = Path(first_item["source_path"])
+            del_one = tc.delete(f"/api/assets/{first_item['id']}")
+            assert del_one.status_code == 200
+            del_body = del_one.json()
+            assert del_body["deleted"] is True
+            assert del_body["item_id"] == first_item["id"]
+            assert del_body["job"]["total_items"] == 2
+            assert del_body["job"]["completed_items"] == 2
+            # Disk files remain untouched
+            assert out_path_first.is_file()
+            assert src_path_first.is_file()
+            assert tc.get(f"/api/assets/{first_item['id']}").status_code == 404
+            # Deleting item marks exported CSVs as needing re-export
+            exp_after_del = tc.get(f"/api/exports/{job_id}").json()["files"]
+            assert any(
+                f["platform"] == "adobe_stock" and f["needs_reexport"] is True
+                for f in exp_after_del
+            )
+
+            # Empty bulk delete returns 400
+            empty_bulk = tc.post("/api/assets/bulk-delete", json={"item_ids": []})
+            assert empty_bulk.status_code == 400
+            assert empty_bulk.headers.get("X-Error-Code") == "EMPTY_ITEM_IDS"
+
+            # Bulk delete removes valid IDs, reports missing IDs, and preserves disk files
+            out_path_second = Path(second_item["output_path"])
+            bulk_resp = tc.post(
+                "/api/assets/bulk-delete",
+                json={"item_ids": [second_item["id"], third_item["id"], 888888, second_item["id"]]},
+            )
+            assert bulk_resp.status_code == 200
+            bulk_data = bulk_resp.json()
+            assert bulk_data["deleted_ids"] == [second_item["id"], third_item["id"]]
+            assert bulk_data["missing_ids"] == [888888]
+            assert bulk_data["deleted_count"] == 2
+            assert bulk_data["updated_jobs"][0]["total_items"] == 0
+            assert out_path_second.is_file()
+
+            # Verify 409 guard when parent job is running/stopping
+            active_job_id = staged.json()["job"]["id"]
+            with Session(get_engine()) as session:
+                running_job = session.get(Job, active_job_id)
+                assert running_job is not None
+                running_job.status = JobStatus.RUNNING
+                session.add(running_job)
+                session.commit()
+
+            try:
+                conflict_single = tc.delete(f"/api/assets/{staged_items[0]['id']}")
+                assert conflict_single.status_code == 409
+                assert conflict_single.headers.get("X-Error-Code") == "JOB_ACTIVE"
+
+                conflict_bulk = tc.post(
+                    "/api/assets/bulk-delete",
+                    json={"item_ids": [staged_items[0]["id"], staged_items[1]["id"]]},
+                )
+                assert conflict_bulk.status_code == 409
+                assert conflict_bulk.headers.get("X-Error-Code") == "JOB_ACTIVE"
+            finally:
+                with Session(get_engine()) as session:
+                    running_job = session.get(Job, active_job_id)
+                    if running_job is not None:
+                        running_job.status = JobStatus.STOPPED
+                        session.add(running_job)
+                        session.commit()
+    finally:
+        reset_queue_service()
         reset_engine()
         reset_settings_cache()

@@ -24,10 +24,24 @@ from app.core.config import get_settings
 from app.core.logger import slugify_label
 from app.services.dependency_service import get_ffmpeg_info, get_tool_path
 
-IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png"})
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".tiff", ".tif"})
 VECTOR_EXTENSIONS: frozenset[str] = frozenset({".svg", ".eps", ".ai"})
 VIDEO_EXTENSIONS: frozenset[str] = frozenset(
-    {".mp4", ".mov", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".3gp"}
+    {
+        ".mp4",
+        ".mov",
+        ".mkv",
+        ".avi",
+        ".flv",
+        ".wmv",
+        ".mpeg",
+        ".mpg",
+        ".m2ts",
+        ".asf",
+        ".dv",
+        ".gif",
+        ".3gp",
+    }
 )
 SUPPORTED_MEDIA_EXTENSIONS: frozenset[str] = (
     IMAGE_EXTENSIONS | VECTOR_EXTENSIONS | VIDEO_EXTENSIONS
@@ -691,6 +705,84 @@ def _extract_frames_opencv_sync(
         cap.release()
 
 
+def _extract_gif_frames_pillow_sync(
+    src: Path,
+    work_dir: Path,
+    *,
+    num_frames: int,
+    max_edge_px: int,
+    jpeg_quality: int,
+    cancel_event: asyncio.Event | None,
+) -> list[Path]:
+    """Decode static or animated GIF frame(s) via Pillow as fallback vision JPEGs."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise MediaPrepError(
+            f"GIF extraction cancelled for {src.name}.",
+            code="MEDIA_PREP_CANCELLED",
+        )
+
+    extracted: list[Path] = []
+    try:
+        with Image.open(src) as img:
+            total_frames = max(1, int(getattr(img, "n_frames", 1) or 1))
+            count = min(max(1, int(num_frames)), total_frames)
+            if total_frames == 1 or count == 1:
+                positions = [0 if total_frames == 1 else total_frames // 2]
+            elif count == 2:
+                positions = [int(total_frames * 0.25), int(total_frames * 0.75)]
+            elif count == 3:
+                positions = [
+                    int(total_frames * 0.2),
+                    int(total_frames * 0.5),
+                    int(total_frames * 0.8),
+                ]
+            else:
+                positions = [
+                    min(total_frames - 1, int(total_frames * (i / (count + 1))))
+                    for i in range(1, count + 1)
+                ]
+            unique_positions = sorted(set(positions))
+            stem = slugify_label(src.stem, max_length=40)
+            for idx, pos in enumerate(unique_positions, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise MediaPrepError(
+                        f"GIF extraction cancelled for {src.name}.",
+                        code="MEDIA_PREP_CANCELLED",
+                    )
+                if pos > 0:
+                    img.seek(pos)
+                frame_img = img.convert("RGBA")
+                dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
+                try:
+                    _save_pil_for_vision(
+                        frame_img,
+                        dest_jpg,
+                        max_edge_px=max_edge_px,
+                        jpeg_quality=jpeg_quality,
+                    )
+                finally:
+                    frame_img.close()
+                extracted.append(dest_jpg)
+
+        if not extracted:
+            raise MediaPrepError(
+                f"No frames could be decoded from '{src.name}'.",
+                code="VIDEO_EXTRACT_FAILED",
+            )
+        return extracted
+    except MediaPrepError:
+        for path in extracted:
+            path.unlink(missing_ok=True)
+        raise
+    except (OSError, ValueError, EOFError) as exc:
+        for path in extracted:
+            path.unlink(missing_ok=True)
+        raise MediaPrepError(
+            f"Failed to decode GIF frames from '{src.name}': {exc}",
+            code="VIDEO_EXTRACT_FAILED",
+        ) from exc
+
+
 async def extract_video_frames(
     video_path: Path | str,
     work_dir: Path,
@@ -703,63 +795,88 @@ async def extract_video_frames(
     timeout_seconds: float = 60.0,
     cancel_event: asyncio.Event | None = None,
 ) -> list[Path]:
-    """Extract representative video frames via FFmpeg (or optional OpenCV fallback) as vision JPEGs."""
+    """Extract representative video frames via FFmpeg (or GIF Pillow / OpenCV fallback) as vision JPEGs."""
     src = Path(video_path)
     if not src.is_file():
         raise MediaPrepError(f"Source video file not found: {src}", code="SOURCE_NOT_FOUND")
     work_dir.mkdir(parents=True, exist_ok=True)
+    is_gif = src.suffix.lower() == ".gif"
 
     ffmpeg_exe = (ffmpeg_path or get_tool_path("ffmpeg") or "").strip()
     if ffmpeg_exe:
-        duration = await probe_video_duration_seconds(
+        try:
+            duration = await probe_video_duration_seconds(
+                src,
+                ffprobe_path=ffprobe_path,
+                ffmpeg_path=ffmpeg_exe,
+                timeout_seconds=min(15.0, float(timeout_seconds)),
+                cancel_event=cancel_event,
+            )
+            timestamps = (
+                compute_sample_timestamps(duration, num_frames)
+                if duration is not None and duration > 0.0
+                else [0.0]
+            )
+
+            stem = slugify_label(src.stem, max_length=40)
+            extracted: list[Path] = []
+            try:
+                for idx, ts in enumerate(timestamps, start=1):
+                    raw_png = work_dir / f"{uuid.uuid4().hex}_frame_{idx}.png"
+                    dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
+                    cmd = build_ffmpeg_frame_args(ffmpeg_exe, src, ts, raw_png)
+                    try:
+                        rc, _stdout, stderr = await _run_bounded_subprocess(
+                            cmd,
+                            timeout_seconds=timeout_seconds,
+                            cancel_event=cancel_event,
+                            timeout_code="VIDEO_EXTRACT_TIMEOUT",
+                            error_code="VIDEO_EXTRACT_FAILED",
+                            label=f"FFmpeg ({src.name})",
+                        )
+                        if rc != 0 or not raw_png.is_file() or raw_png.stat().st_size == 0:
+                            err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                            raise MediaPrepError(
+                                f"FFmpeg failed extracting frame {idx} from '{src.name}': {err_msg}",
+                                code="VIDEO_EXTRACT_FAILED",
+                            )
+                        prepare_image_for_vision(
+                            raw_png,
+                            dest_jpg,
+                            max_edge_px=max_edge_px,
+                            jpeg_quality=jpeg_quality,
+                        )
+                        extracted.append(dest_jpg)
+                    finally:
+                        raw_png.unlink(missing_ok=True)
+                return extracted
+            except Exception:
+                for path in extracted:
+                    path.unlink(missing_ok=True)
+                raise
+        except MediaPrepError as exc:
+            if is_gif and exc.code != "MEDIA_PREP_CANCELLED":
+                return await asyncio.to_thread(
+                    _extract_gif_frames_pillow_sync,
+                    src,
+                    work_dir,
+                    num_frames=num_frames,
+                    max_edge_px=max_edge_px,
+                    jpeg_quality=jpeg_quality,
+                    cancel_event=cancel_event,
+                )
+            raise
+
+    if is_gif:
+        return await asyncio.to_thread(
+            _extract_gif_frames_pillow_sync,
             src,
-            ffprobe_path=ffprobe_path,
-            ffmpeg_path=ffmpeg_exe,
-            timeout_seconds=min(15.0, float(timeout_seconds)),
+            work_dir,
+            num_frames=num_frames,
+            max_edge_px=max_edge_px,
+            jpeg_quality=jpeg_quality,
             cancel_event=cancel_event,
         )
-        timestamps = (
-            compute_sample_timestamps(duration, num_frames)
-            if duration is not None and duration > 0.0
-            else [0.0]
-        )
-
-        stem = slugify_label(src.stem, max_length=40)
-        extracted: list[Path] = []
-        try:
-            for idx, ts in enumerate(timestamps, start=1):
-                raw_png = work_dir / f"{uuid.uuid4().hex}_frame_{idx}.png"
-                dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
-                cmd = build_ffmpeg_frame_args(ffmpeg_exe, src, ts, raw_png)
-                try:
-                    rc, _stdout, stderr = await _run_bounded_subprocess(
-                        cmd,
-                        timeout_seconds=timeout_seconds,
-                        cancel_event=cancel_event,
-                        timeout_code="VIDEO_EXTRACT_TIMEOUT",
-                        error_code="VIDEO_EXTRACT_FAILED",
-                        label=f"FFmpeg ({src.name})",
-                    )
-                    if rc != 0 or not raw_png.is_file() or raw_png.stat().st_size == 0:
-                        err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
-                        raise MediaPrepError(
-                            f"FFmpeg failed extracting frame {idx} from '{src.name}': {err_msg}",
-                            code="VIDEO_EXTRACT_FAILED",
-                        )
-                    prepare_image_for_vision(
-                        raw_png,
-                        dest_jpg,
-                        max_edge_px=max_edge_px,
-                        jpeg_quality=jpeg_quality,
-                    )
-                    extracted.append(dest_jpg)
-                finally:
-                    raw_png.unlink(missing_ok=True)
-            return extracted
-        except Exception:
-            for path in extracted:
-                path.unlink(missing_ok=True)
-            raise
 
     try:
         import cv2  # noqa: F401

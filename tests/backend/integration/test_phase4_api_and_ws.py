@@ -133,6 +133,8 @@ def test_phase4_endpoints_enforce_bridge_auth(
                 ("DELETE", "/api/jobs/1", None),
                 ("GET", "/api/assets", None),
                 ("PATCH", "/api/assets/1", {"title": "x"}),
+                ("DELETE", "/api/assets/1", None),
+                ("POST", "/api/assets/bulk-delete", {"item_ids": [1]}),
                 ("GET", "/api/exports/platforms", None),
                 ("GET", "/api/exports/1", None),
                 ("POST", "/api/exports/1", {}),

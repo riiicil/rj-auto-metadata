@@ -22,7 +22,7 @@ from app.db.models import AppSetting, ItemStatus, JobItem, JobStatus, compute_jo
 from app.services import exif_service
 from app.services.csv_service import PLATFORM_FILENAMES
 from app.services.exif_service import ExifStatus, ExifWriteResult
-from app.services.queue_service import QueueService
+from app.services.queue_service import QueueService, discover_media_files
 
 
 def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -614,6 +614,78 @@ async def test_retry_failed_honors_provider_and_model_override(
         assert observed_calls[1]["model"] == "test-groq-model"
         assert "api.groq.com" in observed_calls[1]["url"]
         assert observed_calls[1]["auth"] == "Bearer gsk-groq-override-2222"
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_queue_emits_granular_pipeline_steps_and_clears_on_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"workers": 1, "auto_retry": False, "auto_export_csv": False})
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_steps"
+        out_dir = tmp_path / "out_steps"
+        _create_sample_jpg(in_dir / "step_photo.jpg")
+        (in_dir / "loop.gif").write_bytes(b"GIF89a")
+        _discovered, gif_only_inv = discover_media_files(in_dir)
+        # Verify GIF counts as video without marking requires_ffmpeg=True unless another video is present
+        assert gif_only_inv["videos"] == 1
+        assert gif_only_inv["requires_ffmpeg"] is False
+        (in_dir / "clip.mpg").write_bytes(b"mpg")
+        _discovered2, mpg_inv = discover_media_files(in_dir)
+        assert mpg_inv["requires_ffmpeg"] is True
+        (in_dir / "loop.gif").unlink()
+        (in_dir / "clip.mpg").unlink()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Granular Step Landscape"),
+                request=request,
+            )
+
+        queue = QueueService(
+            transport=httpx.MockTransport(handler),
+            max_auto_retries=0,
+        )
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job.id)
+        assert done_job.status == JobStatus.COMPLETED
+
+        item_updates = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "item_update" and evt.get("job_id") == job.id
+        ]
+        running_steps = [
+            evt.get("pipeline_step")
+            for evt in item_updates
+            if evt.get("status") == ItemStatus.RUNNING.value and evt.get("pipeline_step") is not None
+        ]
+        assert running_steps == [
+            "prepare_media",
+            "ai_completion",
+            "sanitize",
+            "copy_output",
+            "embed_exif",
+        ]
+        assert item_updates[0]["status"] == ItemStatus.RUNNING.value
+        assert item_updates[0]["pipeline_step"] is None
+        assert item_updates[-1]["status"] == ItemStatus.COMPLETED.value
+        assert item_updates[-1]["pipeline_step"] is None
     finally:
         reset_engine()
         reset_settings_cache()

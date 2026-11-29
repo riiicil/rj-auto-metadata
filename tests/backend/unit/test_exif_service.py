@@ -38,7 +38,7 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
         inject_keywords="Custom Priority, mountain lake",
     )
 
-    # 1. JPG/JPEG -> XMP + IPTC with caps and pre-EXIF injected keywords first
+    # 1. JPG/JPEG/TIFF/TIF -> XMP + IPTC with caps and pre-EXIF injected keywords first
     jpg_path = tmp_path / "-evil-dash-photo.jpg"
     jpg_args = build_exiftool_args(jpg_path, meta)
     assert jpg_args[-2] == "--"
@@ -46,6 +46,15 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
     assert "-XMP-dc:Title=" in jpg_args
     assert "-IPTC:ObjectName=" in jpg_args
     assert "-IPTC:Keywords=" in jpg_args
+
+    for tiff_name in ("scan.tiff", "photo.tif"):
+        tiff_profile = get_embed_profile(tmp_path / tiff_name)
+        assert tiff_profile.name == "xmp_iptc"
+        assert tiff_profile.supported is True
+        tiff_args = build_exiftool_args(tmp_path / tiff_name, meta)
+        assert "-XMP-dc:Title=" in tiff_args
+        assert "-IPTC:ObjectName=" in tiff_args
+        assert tiff_args[-2] == "--"
 
     iptc_obj_names = [a for a in jpg_args if a.startswith("-IPTC:ObjectName=")]
     assert len(iptc_obj_names) == 2
@@ -92,7 +101,10 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ext", [".svg", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".3gp"])
+@pytest.mark.parametrize(
+    "ext",
+    [".svg", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".mpg", ".m2ts", ".asf", ".dv", ".gif", ".3gp"],
+)
 async def test_unsupported_formats_and_csv_only_png_skip_without_spawning(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -245,7 +257,12 @@ async def test_persistent_stay_open_exiftool_worker(
         def write(self, data: bytes) -> None:
             text = data.decode("utf-8")
             written_chunks.append(text)
-            for line in text.splitlines():
+            lines = text.splitlines()
+            # Simulate real ExifTool -stay_open stdin parser: a standalone "--" causes
+            # ExifTool to treat subsequent "-execute<N>" lines as filenames and hang.
+            if "--" in lines:
+                return
+            for line in lines:
                 if line.startswith("-execute"):
                     seq = line[len("-execute") :]
                     stdout_queue.put_nowait(b"    1 image files updated\n")
@@ -292,6 +309,8 @@ async def test_persistent_stay_open_exiftool_worker(
     assert "-stay_open" in spawn_calls[0]
     assert "-execute1" in written_chunks[0]
     assert "-execute2" in written_chunks[1]
+    assert "--" not in written_chunks[0].splitlines()
+    assert "--" not in written_chunks[1].splitlines()
 
     await worker.close()
     assert any("-stay_open\nFalse" in chunk for chunk in written_chunks)

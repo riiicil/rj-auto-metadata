@@ -24,7 +24,10 @@ from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollu
 from app.schemas.schemas import (
     AppSettingsSchema,
     AssetListResponse,
+    BulkDeleteAssetsRequest,
+    BulkDeleteAssetsResponse,
     CreateJobRequest,
+    DeleteAssetResponse,
     JobCountsOut,
     JobDetailResponse,
     JobItemOut,
@@ -48,6 +51,7 @@ from app.services.queue_service import (
     JobNotFoundError,
     JobValidationError,
     get_queue_service,
+    recompute_job_rollup,
 )
 from app.services.thumbnail_service import ThumbnailError, get_or_create_thumbnail
 
@@ -65,6 +69,35 @@ def _decode_keywords(raw_json: str) -> list[str]:
     return []
 
 
+def _decode_platform_meta(raw_json: str | None) -> dict[str, str]:
+    try:
+        parsed = json.loads(raw_json or "{}")
+        if isinstance(parsed, dict):
+            cleaned: dict[str, str] = {}
+            for key, val in parsed.items():
+                clean_key = str(key or "").strip()
+                if clean_key and val is not None:
+                    cleaned[clean_key] = str(val).strip()
+            return cleaned
+    except (ValueError, TypeError):
+        pass
+    return {}
+
+
+def _compute_item_size_bytes(item: JobItem) -> int:
+    for raw in (item.output_path, item.source_path):
+        raw_str = str(raw or "").strip()
+        if not raw_str:
+            continue
+        try:
+            candidate = Path(raw_str)
+            if candidate.is_file():
+                return int(candidate.stat().st_size)
+        except OSError:
+            continue
+    return 0
+
+
 def _item_to_out(item: JobItem) -> JobItemOut:
     assert item.id is not None
     return JobItemOut(
@@ -75,12 +108,14 @@ def _item_to_out(item: JobItem) -> JobItemOut:
         filename=item.filename,
         extension=item.extension,
         media_type=item.media_type,
+        size_bytes=_compute_item_size_bytes(item),
         status=item.status.value if isinstance(item.status, ItemStatus) else str(item.status),
         title=item.title,
         description=item.description,
         keywords=_decode_keywords(item.keywords_json),
         adobe_category_id=item.adobe_category_id,
         shutterstock_category=item.shutterstock_category,
+        platform_meta=_decode_platform_meta(getattr(item, "platform_meta_json", "{}")),
         exif_status=item.exif_status,
         retry_count=item.retry_count,
         error_code=item.error_code,
@@ -195,6 +230,18 @@ def _apply_item_patch(
             else ""
         )
         metadata_changed = True
+    if payload.platform_meta is not None:
+        current_meta = _decode_platform_meta(getattr(item, "platform_meta_json", "{}"))
+        for meta_key, meta_val in payload.platform_meta.items():
+            clean_key = str(meta_key or "").strip()
+            if not clean_key:
+                continue
+            if meta_val is None:
+                current_meta.pop(clean_key, None)
+            else:
+                current_meta[clean_key] = str(meta_val).strip()
+        item.platform_meta_json = json.dumps(current_meta)
+        metadata_changed = True
 
     item.updated_at = utc_now()
     db.add(item)
@@ -215,6 +262,7 @@ def _apply_item_patch(
                 "filename": item.filename,
                 "output_path": item.output_path,
                 "media_type": item.media_type,
+                "size_bytes": _compute_item_size_bytes(item),
                 "status": item.status.value,
                 "exif_status": item.exif_status,
                 "retry_count": item.retry_count,
@@ -223,6 +271,7 @@ def _apply_item_patch(
                 "keywords": _decode_keywords(item.keywords_json),
                 "adobe_category_id": item.adobe_category_id,
                 "shutterstock_category": item.shutterstock_category,
+                "platform_meta": _decode_platform_meta(getattr(item, "platform_meta_json", "{}")),
                 "timestamp": format_utc_iso(utc_now()),
             },
         )
@@ -282,6 +331,7 @@ async def _re_embed_item_exif(
                 "filename": item.filename,
                 "output_path": item.output_path,
                 "media_type": item.media_type,
+                "size_bytes": _compute_item_size_bytes(item),
                 "status": item.status.value,
                 "exif_status": item.exif_status,
                 "retry_count": item.retry_count,
@@ -290,6 +340,7 @@ async def _re_embed_item_exif(
                 "keywords": _decode_keywords(item.keywords_json),
                 "adobe_category_id": item.adobe_category_id,
                 "shutterstock_category": item.shutterstock_category,
+                "platform_meta": _decode_platform_meta(getattr(item, "platform_meta_json", "{}")),
                 "timestamp": format_utc_iso(utc_now()),
             },
         )
@@ -665,6 +716,100 @@ def list_assets_endpoint(
     )
 
 
+def _assert_job_not_active_for_asset_delete(
+    queue: Any,
+    job_id: int,
+    parent_job: Job | None,
+) -> None:
+    if queue.active_job_id == job_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot delete asset while job {job_id} is currently active.",
+            headers={"X-Error-Code": "JOB_ACTIVE"},
+        )
+    if parent_job is not None and parent_job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot delete asset while job {job_id} is currently {parent_job.status}.",
+            headers={"X-Error-Code": "JOB_ACTIVE"},
+        )
+
+
+@assets_router.post("/bulk-delete", response_model=BulkDeleteAssetsResponse)
+def bulk_delete_assets_endpoint(
+    payload: BulkDeleteAssetsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> BulkDeleteAssetsResponse:
+    """Delete multiple persisted ``JobItem`` rows from SQLite while preserving files on disk."""
+    dedup_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for raw_id in payload.item_ids:
+        if raw_id not in seen_ids:
+            seen_ids.add(raw_id)
+            dedup_ids.append(raw_id)
+    if not dedup_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one asset item_id is required for bulk deletion.",
+            headers={"X-Error-Code": "EMPTY_ITEM_IDS"},
+        )
+
+    items = db.exec(select(JobItem).where(JobItem.id.in_(dedup_ids))).all()
+    items_by_id = {item.id: item for item in items if item.id is not None}
+    missing_ids = [iid for iid in dedup_ids if iid not in items_by_id]
+
+    queue = get_queue_service()
+    touched_job_ids: list[int] = []
+    touched_seen: set[int] = set()
+    for iid in dedup_ids:
+        item = items_by_id.get(iid)
+        if item is not None and item.job_id not in touched_seen:
+            touched_seen.add(item.job_id)
+            touched_job_ids.append(item.job_id)
+
+    parent_jobs: dict[int, Job | None] = {}
+    for jid in touched_job_ids:
+        parent_job = db.get(Job, jid)
+        _assert_job_not_active_for_asset_delete(queue, jid, parent_job)
+        parent_jobs[jid] = parent_job
+
+    deleted_ids: list[int] = []
+    for iid in dedup_ids:
+        item = items_by_id.get(iid)
+        if item is not None:
+            db.delete(item)
+            deleted_ids.append(iid)
+
+    updated_jobs: list[JobOut] = []
+    if deleted_ids:
+        db.flush()
+        for jid in touched_job_ids:
+            prev_job = parent_jobs.get(jid)
+            if prev_job is None:
+                continue
+            recomputed = recompute_job_rollup(
+                db,
+                jid,
+                stopped=(prev_job.status == JobStatus.STOPPED),
+                interrupted=(prev_job.status == JobStatus.INTERRUPTED),
+            )
+            if recomputed is not None:
+                mark_job_csvs_dirty(recomputed)
+                db.add(recomputed)
+        db.commit()
+        for jid in touched_job_ids:
+            refreshed_job = db.get(Job, jid)
+            if refreshed_job is not None:
+                updated_jobs.append(_job_to_out(db, refreshed_job))
+
+    return BulkDeleteAssetsResponse(
+        deleted_ids=deleted_ids,
+        missing_ids=missing_ids,
+        deleted_count=len(deleted_ids),
+        updated_jobs=updated_jobs,
+    )
+
+
 @assets_router.get("/{item_id}", response_model=JobItemOut)
 def get_asset_endpoint(
     item_id: int,
@@ -675,6 +820,49 @@ def get_asset_endpoint(
     if item is None:
         raise HTTPException(status_code=404, detail=f"Asset {item_id} not found.")
     return _item_to_out(item)
+
+
+@assets_router.delete("/{item_id}", response_model=DeleteAssetResponse)
+def delete_asset_endpoint(
+    item_id: int,
+    db: Annotated[Session, Depends(get_session)],
+) -> DeleteAssetResponse:
+    """Delete a single persisted ``JobItem`` row from SQLite while preserving files on disk."""
+    item = db.get(JobItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Asset {item_id} not found.")
+
+    job_id = item.job_id
+    parent_job = db.get(Job, job_id)
+    _assert_job_not_active_for_asset_delete(get_queue_service(), job_id, parent_job)
+
+    db.delete(item)
+    db.flush()
+
+    updated_job_out: JobOut | None = None
+    if parent_job is not None:
+        recomputed = recompute_job_rollup(
+            db,
+            job_id,
+            stopped=(parent_job.status == JobStatus.STOPPED),
+            interrupted=(parent_job.status == JobStatus.INTERRUPTED),
+        )
+        if recomputed is not None:
+            mark_job_csvs_dirty(recomputed)
+            db.add(recomputed)
+    db.commit()
+
+    if parent_job is not None:
+        refreshed_job = db.get(Job, job_id)
+        if refreshed_job is not None:
+            updated_job_out = _job_to_out(db, refreshed_job)
+
+    return DeleteAssetResponse(
+        deleted=True,
+        item_id=item_id,
+        job_id=job_id,
+        job=updated_job_out,
+    )
 
 
 @assets_router.patch("/{item_id}", response_model=JobItemOut)

@@ -71,6 +71,8 @@ class ExifWriteResult:
 EMBED_PROFILES: dict[str, EmbedProfile] = {
     ".jpg": EmbedProfile(name="xmp_iptc", supported=True),
     ".jpeg": EmbedProfile(name="xmp_iptc", supported=True),
+    ".tiff": EmbedProfile(name="xmp_iptc", supported=True),
+    ".tif": EmbedProfile(name="xmp_iptc", supported=True),
     ".png": EmbedProfile(name="png_xmp", supported=True, opt_in_png_xmp=True),
     ".ai": EmbedProfile(name="ai_xmp", supported=True),
     ".eps": EmbedProfile(name="eps_postscript_xmp", supported=True),
@@ -82,6 +84,11 @@ EMBED_PROFILES: dict[str, EmbedProfile] = {
     ".flv": EmbedProfile(name="unsupported", supported=False),
     ".wmv": EmbedProfile(name="unsupported", supported=False),
     ".mpeg": EmbedProfile(name="unsupported", supported=False),
+    ".mpg": EmbedProfile(name="unsupported", supported=False),
+    ".m2ts": EmbedProfile(name="unsupported", supported=False),
+    ".asf": EmbedProfile(name="unsupported", supported=False),
+    ".dv": EmbedProfile(name="unsupported", supported=False),
+    ".gif": EmbedProfile(name="unsupported", supported=False),
     ".3gp": EmbedProfile(name="unsupported", supported=False),
 }
 
@@ -437,7 +444,9 @@ class ExifToolWorker:
 
             self._seq += 1
             seq = self._seq
-            payload = "\n".join(args) + f"\n-execute{seq}\n"
+            # Filter standalone "--" in -stay_open stdin mode so ExifTool parses -execute{seq} instead of treating it as a filename.
+            stdin_args = [arg for arg in args if arg != "--"]
+            payload = "\n".join(stdin_args) + f"\n-execute{seq}\n"
             try:
                 proc.stdin.write(payload.encode("utf-8"))
                 await proc.stdin.drain()
