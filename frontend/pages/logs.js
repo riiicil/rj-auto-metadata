@@ -6,18 +6,19 @@ import { showToast } from '../components/toast.js';
  * Live session log stream view (#/logs) isolated from Workspace.
  */
 export function mountLogsPage(container, ctx) {
-  const { store, router } = ctx;
+  const { store, api, router } = ctx;
   const cleanupFns = [];
 
   const initial = store.getState();
   let levelFilter = initial.logsUi?.level || 'ALL';
   let searchFilter = initial.logsUi?.search || '';
   let autoScroll = initial.logsUi?.autoScroll !== false;
+  let lastRenderSignature = '';
 
   container.innerHTML = `
     <div class="page-shell">
-      <div class="studio-toolbar">
-        <div class="studio-toolbar-group">
+      <div class="studio-toolbar studio-toolbar--wrap">
+        <div class="studio-toolbar-group" style="flex-wrap:wrap;">
           <div id="logsLevelHost" style="width:280px;"></div>
           <input
             type="text"
@@ -45,8 +46,11 @@ export function mountLogsPage(container, ctx) {
           <span class="badge badge--neutral" id="logsWsBadge">WS: disconnected</span>
         </div>
         <div class="hud-footer-actions">
+          <button type="button" class="btn btn--sm" id="logsOpenFolderBtn">
+            ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
+          </button>
           <button type="button" class="btn btn--sm" id="logsOpenSettingsToolsBtn">
-            ${renderIcon('folderOpen')}<span>Logs Folder in Settings</span>
+            ${renderIcon('wrench')}<span>External Tools &amp; Runtime</span>
           </button>
         </div>
       </footer>
@@ -77,6 +81,12 @@ export function mountLogsPage(container, ctx) {
     const wsBadge = container.querySelector('#logsWsBadge');
     const allLogs = state.logs || [];
     const filtered = getFilteredLogs(state);
+    const tail = allLogs[allLogs.length - 1];
+    const sig = `${allLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${levelFilter}:${searchFilter}:${state.wsStatus}`;
+    if (sig === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = sig;
 
     if (countLabel) {
       countLabel.textContent = `${filtered.length} / ${allLogs.length} entries`;
@@ -141,6 +151,7 @@ export function mountLogsPage(container, ctx) {
       autoScroll = checked;
       store.patchLogsUi({ autoScroll: checked });
       if (checked) {
+        lastRenderSignature = '';
         renderLogs(store.getState());
       }
     }
@@ -174,7 +185,16 @@ export function mountLogsPage(container, ctx) {
     store.clearLogs();
   });
 
+  container.querySelector('#logsOpenFolderBtn')?.addEventListener('click', async () => {
+    try {
+      await api.openLogsFolder();
+    } catch (err) {
+      showToast(err?.detail || err?.message || 'Failed to open logs folder', 'error');
+    }
+  });
+
   container.querySelector('#logsOpenSettingsToolsBtn')?.addEventListener('click', () => {
+    store.patch({ settingsTab: 'tools' });
     router?.navigate?.('settings');
   });
 

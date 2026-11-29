@@ -1,725 +1,355 @@
 import { renderIcon } from '../components/icons.js';
-import { CustomSelect } from '../components/custom_select.js';
-import { escapeHtml, mountStepper, mountSwitch } from '../components/custom_controls.js';
+import { escapeHtml, mountStepper } from '../components/custom_controls.js';
 import { showToast } from '../components/toast.js';
-import {
-  DEFAULT_SETTINGS,
-  parseApiKeysInput,
-  validateCustomBaseUrlClient
-} from '../services/validators.js';
+import { NUMERIC_BOUNDS } from '../services/validators.js';
 
-function cloneSettingsDraft(raw = {}) {
-  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
-  return {
-    ...merged,
-    api_keys_by_provider: structuredCloneMap(merged.api_keys_by_provider),
-    models_by_provider: structuredCloneMap(merged.models_by_provider),
-    selected_model_by_provider: { ...(merged.selected_model_by_provider || {}) }
-  };
-}
+const TOOL_METADATA = [
+  { id: 'exiftool', name: 'ExifTool', purpose: 'IPTC/XMP embedding for JPG, PNG, MP4, MOV' },
+  { id: 'ghostscript', name: 'Ghostscript', purpose: 'EPS and Adobe Illustrator (-dSAFER) rasterizer' },
+  { id: 'ffmpeg', name: 'FFmpeg', purpose: 'Uniform multi-frame video sampler' }
+];
 
-function structuredCloneMap(mapObj) {
-  const out = {};
-  if (!mapObj || typeof mapObj !== 'object') {
-    return out;
-  }
-  for (const [key, val] of Object.entries(mapObj)) {
-    out[key] = Array.isArray(val) ? [...val] : val;
-  }
-  return out;
-}
-
-const TOOL_ORDER = ['exiftool', 'ghostscript', 'ffmpeg'];
-
+/**
+ * Mount the 2-tab global Settings view (Vision & Defaults | External Tools & Runtime).
+ */
 export function mountSettingsPage(container, ctx) {
-  const { store, api } = ctx;
+  const { store, api, autosave, router, refreshAll } = ctx;
   const cleanupFns = [];
 
-  const initialState = store.getState();
-  let lastSeenSettingsRef = initialState.settings;
-  let draft = cloneSettingsDraft(initialState.settings);
-  let activeProvider = draft.provider || 'Gemini';
-  let showAllModels = false;
-  let isDirty = false;
-  let verifyResults = [];
-  let settingsBanner = null;
-  let toolsErrorMsg = '';
-  let downloadPollTimer = null;
+  let activeTab = store.getState().settingsTab === 'tools' ? 'tools' : 'vision';
+  let pollTimer = null;
 
   container.innerHTML = `
     <div class="page-shell">
+      <div class="centered-topbar">
+        <div class="topbar-tabs" role="tablist" aria-label="Settings tabs">
+          <button type="button" class="topbar-tab" id="setTabVisionBtn" role="tab" data-tab="vision">
+            ${renderIcon('sliders')}<span>Vision &amp; Defaults</span>
+          </button>
+          <button type="button" class="topbar-tab" id="setTabToolsBtn" role="tab" data-tab="tools">
+            ${renderIcon('wrench')}<span>External Tools &amp; Runtime</span>
+          </button>
+        </div>
+      </div>
+
       <div class="page-scroll">
-        <div class="settings-grid">
-          <section class="card" style="display:flex;flex-direction:column;gap:12px;">
-            <div class="section-heading" style="margin-bottom:0;">
-              <span class="section-title">AI Provider & Model Discovery</span>
-              <button type="button" class="btn btn--primary btn--sm" id="setSaveBtn">
-                ${renderIcon('check')}<span>Save Settings</span>
-              </button>
-            </div>
-
-            <div id="setBannerHost"></div>
-
-            <div class="field-group">
-              <span class="field-label">Provider Preset</span>
-              <div id="setProviderSelectHost"></div>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label" for="setCustomUrlInput">
-                <span>Endpoint Base URL</span>
-                <span class="field-hint" id="setEndpointModeHint">Preset endpoint</span>
-              </label>
-              <input
-                type="text"
-                class="input-control mono"
-                id="setCustomUrlInput"
-                placeholder="https://api.example.com/v1"
-              />
-            </div>
-
-            <div class="field-group">
-              <div class="field-label">
-                <label for="setApiKeysTextarea">API Keys (one per line or comma-separated)</label>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <button type="button" class="btn btn--sm" id="setImportKeysBtn">${renderIcon('upload')}<span>Import .txt</span></button>
-                  <button type="button" class="btn btn--sm" id="setClearKeysBtn">Clear</button>
-                  <button type="button" class="btn btn--sm" id="setVerifyKeysBtn">${renderIcon('key')}<span>Verify Keys</span></button>
-                </div>
-              </div>
-              <textarea
-                class="textarea-control mono"
-                id="setApiKeysTextarea"
-                rows="3"
-                placeholder="Paste one or more provider API keys..."
-              ></textarea>
-              <div class="key-verify-list" id="setVerifyResultsHost"></div>
-            </div>
-
-            <div class="field-group">
-              <div class="field-label">
-                <span>Vision Model Selection</span>
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <div id="setShowAllModelsHost"></div>
-                  <button type="button" class="btn btn--sm" id="setFetchModelsBtn">${renderIcon('sparkles')}<span>Fetch Models</span></button>
-                </div>
-              </div>
-              <div id="setModelSelectHost"></div>
-              <span class="field-hint" id="setModelStatsHint">No models loaded yet. Click Fetch Models after configuring keys.</span>
-            </div>
-          </section>
-
-          <div style="display:flex;flex-direction:column;gap:14px;">
-            <section class="card" style="display:flex;flex-direction:column;gap:12px;">
-              <div class="section-heading" style="margin-bottom:0;">
-                <span class="section-title">Vision Encoding & Export Defaults</span>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <button type="button" class="btn btn--sm" id="setImportLegacyBtn">${renderIcon('upload')}<span>Import v3 Config</span></button>
-                  <button type="button" class="btn btn--sm" id="setOpenLogsBtn">${renderIcon('folderOpen')}<span>Logs</span></button>
-                </div>
+        <div class="settings-centered-container">
+          <div id="setVisionPane" style="display:flex;flex-direction:column;gap:14px;">
+            <section class="card" style="display:flex;flex-direction:column;gap:14px;">
+              <div>
+                <div class="card-title">Vision Media Prep &amp; Global Defaults</div>
+                <div class="card-subtitle">Changes autosave automatically to SQLite settings</div>
               </div>
 
               <div class="settings-two-col">
                 <div class="field-group">
-                  <span class="field-label">Max Preview Edge (512-2048 px)</span>
+                  <span class="field-label">Vision Max Edge (px)</span>
                   <div id="setMaxEdgeHost"></div>
+                  <span class="field-hint">Longest edge resize cap sent to AI vision models (512-2048 px)</span>
                 </div>
+
                 <div class="field-group">
-                  <span class="field-label">JPEG Quality (50-95%)</span>
+                  <span class="field-label">Vision JPEG Quality</span>
                   <div id="setJpegQualityHost"></div>
+                  <span class="field-hint">Encoding quality for AI vision frame preparation (50-95)</span>
                 </div>
               </div>
 
-              <div class="field-group">
-                <label class="field-label" for="setCountryInput">Default 123RF Country Code</label>
-                <input type="text" class="input-control mono" id="setCountryInput" maxlength="10" />
+              <div class="field-group" style="max-width:260px;">
+                <label class="field-label" for="setCountry123rfInput">123RF Country Code</label>
+                <input
+                  type="text"
+                  class="input-control mono"
+                  id="setCountry123rfInput"
+                  maxlength="4"
+                  placeholder="ID"
+                />
+                <span class="field-hint">ISO 3166-1 alpha-2 country column written in 123RF CSV exports</span>
+              </div>
+
+              <div class="banner banner--info">
+                ${renderIcon('cpu')}
+                <span style="flex:1;">AI Engine providers, API keys, models, prompt bounds, output folder, and platform toggles live inside the Workspace Studio Inspector and autosave there as well.</span>
+                <button type="button" class="btn btn--sm" id="setGoWorkspaceBtn">Open Workspace</button>
               </div>
             </section>
 
-            <section class="card" style="display:flex;flex-direction:column;gap:10px;">
-              <div class="section-heading" style="margin-bottom:0;">
-                <span class="section-title">On-Demand External Tools</span>
-                <button type="button" class="btn btn--sm" id="setRefreshToolsBtn">${renderIcon('refresh')}<span>Refresh</span></button>
+            <section class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div>
+                <div class="card-title">Import Legacy v3 Config</div>
+                <div class="card-subtitle">Migrate settings from a legacy v3 rjmetadata_config.json without writing plaintext secrets back</div>
               </div>
-              <span class="field-hint">
-                Resolves PATH or user AppData tools without bundling heavy installers. ExifTool is recommended for embedding; Ghostscript handles EPS vectors; FFmpeg extracts video frames.
-              </span>
-              <div id="setToolsErrorBanner"></div>
-              <div id="setToolsListHost" style="display:flex;flex-direction:column;gap:8px;"></div>
+              <button type="button" class="btn" id="setImportLegacyBtn">
+                ${renderIcon('upload')}<span>Import Legacy Config</span>
+              </button>
+            </section>
+          </div>
+
+          <div id="setToolsPane" style="display:flex;flex-direction:column;gap:14px;" hidden>
+            <section class="card" style="display:flex;flex-direction:column;gap:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <div>
+                  <div class="card-title">External CLI Dependencies</div>
+                  <div class="card-subtitle">On-demand local tools installed into %LOCALAPPDATA%\RJ Auto Metadata\tools\</div>
+                </div>
+                <button type="button" class="btn btn--sm" id="setRefreshDepsBtn">
+                  ${renderIcon('refresh')}<span>Refresh Status</span>
+                </button>
+              </div>
+
+              <table class="rc-dep-table">
+                <thead>
+                  <tr>
+                    <th>Tool</th>
+                    <th>Status</th>
+                    <th>Version / Source</th>
+                    <th>Resolved Path</th>
+                    <th style="width:120px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="setDepsTbody"></tbody>
+              </table>
+            </section>
+
+            <section class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div>
+                <div class="card-title">App Data &amp; Diagnostic Logs</div>
+                <div class="card-subtitle">Open the rotating diagnostic log directory in Explorer (%LOCALAPPDATA%\.rjautometadata\logs)</div>
+              </div>
+              <button type="button" class="btn" id="setOpenLogsBtn">
+                ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
+              </button>
             </section>
           </div>
         </div>
       </div>
+
+      <footer class="hud-footer">
+        <div class="hud-footer-meta">
+          <span class="autosave-pill" id="setAutosavePill" data-state="idle">Autosave ready</span>
+          <span class="mono tabular-nums" id="setFooterStatus">0 / 3 external tools ready</span>
+        </div>
+        <div class="hud-footer-actions">
+          <button type="button" class="btn btn--sm" id="setViewLiveLogsBtn">
+            ${renderIcon('terminal')}<span>Live Logs</span>
+          </button>
+        </div>
+      </footer>
     </div>
   `;
 
-  const customUrlInput = container.querySelector('#setCustomUrlInput');
-  const endpointHint = container.querySelector('#setEndpointModeHint');
-  const keysTextarea = container.querySelector('#setApiKeysTextarea');
-  const modelStatsHint = container.querySelector('#setModelStatsHint');
-  const countryInput = container.querySelector('#setCountryInput');
-
-  function findProviderMeta(name) {
-    const providers = store.getState().providers || [];
-    return providers.find(
-      (entry) => entry.name === name || entry.id === String(name || '').toLowerCase()
-    );
+  function setTab(nextTab) {
+    activeTab = nextTab === 'tools' ? 'tools' : 'vision';
+    store.patch({ settingsTab: activeTab });
+    renderAll(store.getState());
   }
 
-  function flushCurrentProviderToDraft() {
-    if (!activeProvider) {
+  function renderAutosavePill(state) {
+    const pill = container.querySelector('#setAutosavePill');
+    if (!pill) {
       return;
     }
-    const keys = parseApiKeysInput(keysTextarea?.value || '');
-    draft.api_keys_by_provider = {
-      ...(draft.api_keys_by_provider || {}),
-      [activeProvider]: keys
-    };
-    const meta = findProviderMeta(activeProvider);
-    if (meta?.is_custom || activeProvider.toLowerCase() === 'custom') {
-      draft.custom_base_url = customUrlInput?.value?.trim() || '';
+    const status = state.autosaveStatus || 'idle';
+    pill.dataset.state = status;
+    pill.textContent =
+      status === 'saving'
+        ? 'Saving...'
+        : status === 'saved'
+          ? 'Saved'
+          : status === 'error'
+            ? 'Save Error'
+            : 'Autosave ready';
+  }
+
+  function renderDepsTable(state) {
+    const tbody = container.querySelector('#setDepsTbody');
+    const footerStatus = container.querySelector('#setFooterStatus');
+    const deps = state.dependencies || {};
+    const dlMap = state.downloadStatus || {};
+
+    let readyCount = 0;
+    for (const tool of TOOL_METADATA) {
+      const info = deps[tool.id] || {};
+      if (info.installed || info.available) {
+        readyCount += 1;
+      }
     }
-    const selectedModel = modelSelect.getValue();
-    draft.selected_model_by_provider = {
-      ...(draft.selected_model_by_provider || {}),
-      [activeProvider]: selectedModel
-    };
-    if (draft.provider === activeProvider) {
-      draft.model = selectedModel;
+    if (footerStatus) {
+      footerStatus.textContent = `${readyCount} / ${TOOL_METADATA.length} external tools ready`;
+    }
+
+    if (!tbody) {
+      return;
+    }
+
+    tbody.innerHTML = TOOL_METADATA.map((tool) => {
+      const info = deps[tool.id] || {};
+      const dl = dlMap[tool.id] || {};
+      const dlState = String(dl.state || dl.status || '').toLowerCase();
+      const isDownloading = dlState === 'downloading' || dlState === 'extracting' || dlState === 'running';
+      const installed = Boolean(info.installed ?? info.available);
+      const errorMsg = dl.error || info.error || '';
+
+      let statusBadge = installed
+        ? `<span class="status-dot-badge status-dot-badge--green">Installed</span>`
+        : `<span class="status-dot-badge status-dot-badge--amber">Missing</span>`;
+      if (isDownloading) {
+        const rawProgress = dl.progress ?? dl.percent;
+        const pctLabel =
+          typeof rawProgress === 'string' && rawProgress.trim()
+            ? ` ${rawProgress.trim()}`
+            : Number.isFinite(Number(rawProgress))
+              ? ` ${Math.round(Number(rawProgress))}%`
+              : '';
+        statusBadge = `<span class="status-dot-badge status-dot-badge--teal">Installing${escapeHtml(pctLabel)}</span>`;
+      } else if (dlState === 'error' || dlState === 'failed') {
+        statusBadge = `<span class="status-dot-badge status-dot-badge--red">Error</span>`;
+      }
+
+      const verSrc = [info.version, info.source].filter(Boolean).join(' · ') || '-';
+      const resolvedPath = info.path || info.executable || '-';
+
+      return `
+        <tr data-tool-row="${tool.id}">
+          <td>
+            <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(tool.name)}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(tool.purpose)}</div>
+            ${errorMsg ? `<div style="font-size:11px;color:var(--status-red);margin-top:2px;">${escapeHtml(errorMsg)}</div>` : ''}
+          </td>
+          <td>${statusBadge}</td>
+          <td class="mono" style="font-size:11px;">${escapeHtml(verSrc)}</td>
+          <td class="mono" style="font-size:11px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(resolvedPath)}">${escapeHtml(resolvedPath)}</td>
+          <td>
+            <button
+              type="button"
+              class="btn btn--sm ${installed ? '' : 'btn--primary'}"
+              data-download-tool="${tool.id}"
+              data-force-download="${installed ? '1' : '0'}"
+              ${isDownloading ? 'disabled' : ''}
+            >
+              ${renderIcon('download')}<span>${isDownloading ? 'Working...' : installed ? 'Reinstall' : 'Download'}</span>
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('[data-download-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const toolId = btn.dataset.downloadTool;
+        const force = btn.dataset.forceDownload === '1';
+        void triggerDownload(toolId, force);
+      });
+    });
+
+    const anyActive = Object.values(dlMap).some((entry) => {
+      const st = String(entry?.state || entry?.status || '').toLowerCase();
+      return st === 'downloading' || st === 'extracting' || st === 'running';
+    });
+    if (anyActive && !pollTimer) {
+      pollTimer = setInterval(() => {
+        void pollDownloadProgress();
+      }, 800);
+    } else if (!anyActive && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
     }
   }
 
-  function buildProviderSelectItems() {
-    const providers = store.getState().providers || [];
-    if (providers.length === 0) {
-      return [{ value: activeProvider || 'Gemini', label: activeProvider || 'Gemini' }];
+  async function pollDownloadProgress() {
+    try {
+      const [dlRes, depRes] = await Promise.all([
+        api.getDownloadStatus().catch(() => null),
+        api.getDependencies().catch(() => null)
+      ]);
+      const patch = {};
+      if (dlRes && typeof dlRes === 'object') {
+        patch.downloadStatus = dlRes.downloads || dlRes;
+      }
+      if (depRes && typeof depRes === 'object') {
+        patch.dependencies = depRes.dependencies || depRes.tools || depRes;
+      }
+      if (Object.keys(patch).length > 0) {
+        store.patch(patch);
+      }
+    } catch {
+      // Ignore transient poll errors
     }
-    return providers.map((entry) => ({
-      value: entry.name,
-      label: entry.name,
-      meta: entry.has_saved_keys ? `${entry.saved_key_count} key(s)` : entry.requires_api_key ? 'no keys' : 'optional key'
-    }));
   }
 
-  const providerSelect = new CustomSelect(container.querySelector('#setProviderSelectHost'), {
-    items: buildProviderSelectItems(),
-    value: activeProvider,
-    onChange: (nextProvider) => {
-      flushCurrentProviderToDraft();
-      isDirty = true;
-      activeProvider = nextProvider;
-      draft.provider = nextProvider;
-      draft.model = draft.selected_model_by_provider?.[nextProvider] || '';
-      verifyResults = [];
-      settingsBanner = null;
-      hydrateProviderControls(nextProvider);
-      renderBannerAndVerify();
+  async function triggerDownload(toolId, force) {
+    try {
+      await api.downloadTool(toolId, force);
+      showToast(`Started ${toolId} installation`, 'info');
+      await pollDownloadProgress();
+    } catch (err) {
+      showToast(err?.detail || err?.message || `Failed to start ${toolId} download`, 'error');
+      await pollDownloadProgress();
     }
-  });
-  cleanupFns.push(() => providerSelect.destroy());
-
-  const modelSelect = new CustomSelect(container.querySelector('#setModelSelectHost'), {
-    items: [],
-    value: '',
-    placeholder: 'Select or fetch an AI vision model',
-    searchable: true,
-    onChange: (nextModel) => {
-      isDirty = true;
-      draft.model = nextModel;
-      draft.selected_model_by_provider = {
-        ...(draft.selected_model_by_provider || {}),
-        [activeProvider]: nextModel
-      };
-    }
-  });
-  cleanupFns.push(() => modelSelect.destroy());
-
-  const showAllSwitch = mountSwitch(container.querySelector('#setShowAllModelsHost'), {
-    id: 'setShowAllSwitch',
-    label: 'Show all',
-    checked: showAllModels,
-    onChange: (checked) => {
-      showAllModels = checked;
-    }
-  });
-  cleanupFns.push(() => showAllSwitch.destroy());
+  }
 
   const maxEdgeStepper = mountStepper(container.querySelector('#setMaxEdgeHost'), {
-    id: 'setMaxEdgeStepper',
-    label: 'Max Edge Px',
-    min: 512,
-    max: 2048,
+    id: 'setMaxEdgeInput',
+    min: NUMERIC_BOUNDS.vision_max_edge_px[0],
+    max: NUMERIC_BOUNDS.vision_max_edge_px[1],
     step: 64,
-    unit: 'px',
-    value: draft.vision_max_edge_px,
+    value: store.getState().settings?.vision_max_edge_px ?? 1024,
     onChange: (val) => {
-      isDirty = true;
-      draft.vision_max_edge_px = val;
+      if (autosave) {
+        void autosave.queuePatch({ vision_max_edge_px: val });
+      }
     }
   });
   cleanupFns.push(() => maxEdgeStepper.destroy());
 
   const jpegQualityStepper = mountStepper(container.querySelector('#setJpegQualityHost'), {
-    id: 'setJpegQualityStepper',
-    label: 'JPEG Quality',
-    min: 50,
-    max: 95,
-    unit: '%',
-    value: draft.vision_jpeg_quality,
+    id: 'setJpegQualityInput',
+    min: NUMERIC_BOUNDS.vision_jpeg_quality[0],
+    max: NUMERIC_BOUNDS.vision_jpeg_quality[1],
+    step: 1,
+    value: store.getState().settings?.vision_jpeg_quality ?? 82,
     onChange: (val) => {
-      isDirty = true;
-      draft.vision_jpeg_quality = val;
+      if (autosave) {
+        void autosave.queuePatch({ vision_jpeg_quality: val });
+      }
     }
   });
   cleanupFns.push(() => jpegQualityStepper.destroy());
 
-  function hydrateProviderControls(providerName) {
-    const meta = findProviderMeta(providerName);
-    const isCustom = Boolean(meta?.is_custom || String(providerName).toLowerCase() === 'custom');
-
-    if (customUrlInput) {
-      customUrlInput.disabled = !isCustom;
-      customUrlInput.value = isCustom
-        ? draft.custom_base_url || meta?.base_url || ''
-        : meta?.base_url || '';
+  const countryInput = container.querySelector('#setCountry123rfInput');
+  countryInput.value = store.getState().settings?.country_123rf || 'ID';
+  countryInput.addEventListener('input', () => {
+    const clean = countryInput.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+    countryInput.value = clean;
+    if (autosave) {
+      void autosave.queuePatch({ country_123rf: clean || 'ID' });
     }
-    if (endpointHint) {
-      endpointHint.textContent = isCustom ? 'Editable OpenAI-compatible URL' : 'Read-only preset URL';
-    }
+  });
 
-    const keys = draft.api_keys_by_provider?.[providerName] || [];
-    if (keysTextarea) {
-      keysTextarea.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
-    }
+  container.querySelector('#setTabVisionBtn')?.addEventListener('click', () => setTab('vision'));
+  container.querySelector('#setTabToolsBtn')?.addEventListener('click', () => setTab('tools'));
 
-    const cachedModels = draft.models_by_provider?.[providerName] || [];
-    const selectedModel =
-      draft.selected_model_by_provider?.[providerName] ||
-      (draft.provider === providerName ? draft.model : '') ||
-      '';
-    const items = Array.isArray(cachedModels)
-      ? cachedModels.map((id) => ({ value: id, label: id }))
-      : [];
-    if (selectedModel && !items.some((entry) => entry.value === selectedModel)) {
-      items.unshift({ value: selectedModel, label: selectedModel, meta: 'selected' });
-    }
-    modelSelect.setItems(items, false);
-    modelSelect.setValue(selectedModel, true);
+  container.querySelector('#setGoWorkspaceBtn')?.addEventListener('click', () => {
+    router?.navigate?.('workspace');
+  });
 
-    if (modelStatsHint) {
-      modelStatsHint.textContent =
-        items.length > 0
-          ? `${items.length} model(s) loaded for ${providerName}`
-          : `No cached models for ${providerName}. Click Fetch Models.`;
-    }
-  }
+  container.querySelector('#setViewLiveLogsBtn')?.addEventListener('click', () => {
+    router?.navigate?.('logs');
+  });
 
-  function hydrateNonProviderControls() {
-    maxEdgeStepper.setValue(draft.vision_max_edge_px, true);
-    jpegQualityStepper.setValue(draft.vision_jpeg_quality, true);
-    if (countryInput) {
-      countryInput.value = draft.country_123rf || 'ID';
-    }
-  }
-
-  function renderBannerAndVerify() {
-    const bannerHost = container.querySelector('#setBannerHost');
-    if (bannerHost) {
-      if (settingsBanner) {
-        const iconName = settingsBanner.tone === 'success' ? 'checkCircle' : settingsBanner.tone === 'warning' ? 'alertTriangle' : 'xCircle';
-        bannerHost.innerHTML = `<div class="banner banner--${settingsBanner.tone}">${renderIcon(iconName)}<span>${escapeHtml(settingsBanner.message)}</span></div>`;
-      } else {
-        bannerHost.innerHTML = '';
-      }
-    }
-
-    const verifyHost = container.querySelector('#setVerifyResultsHost');
-    if (verifyHost) {
-      verifyHost.innerHTML = verifyResults
-        .map(
-          (row) => `
-          <div class="key-verify-row">
-            <span class="mono">${escapeHtml(row.masked_key || `#${row.index}`)}</span>
-            <span class="badge badge--${row.valid ? 'green' : 'red'}">
-              ${row.valid ? 'Valid' : `Invalid (${row.http_status ?? 'err'})`}
-            </span>
-          </div>
-        `
-        )
-        .join('');
-    }
-  }
-
-  function renderToolsPanel(state) {
-    const host = container.querySelector('#setToolsListHost');
-    const errHost = container.querySelector('#setToolsErrorBanner');
-    if (errHost) {
-      errHost.innerHTML = toolsErrorMsg
-        ? `<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(toolsErrorMsg)}</span></div>`
-        : '';
-    }
-    if (!host) {
-      return;
-    }
-
-    const deps = state.dependencies || {};
-    const dlMap = state.downloadStatus || {};
-
-    host.innerHTML = TOOL_ORDER.map((toolId) => {
-      const info = deps[toolId] || {};
-      const dl = dlMap[toolId] || {};
-      const installed = Boolean(info.installed);
-      const dlState = String(dl.status || 'idle').toLowerCase();
-      const isDownloading = ['downloading', 'extracting', 'installing'].includes(dlState);
-
-      const statusBadge = isDownloading
-        ? `<span class="badge badge--teal">${escapeHtml(`${dlState} ${dl.progress || ''}`.trim())}</span>`
-        : installed
-          ? `<span class="badge badge--green">Installed (${escapeHtml(info.source || 'ready')})</span>`
-          : `<span class="badge badge--${info.required ? 'red' : 'amber'}">Missing</span>`;
-
-      const detailLine = installed
-        ? `${info.version || 'detected'} — ${info.path || ''}`
-        : dlState === 'failed' && dl.error
-          ? `Last error: ${dl.error}`
-          : info.required
-            ? 'Required for metadata embedding'
-            : 'Optional unless processing vectors or videos';
-
-      return `
-        <div class="tool-row" data-tool-row="${toolId}">
-          <div style="min-width:0;display:flex;flex-direction:column;gap:3px;">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span style="font-weight:600;text-transform:capitalize;">${escapeHtml(toolId)}</span>
-              ${statusBadge}
-            </div>
-            <span class="field-hint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px;">${escapeHtml(detailLine)}</span>
-          </div>
-          <button type="button" class="btn btn--sm set-download-tool-btn" data-tool="${toolId}" ${isDownloading ? 'disabled' : ''}>
-            ${renderIcon('download')}<span>${isDownloading ? 'Working...' : installed ? 'Reinstall' : 'Install'}</span>
-          </button>
-        </div>
-      `;
-    }).join('');
-
-    host.querySelectorAll('.set-download-tool-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const tool = btn.dataset.tool;
-        if (!tool) {
-          return;
-        }
-        const installed = Boolean(store.getState().dependencies?.[tool]?.installed);
-        toolsErrorMsg = '';
-        try {
-          await api.downloadTool(tool, installed);
-          showToast(`Started installing ${tool}`, 'info');
-          await refreshToolsStatus();
-          ensureDownloadPolling();
-        } catch (err) {
-          toolsErrorMsg = err?.detail || err?.message || `Failed to start download for ${tool}`;
-          renderToolsPanel(store.getState());
-          showToast(toolsErrorMsg, 'error');
-        }
+  container.querySelector('#setRefreshDepsBtn')?.addEventListener('click', async () => {
+    try {
+      const [depRes, dlRes] = await Promise.all([
+        api.getDependencies(),
+        api.getDownloadStatus().catch(() => null)
+      ]);
+      store.patch({
+        dependencies: depRes?.dependencies || depRes?.tools || (depRes && typeof depRes === 'object' ? depRes : {}),
+        downloadStatus: dlRes?.downloads || (dlRes && typeof dlRes === 'object' ? dlRes : {})
       });
-    });
-  }
-
-  function hasActiveDownload(dlMap = {}) {
-    return Object.values(dlMap).some((entry) =>
-      ['downloading', 'extracting', 'installing'].includes(String(entry?.status || '').toLowerCase())
-    );
-  }
-
-  function stopDownloadPolling() {
-    if (downloadPollTimer !== null) {
-      clearInterval(downloadPollTimer);
-      downloadPollTimer = null;
-    }
-  }
-
-  function ensureDownloadPolling() {
-    if (downloadPollTimer !== null) {
-      return;
-    }
-    downloadPollTimer = setInterval(async () => {
-      try {
-        const statusRes = await api.getDownloadStatus();
-        store.patch({ downloadStatus: statusRes || {} });
-        if (!hasActiveDownload(statusRes)) {
-          stopDownloadPolling();
-          const deps = await api.getDependencies().catch(() => null);
-          if (deps) {
-            store.patch({ dependencies: deps });
-          }
-        }
-      } catch {
-        stopDownloadPolling();
-      }
-    }, 1000);
-  }
-
-  async function refreshToolsStatus() {
-    const [deps, dlStatus] = await Promise.all([
-      api.getDependencies().catch(() => null),
-      api.getDownloadStatus().catch(() => null)
-    ]);
-    const patch = {};
-    if (deps) {
-      patch.dependencies = deps;
-    }
-    if (dlStatus) {
-      patch.downloadStatus = dlStatus;
-    }
-    store.patch(patch);
-    if (hasActiveDownload(dlStatus)) {
-      ensureDownloadPolling();
-    }
-  }
-
-  providerSelect.setValue(activeProvider, true);
-  hydrateProviderControls(activeProvider);
-  hydrateNonProviderControls();
-  renderBannerAndVerify();
-  renderToolsPanel(store.getState());
-
-  const unsubscribe = store.subscribe((nextState) => {
-    if (nextState.settings !== lastSeenSettingsRef) {
-      lastSeenSettingsRef = nextState.settings;
-      if (!isDirty) {
-        draft = cloneSettingsDraft(nextState.settings);
-        activeProvider = draft.provider || 'Gemini';
-        providerSelect.setValue(activeProvider, true);
-        hydrateProviderControls(activeProvider);
-        hydrateNonProviderControls();
-      }
-    }
-    providerSelect.setItems(buildProviderSelectItems(), true);
-    if (!isDirty) {
-      hydrateProviderControls(activeProvider);
-    }
-    renderToolsPanel(nextState);
-  });
-  cleanupFns.push(unsubscribe);
-  cleanupFns.push(stopDownloadPolling);
-
-  customUrlInput?.addEventListener('input', () => {
-    isDirty = true;
-    const meta = findProviderMeta(activeProvider);
-    if (meta?.is_custom || activeProvider.toLowerCase() === 'custom') {
-      draft.custom_base_url = customUrlInput.value;
-    }
-  });
-
-  keysTextarea?.addEventListener('input', () => {
-    isDirty = true;
-    draft.api_keys_by_provider = {
-      ...(draft.api_keys_by_provider || {}),
-      [activeProvider]: parseApiKeysInput(keysTextarea.value)
-    };
-  });
-
-  countryInput?.addEventListener('input', () => {
-    isDirty = true;
-    draft.country_123rf = countryInput.value.trim();
-  });
-
-  container.querySelector('#setClearKeysBtn')?.addEventListener('click', () => {
-    isDirty = true;
-    if (keysTextarea) {
-      keysTextarea.value = '';
-    }
-    draft.api_keys_by_provider = {
-      ...(draft.api_keys_by_provider || {}),
-      [activeProvider]: []
-    };
-    verifyResults = [];
-    renderBannerAndVerify();
-  });
-
-  container.querySelector('#setImportKeysBtn')?.addEventListener('click', async () => {
-    const filePath = await globalThis.window?.rjMeta?.selectFile?.(['txt']);
-    if (!filePath) {
-      return;
-    }
-    const content = await globalThis.window?.rjMeta?.readTextFile?.(filePath);
-    if (content === null || content === undefined) {
-      showToast('Unable to read selected key file', 'error');
-      return;
-    }
-    const parsed = parseApiKeysInput(content);
-    isDirty = true;
-    draft.api_keys_by_provider = {
-      ...(draft.api_keys_by_provider || {}),
-      [activeProvider]: parsed
-    };
-    if (keysTextarea) {
-      keysTextarea.value = parsed.join('\n');
-    }
-    showToast(`Imported ${parsed.length} key(s) from text file`, 'success');
-  });
-
-  container.querySelector('#setVerifyKeysBtn')?.addEventListener('click', async () => {
-    flushCurrentProviderToDraft();
-    settingsBanner = null;
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
-    if (isCustom) {
-      const check = validateCustomBaseUrlClient(draft.custom_base_url);
-      if (!check.valid) {
-        settingsBanner = { tone: 'danger', message: check.error };
-        renderBannerAndVerify();
-        showToast(check.error, 'error');
-        return;
-      }
-    }
-    const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
-    try {
-      const res = await api.verifyProviderKeys({
-        provider: activeProvider,
-        base_url: isCustom ? draft.custom_base_url : undefined,
-        api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
-        model: modelSelect.getValue() || undefined
-      });
-      verifyResults = res?.results || [];
-      settingsBanner = {
-        tone: res.invalid_count > 0 ? 'warning' : 'success',
-        message: `Verified ${res.total} key(s): ${res.valid_count} valid, ${res.invalid_count} invalid`
-      };
-      renderBannerAndVerify();
+      showToast('Dependency status refreshed', 'success');
     } catch (err) {
-      settingsBanner = { tone: 'danger', message: err?.detail || err?.message || 'Key verification failed' };
-      renderBannerAndVerify();
-      showToast(settingsBanner.message, 'error');
-    }
-  });
-
-  container.querySelector('#setFetchModelsBtn')?.addEventListener('click', async () => {
-    flushCurrentProviderToDraft();
-    settingsBanner = null;
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
-    if (isCustom) {
-      const check = validateCustomBaseUrlClient(draft.custom_base_url);
-      if (!check.valid) {
-        settingsBanner = { tone: 'danger', message: check.error };
-        renderBannerAndVerify();
-        showToast(check.error, 'error');
-        return;
-      }
-    }
-    const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
-    try {
-      const res = await api.fetchProviderModels({
-        provider: activeProvider,
-        base_url: isCustom ? draft.custom_base_url : undefined,
-        api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
-        show_all: showAllModels
-      });
-      const list = res?.displayed_models || [];
-      isDirty = true;
-      draft.models_by_provider = {
-        ...(draft.models_by_provider || {}),
-        [activeProvider]: list
-      };
-      const items = list.map((id) => ({ value: id, label: id }));
-      const prevSelected = modelSelect.getValue();
-      const nextSelected = list.includes(prevSelected) ? prevSelected : list[0] || '';
-      modelSelect.setItems(items, false);
-      modelSelect.setValue(nextSelected, true);
-      draft.selected_model_by_provider = {
-        ...(draft.selected_model_by_provider || {}),
-        [activeProvider]: nextSelected
-      };
-      draft.model = nextSelected;
-      if (modelStatsHint) {
-        modelStatsHint.textContent = `Showing ${list.length} of ${res.total_count ?? list.length} models (${res.recommended_count ?? list.length} vision-recommended)`;
-      }
-      settingsBanner = { tone: 'success', message: `Loaded ${list.length} model(s) from ${activeProvider}` };
-      renderBannerAndVerify();
-    } catch (err) {
-      settingsBanner = { tone: 'danger', message: err?.detail || err?.message || 'Failed to fetch models' };
-      renderBannerAndVerify();
-      showToast(settingsBanner.message, 'error');
-    }
-  });
-
-  container.querySelector('#setSaveBtn')?.addEventListener('click', async () => {
-    flushCurrentProviderToDraft();
-    settingsBanner = null;
-    const check = validateCustomBaseUrlClient(draft.custom_base_url);
-    if (!check.valid) {
-      settingsBanner = { tone: 'danger', message: check.error };
-      renderBannerAndVerify();
-      showToast(check.error, 'error');
-      return;
-    }
-
-    const payload = {
-      provider: activeProvider,
-      custom_base_url: draft.custom_base_url || '',
-      model: draft.selected_model_by_provider?.[activeProvider] || draft.model || '',
-      api_keys_by_provider: draft.api_keys_by_provider || {},
-      models_by_provider: draft.models_by_provider || {},
-      selected_model_by_provider: draft.selected_model_by_provider || {},
-      vision_max_edge_px: maxEdgeStepper.getValue(),
-      vision_jpeg_quality: jpegQualityStepper.getValue(),
-      country_123rf: countryInput?.value?.trim() || 'ID'
-    };
-
-    try {
-      const res = await api.saveSettings(payload);
-      isDirty = false;
-      if (res?.settings) {
-        draft = cloneSettingsDraft(res.settings);
-        activeProvider = draft.provider || activeProvider;
-        store.setSettings(res.settings);
-      }
-      const providersRes = await api.getProviders().catch(() => null);
-      if (providersRes?.providers) {
-        store.patch({ providers: providersRes.providers });
-      }
-      settingsBanner = { tone: 'success', message: 'Settings persisted securely.' };
-      hydrateProviderControls(activeProvider);
-      hydrateNonProviderControls();
-      renderBannerAndVerify();
-      showToast('Settings saved', 'success');
-    } catch (err) {
-      settingsBanner = { tone: 'danger', message: err?.detail || err?.message || 'Failed to save settings' };
-      renderBannerAndVerify();
-      showToast(settingsBanner.message, 'error');
-    }
-  });
-
-  container.querySelector('#setImportLegacyBtn')?.addEventListener('click', async () => {
-    const filePath = await globalThis.window?.rjMeta?.selectFile?.(['json']);
-    if (!filePath) {
-      return;
-    }
-    try {
-      const res = await api.importLegacySettings({ source_path: filePath, overwrite: true });
-      isDirty = false;
-      if (res?.settings) {
-        draft = cloneSettingsDraft(res.settings);
-        activeProvider = draft.provider || 'Gemini';
-        store.setSettings(res.settings);
-        providerSelect.setValue(activeProvider, true);
-        hydrateProviderControls(activeProvider);
-        hydrateNonProviderControls();
-      }
-      const providersRes = await api.getProviders().catch(() => null);
-      if (providersRes?.providers) {
-        store.patch({ providers: providersRes.providers });
-      }
-      settingsBanner = {
-        tone: 'success',
-        message: `Imported ${res.imported_keys?.length ?? 0} setting(s) from legacy config.`
-      };
-      renderBannerAndVerify();
-      showToast(settingsBanner.message, 'success');
-    } catch (err) {
-      settingsBanner = { tone: 'danger', message: err?.detail || err?.message || 'Legacy import failed' };
-      renderBannerAndVerify();
-      showToast(settingsBanner.message, 'error');
+      showToast(err?.detail || err?.message || 'Failed to inspect dependencies', 'error');
     }
   });
 
@@ -731,14 +361,60 @@ export function mountSettingsPage(container, ctx) {
     }
   });
 
-  container.querySelector('#setRefreshToolsBtn')?.addEventListener('click', () => {
-    toolsErrorMsg = '';
-    void refreshToolsStatus();
+  container.querySelector('#setImportLegacyBtn')?.addEventListener('click', async () => {
+    if (!window.rjMeta?.selectFile) {
+      showToast('Desktop file picker unavailable outside Electron', 'warning');
+      return;
+    }
+    const chosen = await window.rjMeta.selectFile(['json']);
+    if (!chosen) {
+      return;
+    }
+    try {
+      const res = await api.importLegacySettings({ source_path: chosen, overwrite: true });
+      if (res?.settings) {
+        store.setSettings(res.settings);
+      }
+      if (typeof refreshAll === 'function') {
+        await refreshAll();
+      }
+      showToast('Imported legacy v3 configuration cleanly', 'success');
+    } catch (err) {
+      showToast(err?.detail || err?.message || 'Legacy config import failed', 'error');
+    }
   });
 
-  void refreshToolsStatus();
+  function renderAll(state) {
+    if (state.settingsTab === 'tools' || state.settingsTab === 'vision') {
+      activeTab = state.settingsTab;
+    }
+
+    container.querySelector('#setTabVisionBtn')?.classList.toggle('is-active', activeTab === 'vision');
+    container.querySelector('#setTabToolsBtn')?.classList.toggle('is-active', activeTab === 'tools');
+    container.querySelector('#setVisionPane').hidden = activeTab !== 'vision';
+    container.querySelector('#setToolsPane').hidden = activeTab !== 'tools';
+
+    const settings = state.settings || {};
+    if (document.activeElement !== countryInput) {
+      countryInput.value = settings.country_123rf || 'ID';
+    }
+    maxEdgeStepper.setValue(settings.vision_max_edge_px ?? 1024);
+    jpegQualityStepper.setValue(settings.vision_jpeg_quality ?? 82);
+
+    renderAutosavePill(state);
+    renderDepsTable(state);
+  }
+
+  const unsub = store.subscribe(renderAll);
+  cleanupFns.push(unsub);
+  renderAll(store.getState());
+  void pollDownloadProgress();
 
   return () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
     cleanupFns.forEach((fn) => fn());
   };
 }

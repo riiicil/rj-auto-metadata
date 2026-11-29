@@ -131,9 +131,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Rebuild `frontend/pages/workspace.js` + `frontend/components/workspace_preview_modal.js`: multi-source Dropzone/toolbar, List/Grid toggle, single-click multi-select vs double-click read-only Preview Modal (`Show in Gallery` gated on `completed`), right `360px` global Inspector (with AI Engine moved from Settings + Output & Auto-Export + Pipeline + Prompt bounds) using full debounced autosave, and exact `.hud-footer` state machine (`Idle Start` -> `Running Stop` -> `Stopping + Force Stop` -> `Post-Run Clear/Reset`).
 - [x] Gate: Live Electron + FastAPI CDP smoke check passes across all Workspace Studio interactions with `0` console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.9 — `feat(ui): rebuild Results Gallery/CSV, Logs page, and 2-tab Settings` `[PLANNED]`
-- [ ] Rebuild `frontend/pages/results.js` (`Gallery | CSV` topbar, bidirectional SQLite sync, Metadata Studio Modal with keyword chips + `Save & Re-embed EXIF`, emerald platform toggle cards synced with Workspace, `Needs Re-export` badge, `423 CSV_FILE_LOCKED` modal), add dedicated `frontend/pages/logs.js` live stream, and rebuild 2-tab `frontend/pages/settings.js` (`Vision & Defaults` | `External Tools & Runtime` + Open Logs Folder).
-- [ ] Gate: Live Electron + FastAPI CDP smoke check passes across Results, Logs, and 2-tab Settings with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.9 — `feat(ui): rebuild Results Gallery/CSV, Logs page, and 2-tab Settings` `[COMPLETE]`
+- [x] Rebuild `frontend/pages/results.js` (`Gallery | CSV` topbar, bidirectional SQLite sync, Metadata Studio Modal with keyword chips + `Save & Re-embed EXIF`, emerald platform toggle cards synced with Workspace, `Needs Re-export` badge, `423 CSV_FILE_LOCKED` modal), add dedicated `frontend/pages/logs.js` live stream, and rebuild 2-tab `frontend/pages/settings.js` (`Vision & Defaults` | `External Tools & Runtime` + Open Logs Folder).
+- [x] Gate: Live Electron + FastAPI CDP smoke check passes across Results, Logs, and 2-tab Settings with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.10 — `test(ui): update test suites and verify rebuilt dev and dist builds` `[PLANNED]`
 - [ ] Update `tests/frontend/*.test.mjs` covering all Addendum 4 behaviors, sync `DESIGN.md` & `docs/ARCHITECTURE.md`, run full `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.

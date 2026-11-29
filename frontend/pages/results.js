@@ -1,501 +1,1139 @@
 import { renderIcon } from '../components/icons.js';
 import { CustomSelect } from '../components/custom_select.js';
-import { escapeHtml, formatByteSize, mountSwitch } from '../components/custom_controls.js';
+import { escapeHtml, formatByteSize, mountSegmentedControl } from '../components/custom_controls.js';
 import { openItemDetailModal } from '../components/item_detail_modal.js';
+import { openConfirmDialog, openCsvLockModal } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
 import {
-  ADOBE_CATEGORIES,
   EXPORT_PLATFORMS,
-  isActiveJobStatus,
-  normalizeStatusBadge
+  normalizeStatusBadge,
+  parseKeywordsText
 } from '../services/validators.js';
 
+function isJobExecuting(job) {
+  const s = String(job?.status || '').toLowerCase();
+  return s === 'running' || s === 'stopping';
+}
+
+function getMediaPlaceholderIcon(mediaType) {
+  if (mediaType === 'video') {
+    return renderIcon('film');
+  }
+  if (mediaType === 'vector') {
+    return renderIcon('fileCode');
+  }
+  return renderIcon('image');
+}
+
+function getSelectedJob(state) {
+  const jobs = state.jobs || [];
+  const targetId = state.results?.selectedJobId || state.activeJob?.id || jobs[0]?.id || null;
+  if (!targetId) {
+    return null;
+  }
+  return jobs.find((j) => j.id === targetId) || (state.activeJob?.id === targetId ? state.activeJob : null);
+}
+
+function getPlatformColumns(platformId) {
+  switch (platformId) {
+    case 'shutterstock':
+      return { showTitle: false, showDesc: true, showKeywords: true, catField: 'shutterstock_category', catLabel: 'Categories' };
+    case '123rf':
+      return { showTitle: true, showDesc: true, showKeywords: true, catField: 'country_123rf', catLabel: 'Country' };
+    case 'vecteezy':
+      return { showTitle: true, showDesc: true, showKeywords: true, catField: 'license_vecteezy', catLabel: 'License' };
+    case 'depositphotos':
+      return { showTitle: true, showDesc: true, showKeywords: true, catField: 'shutterstock_category', catLabel: 'Categories' };
+    case 'miricanvas':
+      return { showTitle: true, showDesc: false, showKeywords: true, catField: 'miri_prompt', catLabel: 'Style' };
+    case 'adobe_stock':
+    default:
+      return { showTitle: true, showDesc: false, showKeywords: true, catField: 'adobe_category_id', catLabel: 'Category' };
+  }
+}
+
+/**
+ * Mount the Results & CSV Export workspace with live bidirectional SQLite synchronization.
+ */
 export function mountResultsPage(container, ctx) {
-  const { store, api } = ctx;
+  const { store, api, autosave, thumbnailLoader, refreshAll } = ctx;
   const cleanupFns = [];
 
-  const initial = store.getState();
-  let selectedJobId =
-    initial.results.selectedJobId ?? initial.activeJob?.id ?? initial.jobs?.[0]?.id ?? null;
-  let searchFilter = initial.results.filters?.search || '';
-  let statusFilter = initial.results.filters?.status || '';
-  let mediaFilter = initial.results.filters?.media_type || '';
-  let selectedPlatforms = new Set(
-    initial.results.selectedPlatforms?.length
-      ? initial.results.selectedPlatforms
-      : EXPORT_PLATFORMS.map((p) => p.id)
-  );
-  let exportAutoCategory = Boolean(initial.settings?.auto_kategori ?? true);
-  let country123rf = String(initial.settings?.country_123rf || 'ID');
-  let items = initial.results.items || [];
-  let totalItems = initial.results.total || 0;
-  let exportFiles = initial.results.exports || [];
-  let exportErrorMsg = '';
-  let exportSuccessMsg = '';
-  let searchDebounce = null;
+  let customExportDir = '';
+  let lastLoadedJobId = null;
+  let lastGridRenderKey = '';
+  let lastCsvTableKey = '';
+  let lastAnchorIndex = -1;
+  let isExporting = false;
+  let scrolledFocusId = null;
 
   container.innerHTML = `
     <div class="page-shell">
-      <div style="padding:12px 16px;border-bottom:1px solid var(--border-hairline);background:var(--bg-surface);">
-        <div class="results-toolbar">
-          <div id="resJobSelectHost"></div>
-          <input type="text" class="input-control" id="resSearchInput" placeholder="Search filename, title, or keywords..." value="${escapeHtml(searchFilter)}" />
-          <div id="resStatusSelectHost"></div>
-          <div id="resMediaSelectHost"></div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="btn btn--sm" id="resRefreshBtn">${renderIcon('refresh')}<span>Refresh</span></button>
-            <button type="button" class="btn btn--sm" id="resOpenOutputBtn">${renderIcon('folderOpen')}<span>Output</span></button>
-            <button type="button" class="btn btn--danger btn--sm" id="resDeleteJobBtn">${renderIcon('trash')}<span>Delete Job</span></button>
-          </div>
+      <div class="centered-topbar">
+        <div class="topbar-tabs" role="tablist" aria-label="Results view mode">
+          <button type="button" class="topbar-tab" id="resTabGalleryBtn" role="tab" data-tab="gallery">
+            ${renderIcon('grid')}<span>Gallery</span>
+          </button>
+          <button type="button" class="topbar-tab" id="resTabCsvBtn" role="tab" data-tab="csv">
+            ${renderIcon('table')}<span>CSV</span>
+          </button>
+        </div>
+        <div id="resTopbarBadgeHost" style="position:absolute;right:16px;display:flex;align-items:center;gap:8px;"></div>
+      </div>
+
+      <div class="studio-toolbar studio-toolbar--wrap" id="resToolbar">
+        <div class="studio-toolbar-group" style="flex:1;flex-wrap:wrap;">
+          <div id="resJobSelectHost" style="width:240px;"></div>
+          <input
+            type="text"
+            class="input-control"
+            id="resSearchInput"
+            style="width:190px;"
+            placeholder="Filter filename, title, keyword..."
+          />
+          <div id="resStatusHost" style="width:130px;"></div>
+          <div id="resMediaHost" style="width:110px;"></div>
+          <div id="resSortHost" style="width:130px;"></div>
+        </div>
+        <div class="studio-toolbar-group">
+          <div id="resViewModeHost"></div>
+          <button type="button" class="btn btn--sm" id="resRefreshBtn" title="Reload jobs and exports">
+            ${renderIcon('refresh')}<span>Refresh</span>
+          </button>
+          <button type="button" class="btn btn--sm" id="resOpenOutBtn" title="Open job output folder">
+            ${renderIcon('folderOpen')}<span>Output</span>
+          </button>
+          <button type="button" class="btn btn--sm btn--danger" id="resDeleteJobBtn" title="Delete selected job from history">
+            ${renderIcon('trash')}<span>Delete</span>
+          </button>
         </div>
       </div>
 
-      <div class="results-layout">
-        <section class="card items-table-card">
+      <div class="page-scroll" id="resGalleryViewHost" style="padding:0;"></div>
+
+      <div class="results-csv-layout" id="resCsvViewHost" hidden>
+        <div class="card items-table-card" style="min-height:0;">
           <div class="items-table-header">
-            <span class="section-title">Persisted Asset Metadata</span>
-            <span class="badge badge--neutral" id="resItemsTotalBadge">0 assets</span>
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
+              <span class="eyebrow-label" style="margin:0;">Platform Preview</span>
+              <div id="resCsvPlatformHost" style="width:185px;"></div>
+              <span class="badge badge--neutral tabular-nums" id="resCsvItemCount">0 items</span>
+            </div>
+            <span class="field-hint">Inline edits save to SQLite and mark existing CSVs as Needs Re-export</span>
           </div>
-          <div class="items-table-scroll">
+          <div class="items-table-scroll" id="resCsvTableScroll">
             <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Filename</th>
-                  <th>Type</th>
-                  <th>Status</th>
-                  <th>EXIF</th>
-                  <th>Title</th>
-                  <th>KW</th>
-                  <th>Categories</th>
-                </tr>
-              </thead>
-              <tbody id="resItemsTbody"></tbody>
+              <thead id="resCsvThead"></thead>
+              <tbody id="resCsvTbody"></tbody>
             </table>
           </div>
-        </section>
+        </div>
 
-        <aside class="card-elevated" style="display:flex;flex-direction:column;gap:12px;overflow-y:auto;">
-          <div class="section-heading" style="margin-bottom:0;">
-            <span class="section-title">6-Platform CSV Export</span>
-            <span class="badge badge--teal" id="resSelectedPlatformsBadge">6/6</span>
+        <aside class="card" style="display:flex;flex-direction:column;gap:12px;overflow-y:auto;min-height:0;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <div class="card-title">Export Platforms</div>
+              <div class="card-subtitle">Synced with Workspace Auto-Export</div>
+            </div>
+            <button type="button" class="btn btn--sm" id="resSelectAllPlatformsBtn">Toggle All</button>
           </div>
-
-          <div class="csv-platform-list" id="resPlatformsHost"></div>
 
           <div class="field-group">
-            <label class="field-label" for="resCountryInput">123RF Country Code</label>
-            <input type="text" class="input-control mono" id="resCountryInput" maxlength="10" value="${escapeHtml(country123rf)}" />
+            <span class="field-label">Export Directory</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="text" class="input-control mono" id="resCsvOutInput" readonly placeholder="Default job output folder" style="flex:1;font-size:11px;" />
+              <button type="button" class="btn btn--sm" id="resBrowseCsvOutBtn">Browse</button>
+              <button type="button" class="btn btn--sm" id="resOpenCsvOutBtn" aria-label="Open export folder">${renderIcon('folderOpen')}</button>
+            </div>
           </div>
 
-          <div id="resAutoCatHost"></div>
-          <div id="resExportOutcomeHost"></div>
+          <div class="csv-platform-list" id="resPlatformList"></div>
 
-          <button type="button" class="btn btn--primary" id="resExportBtn">
-            ${renderIcon('download')}<span>Export Selected CSVs</span>
-          </button>
+          <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--rc-border-subtle);display:flex;flex-direction:column;gap:8px;">
+            <button type="button" class="btn rj-btn-glow" id="resExportCsvBtn" style="width:100%;">
+              ${renderIcon('upload')}<span>Export / Re-export CSVs</span>
+            </button>
+          </div>
         </aside>
       </div>
+
+      <footer class="hud-footer">
+        <div class="hud-footer-meta">
+          <span class="mono tabular-nums" id="resFooterSummary">No job selected</span>
+          <span id="resFooterBadges" style="display:inline-flex;align-items:center;gap:6px;"></span>
+        </div>
+        <div class="hud-footer-actions" id="resFooterActions"></div>
+      </footer>
     </div>
   `;
 
-  function buildJobOptions() {
-    const jobs = store.getState().jobs || [];
-    return jobs.map((job) => ({
-      value: String(job.id),
-      label: `#${job.id} ${job.label || job.job_uid || ''}`.trim(),
-      meta: `${job.status} (${job.completed_items ?? 0}/${job.total_items ?? 0})`
-    }));
+  function getExportDir(state, job) {
+    return customExportDir || job?.output_dir || state.settings?.output_dir || '';
   }
 
-  const jobSelect = new CustomSelect(container.querySelector('#resJobSelectHost'), {
-    items: buildJobOptions(),
-    value: selectedJobId ? String(selectedJobId) : '',
-    placeholder: 'Select a batch job',
-    searchable: true,
-    onChange: (val) => {
-      selectedJobId = val ? Number(val) : null;
-      store.patchResults({ selectedJobId });
-      void loadSelectedJobData();
+  function getFilteredAndSortedItems(state) {
+    const items = state.results?.items || [];
+    const filters = state.results?.filters || {};
+    const search = String(filters.search || '').trim().toLowerCase();
+    const statusFilter = String(filters.status || '').toLowerCase();
+    const mediaFilter = String(filters.media_type || '').toLowerCase();
+    const sortBy = state.results?.sortBy || 'order';
+
+    const filtered = items.filter((item) => {
+      if (statusFilter && String(item.status || '').toLowerCase() !== statusFilter) {
+        return false;
+      }
+      if (mediaFilter && String(item.media_type || '').toLowerCase() !== mediaFilter) {
+        return false;
+      }
+      if (search) {
+        const kws = Array.isArray(item.keywords) ? item.keywords.join(', ') : item.keywords_text || '';
+        const haystack = `${item.filename || ''} ${item.title || ''} ${item.description || ''} ${kws}`.toLowerCase();
+        if (!haystack.includes(search)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (sortBy === 'filename') {
+      filtered.sort((a, b) => String(a.filename || '').localeCompare(String(b.filename || '')));
+    } else if (sortBy === 'title_len') {
+      filtered.sort((a, b) => String(b.title || '').length - String(a.title || '').length);
+    } else if (sortBy === 'kw_count') {
+      filtered.sort((a, b) => (b.keywords?.length || 0) - (a.keywords?.length || 0));
     }
-  });
-  cleanupFns.push(() => jobSelect.destroy());
-
-  const statusSelect = new CustomSelect(container.querySelector('#resStatusSelectHost'), {
-    items: [
-      { value: '', label: 'All statuses' },
-      { value: 'completed', label: 'Completed' },
-      { value: 'failed', label: 'Failed' },
-      { value: 'skipped', label: 'Skipped' },
-      { value: 'cancelled', label: 'Cancelled' },
-      { value: 'queued', label: 'Queued' }
-    ],
-    value: statusFilter,
-    onChange: (val) => {
-      statusFilter = val;
-      store.patchResults({ filters: { search: searchFilter, status: statusFilter, media_type: mediaFilter } });
-      void loadJobItemsOnly();
-    }
-  });
-  cleanupFns.push(() => statusSelect.destroy());
-
-  const mediaSelect = new CustomSelect(container.querySelector('#resMediaSelectHost'), {
-    items: [
-      { value: '', label: 'All types' },
-      { value: 'image', label: 'Images' },
-      { value: 'vector', label: 'Vectors' },
-      { value: 'video', label: 'Videos' }
-    ],
-    value: mediaFilter,
-    onChange: (val) => {
-      mediaFilter = val;
-      store.patchResults({ filters: { search: searchFilter, status: statusFilter, media_type: mediaFilter } });
-      void loadJobItemsOnly();
-    }
-  });
-  cleanupFns.push(() => mediaSelect.destroy());
-
-  const autoCatSwitch = mountSwitch(container.querySelector('#resAutoCatHost'), {
-    id: 'resAutoCatSwitch',
-    label: 'Resolve Platform Categories',
-    checked: exportAutoCategory,
-    onChange: (val) => {
-      exportAutoCategory = val;
-    }
-  });
-  cleanupFns.push(() => autoCatSwitch.destroy());
-
-  const countryInput = container.querySelector('#resCountryInput');
-  countryInput?.addEventListener('input', () => {
-    country123rf = countryInput.value.trim() || 'ID';
-  });
-
-  function resolveAdobeLabel(catId) {
-    const found = ADOBE_CATEGORIES.find((entry) => entry.value === String(catId || ''));
-    return found ? found.label : catId || '-';
+    return filtered;
   }
 
-  function getSelectedJob() {
-    const jobs = store.getState().jobs || [];
-    return jobs.find((entry) => entry.id === selectedJobId) || null;
+  async function refreshExportsOnly(jobId) {
+    if (!jobId) {
+      store.patchResults({ exports: [] });
+      return;
+    }
+    const state = store.getState();
+    const job = (state.jobs || []).find((j) => j.id === jobId) || state.activeJob;
+    const outputDir = getExportDir(state, job);
+    try {
+      const expRes = await api.getJobExports(jobId, outputDir);
+      if (store.getState().results.selectedJobId === jobId || getSelectedJob(store.getState())?.id === jobId) {
+        store.patchResults({ exports: expRes?.files || [] });
+      }
+    } catch {
+      // Non-fatal while browsing
+    }
   }
 
-  function renderTable() {
-    const tbody = container.querySelector('#resItemsTbody');
-    const badge = container.querySelector('#resItemsTotalBadge');
-    const deleteBtn = container.querySelector('#resDeleteJobBtn');
-    const openOutBtn = container.querySelector('#resOpenOutputBtn');
-    const exportBtn = container.querySelector('#resExportBtn');
-
-    const selectedJob = getSelectedJob();
-    const jobLocked = isActiveJobStatus(selectedJob?.status);
-    if (deleteBtn) {
-      deleteBtn.disabled = !selectedJob || jobLocked;
-    }
-    if (openOutBtn) {
-      openOutBtn.disabled = !selectedJob?.output_dir;
-    }
-    if (exportBtn) {
-      exportBtn.disabled = !selectedJob || selectedPlatforms.size === 0;
-    }
-
-    if (badge) {
-      badge.textContent = `${totalItems} assets`;
-    }
-    if (!tbody) {
+  async function loadJobData(jobId) {
+    if (!jobId) {
+      store.patchResults({ items: [], total: 0, exports: [] });
       return;
     }
-    if (!selectedJobId) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Select a completed or queued job to inspect items.</td></tr>`;
+    const state = store.getState();
+    const job = (state.jobs || []).find((j) => j.id === jobId) || state.activeJob;
+    const outputDir = getExportDir(state, job);
+    try {
+      const [itemsRes, expRes] = await Promise.all([
+        api.listJobItems(jobId, { limit: 200, offset: 0 }),
+        api.getJobExports(jobId, outputDir).catch(() => ({ files: [] }))
+      ]);
+      const items = itemsRes?.items || [];
+      store.patchResults({
+        selectedJobId: jobId,
+        items,
+        total: itemsRes?.total ?? items.length,
+        exports: expRes?.files || [],
+        selectedItemIds: []
+      });
+      lastGridRenderKey = '';
+      lastCsvTableKey = '';
+    } catch (err) {
+      showToast(err?.detail || err?.message || 'Failed to load job results', 'error');
+    }
+  }
+
+  function applyUpdatedItemToStore(updatedItem) {
+    if (!updatedItem) {
       return;
     }
-    if (items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No assets matched the current filter criteria.</td></tr>`;
+    const curState = store.getState();
+    const nextResultsItems = (curState.results?.items || []).map((entry) =>
+      entry.id === updatedItem.id ? { ...entry, ...updatedItem } : entry
+    );
+    store.patchResults({ items: nextResultsItems });
+    if (curState.activeJob && curState.activeJob.id === updatedItem.job_id) {
+      const nextActiveItems = (curState.activeItems || []).map((entry) =>
+        entry.id === updatedItem.id ? { ...entry, ...updatedItem } : entry
+      );
+      store.setActiveJob(curState.activeJob, nextActiveItems);
+    }
+    lastGridRenderKey = '';
+    lastCsvTableKey = '';
+    void refreshExportsOnly(updatedItem.job_id || getSelectedJob(store.getState())?.id);
+  }
+
+  function openEditorModalForItem(item) {
+    if (!item) {
+      return;
+    }
+    const cur = store.getState();
+    const job = getSelectedJob(cur);
+    const jobLocked = isJobExecuting(job);
+    openItemDetailModal({
+      item,
+      settings: cur.settings || {},
+      api,
+      thumbnailLoader,
+      jobLocked,
+      onSaved: (updated) => {
+        applyUpdatedItemToStore(updated);
+      }
+    });
+  }
+
+  function syncSelectionUi() {
+    const selectedSet = new Set(store.getState().results?.selectedItemIds || []);
+    container.querySelectorAll('#resGalleryViewHost [data-item-id]').forEach((el) => {
+      const id = Number(el.dataset.itemId);
+      el.classList.toggle('is-selected', selectedSet.has(id));
+    });
+  }
+
+  function handleGallerySelection(itemId, idx, filtered, evt) {
+    const current = [...(store.getState().results?.selectedItemIds || [])];
+    if (evt.shiftKey && lastAnchorIndex >= 0 && lastAnchorIndex < filtered.length) {
+      const start = Math.min(lastAnchorIndex, idx);
+      const end = Math.max(lastAnchorIndex, idx);
+      const rangeIds = filtered.slice(start, end + 1).map((it) => it.id);
+      const nextSet = evt.ctrlKey || evt.metaKey ? new Set([...current, ...rangeIds]) : new Set(rangeIds);
+      store.patchResults({ selectedItemIds: [...nextSet], focusItemId: itemId });
+    } else if (evt.ctrlKey || evt.metaKey) {
+      const nextSet = new Set(current);
+      if (nextSet.has(itemId)) {
+        nextSet.delete(itemId);
+      } else {
+        nextSet.add(itemId);
+      }
+      store.patchResults({ selectedItemIds: [...nextSet], focusItemId: itemId });
+      lastAnchorIndex = idx;
+    } else {
+      store.patchResults({ selectedItemIds: [itemId], focusItemId: itemId });
+      lastAnchorIndex = idx;
+    }
+    syncSelectionUi();
+  }
+
+  async function saveInlineField(item, fieldName, rawValue) {
+    const job = getSelectedJob(store.getState());
+    if (isJobExecuting(job)) {
+      showToast('Stop the active job before editing metadata', 'warning');
+      return;
+    }
+    const body = { re_embed_exif: false };
+    if (fieldName === 'keywords') {
+      body.keywords = parseKeywordsText(rawValue);
+    } else {
+      body[fieldName] = String(rawValue ?? '').trim();
+    }
+    try {
+      const updated = await api.patchAsset(item.id, body);
+      applyUpdatedItemToStore(updated);
+      showToast(`Saved ${item.filename || 'item'} to SQLite`, 'success');
+    } catch (err) {
+      showToast(err?.detail || err?.message || 'Failed to update metadata', 'error');
+      lastCsvTableKey = '';
+      renderAll(store.getState());
+    }
+  }
+
+  async function runCsvExport() {
+    const state = store.getState();
+    const job = getSelectedJob(state);
+    if (!job) {
+      return;
+    }
+    const selectedPlatforms = state.results?.selectedPlatforms || [];
+    if (selectedPlatforms.length === 0) {
+      showToast('Select at least one platform to export', 'warning');
+      return;
+    }
+    if (isJobExecuting(job)) {
+      showToast('Wait for active job to finish before exporting CSVs', 'warning');
+      return;
+    }
+    const outputDir = getExportDir(state, job);
+    isExporting = true;
+    renderCsvPanel(store.getState());
+    try {
+      const res = await api.exportJobCsvs(job.id, {
+        output_dir: outputDir,
+        platforms: selectedPlatforms
+      });
+      const exportedCount = Object.keys(res?.exported_files || {}).length;
+      store.patch({ lastCsvExport: res });
+      await refreshExportsOnly(job.id);
+      if (Array.isArray(res?.failed_platforms) && res.failed_platforms.length > 0) {
+        showToast(`Exported ${exportedCount} CSV(s); failed: ${res.failed_platforms.join(', ')}`, 'warning');
+      } else {
+        showToast(`Exported ${exportedCount} platform CSV file(s)`, 'success');
+      }
+    } catch (err) {
+      if (err?.status === 423 || err?.code === 'CSV_FILE_LOCKED') {
+        openCsvLockModal({
+          lockedFiles: err?.payload?.locked_files || [],
+          message: err?.detail || err?.message,
+          onRetry: async () => {
+            await runCsvExport();
+          }
+        });
+      } else {
+        showToast(err?.detail || err?.message || 'CSV export failed', 'error');
+      }
+    } finally {
+      isExporting = false;
+      renderCsvPanel(store.getState());
+    }
+  }
+
+  function hydrateGalleryThumbnails(items, size) {
+    if (typeof thumbnailLoader?.loadAsset !== 'function') {
+      return;
+    }
+    for (const item of items) {
+      if (!item?.id) {
+        continue;
+      }
+      const box = container.querySelector(`[data-res-thumb-id="${item.id}"]`);
+      if (!box) {
+        continue;
+      }
+      void thumbnailLoader.loadAsset(item.id, size).then((url) => {
+        if (!url || !box.isConnected) {
+          return;
+        }
+        const existingImg = box.querySelector('img');
+        if (!existingImg || existingImg.src !== url) {
+          box.innerHTML = `<img src="${url}" alt="${escapeHtml(item.filename || '')}" />`;
+        }
+      });
+    }
+  }
+
+  function renderGalleryView(state, job, filtered) {
+    const host = container.querySelector('#resGalleryViewHost');
+    if (!host) {
+      return;
+    }
+    const activeTab = state.results?.activeTab || 'gallery';
+    if (activeTab !== 'gallery') {
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+
+    const viewMode = state.results?.viewMode || 'grid';
+    const focusId = state.results?.focusItemId;
+    const renderKey = [
+      job?.id || 'none',
+      viewMode,
+      focusId || 'nofocus',
+      filtered.map((it) => `${it.id}:${it.status}:${it.exif_status}:${it.title || ''}:${(it.keywords || []).length}`).join('|')
+    ].join('::');
+
+    if (renderKey === lastGridRenderKey) {
+      syncSelectionUi();
+      return;
+    }
+    lastGridRenderKey = renderKey;
+
+    if (!job) {
+      host.innerHTML = `<div class="empty-state" style="margin-top:48px;">No processed jobs yet. Stage media in Workspace to generate metadata.</div>`;
+      return;
+    }
+    if (filtered.length === 0) {
+      host.innerHTML = `<div class="empty-state" style="margin-top:48px;">No assets match the current job filters.</div>`;
       return;
     }
 
-    tbody.innerHTML = items
-      .map((item, idx) => {
-        const st = normalizeStatusBadge(item.status);
-        const exifTone = item.exif_status === 'written' ? 'green' : item.exif_status === 'failed' ? 'red' : 'neutral';
-        const kwCount = Array.isArray(item.keywords) ? item.keywords.length : 0;
-        const cats = [
-          item.adobe_category_id ? `AS:${resolveAdobeLabel(item.adobe_category_id)}` : '',
-          item.shutterstock_category ? `SS:${item.shutterstock_category}` : ''
-        ]
-          .filter(Boolean)
-          .join(' | ');
+    const selectedSet = new Set(state.results?.selectedItemIds || []);
+
+    if (viewMode === 'list') {
+      host.innerHTML = `
+        <div style="padding:14px 16px;">
+          <div class="card items-table-card" style="min-height:0;">
+            <div class="items-table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:58px;">Preview</th>
+                    <th>Filename</th>
+                    <th>Title</th>
+                    <th style="width:90px;">Keywords</th>
+                    <th style="width:150px;">Status</th>
+                    <th style="width:90px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered
+                    .map((item, idx) => {
+                      const stBadge = normalizeStatusBadge(item.status);
+                      const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
+                      const selectedClass = selectedSet.has(item.id) ? 'is-selected' : '';
+                      const focusedClass = focusId === item.id ? 'is-focused' : '';
+                      return `
+                        <tr class="${selectedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}">
+                          <td>
+                            <div class="studio-thumb" data-res-thumb-id="${item.id}">
+                              ${getMediaPlaceholderIcon(item.media_type)}
+                            </div>
+                          </td>
+                          <td>
+                            <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(item.filename || '')}</div>
+                            <div class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(item.media_type || '')} · ${escapeHtml(formatByteSize(item.size_bytes))}</div>
+                          </td>
+                          <td class="truncate-cell">${escapeHtml(item.title || '-')}</td>
+                          <td class="mono tabular-nums">${Array.isArray(item.keywords) ? item.keywords.length : 0}</td>
+                          <td>
+                            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                              <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
+                              <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}">Edit</button>
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      host.innerHTML = `
+        <div class="gallery-grid">
+          ${filtered
+            .map((item, idx) => {
+              const stBadge = normalizeStatusBadge(item.status);
+              const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
+              const kwCount = Array.isArray(item.keywords) ? item.keywords.length : 0;
+              const selectedClass = selectedSet.has(item.id) ? 'is-selected' : '';
+              const focusedClass = focusId === item.id ? 'is-focused' : '';
+              return `
+                <div class="gallery-card ${selectedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}" tabindex="0">
+                  <div class="gallery-thumb" data-res-thumb-id="${item.id}">
+                    ${getMediaPlaceholderIcon(item.media_type)}
+                  </div>
+                  <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
+                  <div class="gallery-card-subtitle">${escapeHtml(item.title || item.description || 'No generated title')}</div>
+                  <div class="gallery-card-footer">
+                    <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
+                    <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
+                    <span class="badge badge--neutral tabular-nums">${kwCount} kw</span>
+                    <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}" style="margin-left:auto;">Edit</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+    }
+
+    host.querySelectorAll('[data-item-id]').forEach((el) => {
+      const itemId = Number(el.dataset.itemId);
+      const idx = Number(el.dataset.idx);
+      const item = filtered[idx];
+      el.addEventListener('click', (evt) => {
+        if (evt.target.closest('[data-edit-item-id]')) {
+          return;
+        }
+        handleGallerySelection(itemId, idx, filtered, evt);
+      });
+      el.addEventListener('dblclick', (evt) => {
+        if (evt.target.closest('button')) {
+          return;
+        }
+        openEditorModalForItem(item);
+      });
+    });
+
+    host.querySelectorAll('[data-edit-item-id]').forEach((btn) => {
+      btn.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        const id = Number(btn.dataset.editItemId);
+        const item = filtered.find((it) => it.id === id);
+        openEditorModalForItem(item);
+      });
+    });
+
+    if (focusId && scrolledFocusId !== focusId) {
+      const focusedEl = host.querySelector(`[data-item-id="${focusId}"]`);
+      if (focusedEl && typeof focusedEl.scrollIntoView === 'function') {
+        scrolledFocusId = focusId;
+        focusedEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    hydrateGalleryThumbnails(filtered, viewMode === 'grid' ? 320 : 120);
+  }
+
+  function renderCsvTable(state, job, filtered) {
+    const csvHost = container.querySelector('#resCsvViewHost');
+    if (!csvHost) {
+      return;
+    }
+    if ((state.results?.activeTab || 'gallery') !== 'csv') {
+      csvHost.hidden = true;
+      return;
+    }
+    csvHost.hidden = false;
+
+    const platformId = state.results?.csvPlatform || 'adobe_stock';
+    const cols = getPlatformColumns(platformId);
+    const countPill = container.querySelector('#resCsvItemCount');
+    if (countPill) {
+      countPill.textContent = `${filtered.length} items`;
+    }
+
+    const tableKey = [
+      job?.id || 'none',
+      platformId,
+      state.settings?.country_123rf || 'ID',
+      filtered.map((it) => `${it.id}:${it.title || ''}:${it.description || ''}:${(it.keywords || []).join(',')}:${it.adobe_category_id || ''}:${it.shutterstock_category || ''}`).join('|')
+    ].join('::');
+
+    if (tableKey === lastCsvTableKey) {
+      return;
+    }
+    lastCsvTableKey = tableKey;
+
+    const thead = container.querySelector('#resCsvThead');
+    const tbody = container.querySelector('#resCsvTbody');
+    if (!thead || !tbody) {
+      return;
+    }
+
+    thead.innerHTML = `
+      <tr>
+        <th style="width:160px;">Filename</th>
+        ${cols.showTitle ? '<th>Title</th>' : ''}
+        ${cols.showDesc ? '<th>Description</th>' : ''}
+        ${cols.showKeywords ? '<th>Keywords</th>' : ''}
+        <th style="width:130px;">${escapeHtml(cols.catLabel)}</th>
+        <th style="width:74px;">Studio</th>
+      </tr>
+    `;
+
+    if (!job || filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state">No rows available for CSV preview.</div></td></tr>`;
+      return;
+    }
+
+    const jobLocked = isJobExecuting(job);
+
+    tbody.innerHTML = filtered
+      .map((item) => {
+        const kwText = Array.isArray(item.keywords) ? item.keywords.join(', ') : item.keywords_text || '';
+        let catCellHtml = '';
+        if (cols.catField === 'adobe_category_id') {
+          catCellHtml = `<input type="text" class="csv-cell-input mono" data-csv-field="adobe_category_id" data-item-id="${item.id}" value="${escapeHtml(item.adobe_category_id || '')}" placeholder="1..21" ${jobLocked ? 'disabled' : ''} />`;
+        } else if (cols.catField === 'shutterstock_category') {
+          catCellHtml = `<input type="text" class="csv-cell-input" data-csv-field="shutterstock_category" data-item-id="${item.id}" value="${escapeHtml(item.shutterstock_category || '')}" placeholder="Category" ${jobLocked ? 'disabled' : ''} />`;
+        } else if (cols.catField === 'country_123rf') {
+          catCellHtml = `<span class="badge badge--neutral mono">${escapeHtml(state.settings?.country_123rf || 'ID')}</span>`;
+        } else if (cols.catField === 'license_vecteezy') {
+          catCellHtml = `<span class="badge badge--neutral">Pro</span>`;
+        } else {
+          catCellHtml = `<span class="badge badge--neutral">Editorial/AI</span>`;
+        }
+
         return `
-          <tr data-res-index="${idx}">
-            <td class="mono">${escapeHtml(item.filename)}</td>
-            <td><span class="badge badge--neutral">${escapeHtml(item.media_type || '-')}</span></td>
-            <td><span class="badge badge--${st.tone}">${escapeHtml(st.label)}</span></td>
-            <td><span class="badge badge--${exifTone}">${escapeHtml(item.exif_status || '-')}</span></td>
-            <td class="truncate-cell">${escapeHtml(item.title || item.error_message || '-')}</td>
-            <td class="mono">${kwCount}</td>
-            <td class="truncate-cell">${escapeHtml(cats || '-')}</td>
+          <tr data-csv-row-id="${item.id}">
+            <td>
+              <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(item.filename || '')}</div>
+              <div class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(item.media_type || '')}</div>
+            </td>
+            ${
+              cols.showTitle
+                ? `<td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${jobLocked ? 'disabled' : ''} /></td>`
+                : ''
+            }
+            ${
+              cols.showDesc
+                ? `<td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${jobLocked ? 'disabled' : ''} /></td>`
+                : ''
+            }
+            ${
+              cols.showKeywords
+                ? `<td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${jobLocked ? 'disabled' : ''} /></td>`
+                : ''
+            }
+            <td>${catCellHtml}</td>
+            <td>
+              <button type="button" class="btn btn--sm" data-csv-open-modal="${item.id}">Edit</button>
+            </td>
           </tr>
         `;
       })
       .join('');
 
-    tbody.querySelectorAll('tr[data-res-index]').forEach((row) => {
-      row.addEventListener('click', () => {
-        const idx = Number(row.dataset.resIndex);
-        const item = items[idx];
-        const job = getSelectedJob();
-        if (!item) {
-          return;
+    tbody.querySelectorAll('[data-csv-field]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const itemId = Number(input.dataset.itemId);
+        const field = input.dataset.csvField;
+        const item = (store.getState().results?.items || []).find((it) => it.id === itemId);
+        if (item) {
+          void saveInlineField(item, field, input.value);
         }
-        openItemDetailModal({
-          item,
-          jobLocked: isActiveJobStatus(job?.status),
-          onSave: async (itemId, payload) => {
-            const updated = await api.patchAsset(itemId, payload);
-            items = items.map((entry) => (entry.id === itemId ? updated : entry));
-            store.patchResults({ items });
-            renderTable();
-          }
-        });
+      });
+      input.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Enter') {
+          input.blur();
+        }
+      });
+    });
+
+    tbody.querySelectorAll('[data-csv-open-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const itemId = Number(btn.dataset.csvOpenModal);
+        const item = (store.getState().results?.items || []).find((it) => it.id === itemId);
+        openEditorModalForItem(item);
       });
     });
   }
 
-  function renderPlatformsPanel() {
-    const host = container.querySelector('#resPlatformsHost');
-    const badge = container.querySelector('#resSelectedPlatformsBadge');
-    const outcomeHost = container.querySelector('#resExportOutcomeHost');
+  function renderCsvPanel(state) {
+    const listHost = container.querySelector('#resPlatformList');
+    const outInput = container.querySelector('#resCsvOutInput');
+    const exportBtn = container.querySelector('#resExportCsvBtn');
+    const job = getSelectedJob(state);
+    const exportDir = getExportDir(state, job);
 
-    if (badge) {
-      badge.textContent = `${selectedPlatforms.size}/${EXPORT_PLATFORMS.length}`;
+    if (outInput) {
+      outInput.value = exportDir;
     }
 
-    if (host) {
-      host.innerHTML = EXPORT_PLATFORMS.map((plat) => {
-        const fileInfo = exportFiles.find((entry) => entry.platform === plat.id);
-        const exists = Boolean(fileInfo?.exists);
-        const statusHtml = exists
-          ? `<span class="badge badge--green">${formatByteSize(fileInfo.size_bytes)}</span>`
-          : `<span class="badge badge--neutral">Not exported</span>`;
-        const revealBtn = exists && fileInfo?.path
-          ? `<button type="button" class="btn btn--ghost btn--sm res-reveal-csv" data-path="${escapeHtml(fileInfo.path)}" title="Reveal in Folder">${renderIcon('folderOpen')}</button>`
-          : '';
+    const selectedPlatforms = new Set(state.results?.selectedPlatforms || state.settings?.csv_export_platforms || []);
+    const exportsMap = new Map((state.results?.exports || []).map((f) => [f.platform, f]));
+
+    if (listHost) {
+      listHost.innerHTML = EXPORT_PLATFORMS.map((plat) => {
+        const active = selectedPlatforms.has(plat.id);
+        const fileStatus = exportsMap.get(plat.id);
+        let statusPill = `<span class="badge badge--neutral">Not Exported</span>`;
+        if (fileStatus?.needs_reexport) {
+          statusPill = `<span class="badge badge--amber">Needs Re-export</span>`;
+        } else if (fileStatus?.exists) {
+          statusPill = `<span class="badge badge--green tabular-nums">${escapeHtml(formatByteSize(fileStatus.size_bytes))}</span>`;
+        }
+
         return `
-          <div class="csv-platform-row">
-            <label class="csv-platform-check">
-              <input type="checkbox" class="res-platform-checkbox" data-platform="${plat.id}" ${selectedPlatforms.has(plat.id) ? 'checked' : ''} />
-              <div style="display:flex;flex-direction:column;">
-                <span style="font-size:12px;font-weight:500;">${escapeHtml(plat.label)}</span>
+          <div class="platform-toggle-card ${active ? 'is-active' : ''}" data-platform-card="${plat.id}">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              <input type="checkbox" class="rj-checkbox" data-platform-check="${plat.id}" ${active ? 'checked' : ''} />
+              <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+                <span style="font-size:12px;font-weight:600;color:var(--text-primary);">${escapeHtml(plat.label)}</span>
                 <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(plat.filename)}</span>
               </div>
-            </label>
-            <div style="display:flex;align-items:center;gap:4px;">
-              ${statusHtml}
-              ${revealBtn}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              ${statusPill}
+              ${
+                fileStatus?.exists && fileStatus?.path
+                  ? `<button type="button" class="btn btn--sm" data-reveal-csv="${escapeHtml(fileStatus.path)}" title="Reveal in folder">${renderIcon('folderOpen')}</button>`
+                  : ''
+              }
             </div>
           </div>
         `;
       }).join('');
 
-      host.querySelectorAll('.res-platform-checkbox').forEach((chk) => {
-        chk.addEventListener('change', () => {
-          const plat = chk.dataset.platform;
-          if (!plat) {
+      listHost.querySelectorAll('[data-platform-card]').forEach((card) => {
+        const platId = card.dataset.platformCard;
+        const checkbox = card.querySelector('[data-platform-check]');
+
+        const togglePlatform = () => {
+          const cur = new Set(store.getState().results?.selectedPlatforms || []);
+          if (cur.has(platId)) {
+            cur.delete(platId);
+          } else {
+            cur.add(platId);
+          }
+          const nextList = EXPORT_PLATFORMS.map((p) => p.id).filter((id) => cur.has(id));
+          store.patchResults({ selectedPlatforms: nextList });
+          if (autosave) {
+            void autosave.queuePatch({ csv_export_platforms: nextList }, { immediate: true });
+          }
+        };
+
+        card.addEventListener('click', (evt) => {
+          if (evt.target.closest('[data-reveal-csv]') || evt.target === checkbox) {
             return;
           }
-          if (chk.checked) {
-            selectedPlatforms.add(plat);
-          } else {
-            selectedPlatforms.delete(plat);
-          }
-          store.patchResults({ selectedPlatforms: Array.from(selectedPlatforms) });
-          renderPlatformsPanel();
-          renderTable();
+          togglePlatform();
+        });
+        checkbox?.addEventListener('change', () => {
+          togglePlatform();
         });
       });
 
-      host.querySelectorAll('.res-reveal-csv').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const targetPath = btn.dataset.path;
-          if (targetPath) {
-            void globalThis.window?.rjMeta?.showItemInFolder?.(targetPath);
+      listHost.querySelectorAll('[data-reveal-csv]').forEach((btn) => {
+        btn.addEventListener('click', (evt) => {
+          evt.stopPropagation();
+          const p = btn.dataset.revealCsv;
+          if (p && window.rjMeta?.showItemInFolder) {
+            void window.rjMeta.showItemInFolder(p);
           }
         });
       });
     }
 
-    if (outcomeHost) {
-      if (exportErrorMsg) {
-        outcomeHost.innerHTML = `<div class="banner banner--danger" id="resExportErrorBanner">${renderIcon('xCircle')}<span>${escapeHtml(exportErrorMsg)}</span></div>`;
-      } else if (exportSuccessMsg) {
-        outcomeHost.innerHTML = `<div class="banner banner--success" id="resExportSuccessBanner">${renderIcon('checkCircle')}<span>${escapeHtml(exportSuccessMsg)}</span></div>`;
+    if (exportBtn) {
+      exportBtn.disabled =
+        isExporting ||
+        !job ||
+        selectedPlatforms.size === 0 ||
+        isJobExecuting(job);
+    }
+  }
+
+  function renderFooterAndTopbar(state, job, filtered) {
+    const activeTab = state.results?.activeTab || 'gallery';
+    const galleryBtn = container.querySelector('#resTabGalleryBtn');
+    const csvBtn = container.querySelector('#resTabCsvBtn');
+    galleryBtn?.classList.toggle('is-active', activeTab === 'gallery');
+    csvBtn?.classList.toggle('is-active', activeTab === 'csv');
+
+    const statusHost = container.querySelector('#resStatusHost');
+    const mediaHost = container.querySelector('#resMediaHost');
+    const sortHost = container.querySelector('#resSortHost');
+    const viewModeHost = container.querySelector('#resViewModeHost');
+    const deleteJobBtn = container.querySelector('#resDeleteJobBtn');
+    if (statusHost) {
+      statusHost.hidden = activeTab !== 'gallery';
+    }
+    if (mediaHost) {
+      mediaHost.hidden = activeTab !== 'gallery';
+    }
+    if (sortHost) {
+      sortHost.hidden = activeTab !== 'gallery';
+    }
+    if (viewModeHost) {
+      viewModeHost.hidden = activeTab !== 'gallery';
+    }
+    if (deleteJobBtn) {
+      deleteJobBtn.hidden = activeTab !== 'gallery';
+      deleteJobBtn.disabled = !job || isJobExecuting(job);
+    }
+
+    const exports = state.results?.exports || [];
+    const dirtyCount = exports.filter((f) => f.needs_reexport).length;
+    const topBadgeHost = container.querySelector('#resTopbarBadgeHost');
+    if (topBadgeHost) {
+      topBadgeHost.innerHTML =
+        dirtyCount > 0
+          ? `<span class="badge badge--amber tabular-nums">${dirtyCount} Needs Re-export</span>`
+          : '';
+    }
+
+    const summaryEl = container.querySelector('#resFooterSummary');
+    const badgesEl = container.querySelector('#resFooterBadges');
+    const actionsEl = container.querySelector('#resFooterActions');
+
+    const totalItems = (state.results?.items || []).length;
+    const exifEmbeddedCount = (state.results?.items || []).filter((it) => it.exif_status === 'exif_ok').length;
+    const selectedCount = (state.results?.selectedItemIds || []).length;
+
+    if (summaryEl) {
+      if (!job) {
+        summaryEl.textContent = 'No persisted job selected';
       } else {
-        outcomeHost.innerHTML = '';
+        summaryEl.textContent = `Job #${job.id} · Showing ${filtered.length} / ${totalItems} items · ${exifEmbeddedCount} EXIF embedded${selectedCount > 0 ? ` · ${selectedCount} selected` : ''}`;
       }
     }
-  }
 
-  async function loadJobItemsOnly() {
-    if (!selectedJobId) {
-      items = [];
-      totalItems = 0;
-      renderTable();
-      return;
-    }
-    try {
-      const res = await api.listJobItems(selectedJobId, {
-        search: searchFilter,
-        status: statusFilter,
-        media_type: mediaFilter,
-        limit: 200,
-        offset: 0
-      });
-      items = res?.items || [];
-      totalItems = res?.total ?? items.length;
-      store.patchResults({ items, total: totalItems });
-      renderTable();
-    } catch (err) {
-      showToast(err?.detail || err?.message || 'Failed to load job items', 'error');
-    }
-  }
-
-  async function loadJobExportsOnly() {
-    if (!selectedJobId) {
-      exportFiles = [];
-      renderPlatformsPanel();
-      return;
-    }
-    try {
-      const job = getSelectedJob();
-      const res = await api.getJobExports(selectedJobId, job?.output_dir || '');
-      exportFiles = res?.files || [];
-      store.patchResults({ exports: exportFiles });
-      renderPlatformsPanel();
-    } catch {
-      exportFiles = [];
-      renderPlatformsPanel();
-    }
-  }
-
-  async function loadSelectedJobData() {
-    exportErrorMsg = '';
-    exportSuccessMsg = '';
-    await Promise.all([loadJobItemsOnly(), loadJobExportsOnly()]);
-  }
-
-  async function refreshJobsAndData() {
-    try {
-      const jobsRes = await api.listJobs({ limit: 50, offset: 0 });
-      const jobs = jobsRes?.jobs || [];
-      store.patch({ jobs });
-      if (!selectedJobId || !jobs.some((j) => j.id === selectedJobId)) {
-        selectedJobId = jobs[0]?.id ?? null;
-        store.patchResults({ selectedJobId });
+    if (badgesEl) {
+      const parts = [];
+      if (job) {
+        const badge = normalizeStatusBadge(job.status);
+        parts.push(`<span class="status-dot-badge status-dot-badge--${badge.tone}">${escapeHtml(badge.label)}</span>`);
       }
-      jobSelect.setItems(buildJobOptions(), false);
-      jobSelect.setValue(selectedJobId ? String(selectedJobId) : '', true);
-      await loadSelectedJobData();
-    } catch (err) {
-      showToast(err?.detail || err?.message || 'Failed to refresh jobs list', 'error');
-    }
-  }
-
-  container.querySelector('#resSearchInput')?.addEventListener('input', (evt) => {
-    searchFilter = evt.target.value.trim();
-    store.patchResults({ filters: { search: searchFilter, status: statusFilter, media_type: mediaFilter } });
-    if (searchDebounce) {
-      clearTimeout(searchDebounce);
-    }
-    searchDebounce = setTimeout(() => {
-      void loadJobItemsOnly();
-    }, 200);
-  });
-
-  container.querySelector('#resRefreshBtn')?.addEventListener('click', () => {
-    void refreshJobsAndData();
-  });
-
-  container.querySelector('#resOpenOutputBtn')?.addEventListener('click', () => {
-    const job = getSelectedJob();
-    if (job?.output_dir) {
-      void globalThis.window?.rjMeta?.openPath?.(job.output_dir);
-    }
-  });
-
-  container.querySelector('#resDeleteJobBtn')?.addEventListener('click', async () => {
-    const job = getSelectedJob();
-    if (!job) {
-      return;
-    }
-    try {
-      await api.deleteJob(job.id);
-      if (store.getState().activeJob?.id === job.id) {
-        store.setActiveJob(null, []);
+      if (dirtyCount > 0) {
+        parts.push(`<span class="badge badge--amber">${dirtyCount} stale CSV</span>`);
       }
-      selectedJobId = null;
-      showToast(`Deleted job #${job.id}`, 'success');
-      await refreshJobsAndData();
-    } catch (err) {
-      showToast(err?.detail || err?.message || 'Unable to delete job', 'error');
+      badgesEl.innerHTML = parts.join('');
     }
-  });
 
-  container.querySelector('#resExportBtn')?.addEventListener('click', async () => {
-    if (!selectedJobId || selectedPlatforms.size === 0) {
-      return;
-    }
-    exportErrorMsg = '';
-    exportSuccessMsg = '';
-    renderPlatformsPanel();
-    const job = getSelectedJob();
-    try {
-      const res = await api.exportJobCsvs(selectedJobId, {
-        output_dir: job?.output_dir || undefined,
-        platforms: Array.from(selectedPlatforms),
-        auto_category: exportAutoCategory,
-        country_123rf: country123rf
-      });
-      if (res.failed_platforms?.length > 0 || res.ok === false) {
-        const failedDetails = (res.failed_platforms || [])
-          .map((plat) => `${plat}: ${res.outcomes?.[plat]?.error || 'Write failed'}`)
-          .join('; ');
-        exportErrorMsg = failedDetails || 'One or more platform CSV exports failed';
-        showToast(exportErrorMsg, 'error');
+    if (actionsEl) {
+      if (activeTab === 'gallery') {
+        const singleSelected =
+          selectedCount === 1
+            ? (state.results?.items || []).find((it) => it.id === state.results.selectedItemIds[0])
+            : null;
+        actionsEl.innerHTML = `
+          ${
+            singleSelected
+              ? `<button type="button" class="btn btn--sm" id="resFooterEditBtn">${renderIcon('sliders')}<span>Edit Item</span></button>`
+              : ''
+          }
+          <button type="button" class="btn rj-btn-primary btn--sm" id="resFooterGoCsvBtn">
+            ${renderIcon('table')}<span>CSV &amp; Export</span>
+          </button>
+        `;
+        actionsEl.querySelector('#resFooterEditBtn')?.addEventListener('click', () => {
+          openEditorModalForItem(singleSelected);
+        });
+        actionsEl.querySelector('#resFooterGoCsvBtn')?.addEventListener('click', () => {
+          store.patchResults({ activeTab: 'csv' });
+        });
       } else {
-        exportSuccessMsg = `Exported ${res.exported_files?.length ?? 0} CSV file(s) to ${res.output_dir}`;
-        showToast(exportSuccessMsg, 'success');
+        actionsEl.innerHTML = `
+          <button type="button" class="btn rj-btn-primary btn--sm" id="resFooterExportBtn" ${!job || isExporting || isJobExecuting(job) ? 'disabled' : ''}>
+            ${renderIcon('upload')}<span>Export / Re-export CSVs</span>
+          </button>
+        `;
+        actionsEl.querySelector('#resFooterExportBtn')?.addEventListener('click', () => {
+          void runCsvExport();
+        });
       }
-      await loadJobExportsOnly();
-    } catch (err) {
-      exportErrorMsg = err?.detail || err?.message || 'CSV export failed';
-      renderPlatformsPanel();
-      showToast(exportErrorMsg, 'error');
     }
-  });
-
-  const unsubscribe = store.subscribe((nextState) => {
-    jobSelect.setItems(
-      (nextState.jobs || []).map((job) => ({
-        value: String(job.id),
-        label: `#${job.id} ${job.label || job.job_uid || ''}`.trim(),
-        meta: `${job.status} (${job.completed_items ?? 0}/${job.total_items ?? 0})`
-      })),
-      true
-    );
-  });
-  cleanupFns.push(unsubscribe);
-  cleanupFns.push(() => {
-    if (searchDebounce) {
-      clearTimeout(searchDebounce);
-    }
-  });
-
-  renderTable();
-  renderPlatformsPanel();
-  if (selectedJobId) {
-    void loadSelectedJobData();
-  } else {
-    void refreshJobsAndData();
   }
+
+  const jobSelect = new CustomSelect(container.querySelector('#resJobSelectHost'), {
+    id: 'resJobSelect',
+    items: [],
+    value: '',
+    placeholder: 'Select job...',
+    searchable: true,
+    onChange: (nextVal) => {
+      const id = Number(nextVal);
+      if (id) {
+        customExportDir = '';
+        store.patchResults({ selectedJobId: id, focusItemId: null });
+      }
+    }
+  });
+  cleanupFns.push(() => jobSelect.destroy());
+
+  const statusSelect = new CustomSelect(container.querySelector('#resStatusHost'), {
+    id: 'resStatusFilterSelect',
+    items: [
+      { value: '', label: 'All Statuses' },
+      { value: 'completed', label: 'Completed' },
+      { value: 'failed', label: 'Failed' },
+      { value: 'skipped', label: 'Skipped' },
+      { value: 'cancelled', label: 'Cancelled' }
+    ],
+    value: store.getState().results?.filters?.status || '',
+    onChange: (nextVal) => {
+      const filters = { ...(store.getState().results?.filters || {}), status: nextVal };
+      store.patchResults({ filters });
+    }
+  });
+  cleanupFns.push(() => statusSelect.destroy());
+
+  const mediaSelect = new CustomSelect(container.querySelector('#resMediaHost'), {
+    id: 'resMediaFilterSelect',
+    items: [
+      { value: '', label: 'All Media' },
+      { value: 'image', label: 'Image' },
+      { value: 'vector', label: 'Vector' },
+      { value: 'video', label: 'Video' }
+    ],
+    value: store.getState().results?.filters?.media_type || '',
+    onChange: (nextVal) => {
+      const filters = { ...(store.getState().results?.filters || {}), media_type: nextVal };
+      store.patchResults({ filters });
+    }
+  });
+  cleanupFns.push(() => mediaSelect.destroy());
+
+  const sortSelect = new CustomSelect(container.querySelector('#resSortHost'), {
+    id: 'resSortSelect',
+    items: [
+      { value: 'order', label: 'Sort: Order' },
+      { value: 'filename', label: 'Sort: Filename' },
+      { value: 'title_len', label: 'Sort: Title Length' },
+      { value: 'kw_count', label: 'Sort: Keywords' }
+    ],
+    value: store.getState().results?.sortBy || 'order',
+    onChange: (nextVal) => {
+      store.patchResults({ sortBy: nextVal || 'order' });
+    }
+  });
+  cleanupFns.push(() => sortSelect.destroy());
+
+  const viewModeSeg = mountSegmentedControl(container.querySelector('#resViewModeHost'), {
+    id: 'resViewModeSeg',
+    items: [
+      { value: 'grid', label: 'Grid' },
+      { value: 'list', label: 'List' }
+    ],
+    value: store.getState().results?.viewMode || 'grid',
+    onChange: (nextMode) => {
+      store.patchResults({ viewMode: nextMode });
+    }
+  });
+  cleanupFns.push(() => viewModeSeg.destroy());
+
+  const csvPlatformSelect = new CustomSelect(container.querySelector('#resCsvPlatformHost'), {
+    id: 'resCsvPlatformSelect',
+    items: EXPORT_PLATFORMS.map((p) => ({ value: p.id, label: p.label })),
+    value: store.getState().results?.csvPlatform || 'adobe_stock',
+    onChange: (nextPlat) => {
+      store.patchResults({ csvPlatform: nextPlat || 'adobe_stock' });
+    }
+  });
+  cleanupFns.push(() => csvPlatformSelect.destroy());
+
+  container.querySelector('#resTabGalleryBtn')?.addEventListener('click', () => {
+    store.patchResults({ activeTab: 'gallery' });
+  });
+  container.querySelector('#resTabCsvBtn')?.addEventListener('click', () => {
+    store.patchResults({ activeTab: 'csv' });
+  });
+
+  const searchInput = container.querySelector('#resSearchInput');
+  searchInput.value = store.getState().results?.filters?.search || '';
+  searchInput.addEventListener('input', () => {
+    const filters = { ...(store.getState().results?.filters || {}), search: searchInput.value };
+    store.patchResults({ filters });
+  });
+
+  container.querySelector('#resRefreshBtn')?.addEventListener('click', async () => {
+    await refreshAll();
+    const job = getSelectedJob(store.getState());
+    if (job) {
+      await loadJobData(job.id);
+    }
+  });
+
+  container.querySelector('#resOpenOutBtn')?.addEventListener('click', () => {
+    const state = store.getState();
+    const dir = getExportDir(state, getSelectedJob(state));
+    if (dir && window.rjMeta?.openPath) {
+      void window.rjMeta.openPath(dir);
+    }
+  });
+
+  container.querySelector('#resOpenCsvOutBtn')?.addEventListener('click', () => {
+    const state = store.getState();
+    const dir = getExportDir(state, getSelectedJob(state));
+    if (dir && window.rjMeta?.openPath) {
+      void window.rjMeta.openPath(dir);
+    }
+  });
+
+  container.querySelector('#resBrowseCsvOutBtn')?.addEventListener('click', async () => {
+    if (!window.rjMeta?.selectFolder) {
+      return;
+    }
+    const chosen = await window.rjMeta.selectFolder();
+    if (chosen) {
+      customExportDir = chosen;
+      const job = getSelectedJob(store.getState());
+      if (job) {
+        await refreshExportsOnly(job.id);
+      }
+      renderCsvPanel(store.getState());
+    }
+  });
+
+  container.querySelector('#resDeleteJobBtn')?.addEventListener('click', () => {
+    const job = getSelectedJob(store.getState());
+    if (!job || isJobExecuting(job)) {
+      return;
+    }
+    openConfirmDialog({
+      title: `Delete Job #${job.id}?`,
+      message: 'This deletes the SQLite job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
+      tone: 'danger',
+      confirmLabel: 'Delete Job',
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        await api.deleteJob(job.id);
+        const cur = store.getState();
+        const remaining = (cur.jobs || []).filter((j) => j.id !== job.id);
+        const nextId = remaining[0]?.id || null;
+        store.patch({ jobs: remaining });
+        store.patchResults({ selectedJobId: nextId, items: [], total: 0, exports: [], focusItemId: null });
+        lastLoadedJobId = null;
+        if (nextId) {
+          await loadJobData(nextId);
+        }
+        showToast(`Deleted Job #${job.id}`, 'success');
+      }
+    });
+  });
+
+  container.querySelector('#resSelectAllPlatformsBtn')?.addEventListener('click', () => {
+    const current = store.getState().results?.selectedPlatforms || [];
+    const nextList =
+      current.length === EXPORT_PLATFORMS.length ? [] : EXPORT_PLATFORMS.map((p) => p.id);
+    store.patchResults({ selectedPlatforms: nextList });
+    if (autosave) {
+      void autosave.queuePatch({ csv_export_platforms: nextList }, { immediate: true });
+    }
+  });
+
+  container.querySelector('#resExportCsvBtn')?.addEventListener('click', () => {
+    void runCsvExport();
+  });
+
+  function renderAll(state) {
+    const jobs = state.jobs || [];
+    const jobItems = jobs.map((j) => {
+      const labelSource = j.output_dir || j.input_dir || `Job #${j.id}`;
+      const shortName = String(labelSource).split(/[\\/]/).filter(Boolean).pop() || `Job #${j.id}`;
+      return {
+        value: String(j.id),
+        label: `#${j.id} · ${shortName} (${j.completed_items ?? 0}/${j.total_items ?? 0})`
+      };
+    });
+    jobSelect.setItems(jobItems, true);
+
+    const job = getSelectedJob(state);
+    if (job && String(jobSelect.getValue()) !== String(job.id)) {
+      jobSelect.setValue(String(job.id), true);
+    }
+
+    if (job && job.id !== lastLoadedJobId) {
+      lastLoadedJobId = job.id;
+      void loadJobData(job.id);
+    } else if (!job && lastLoadedJobId !== null) {
+      lastLoadedJobId = null;
+    }
+
+    csvPlatformSelect.setValue(state.results?.csvPlatform || 'adobe_stock', true);
+    viewModeSeg.setValue(state.results?.viewMode || 'grid', true);
+
+    const filtered = getFilteredAndSortedItems(state);
+    renderGalleryView(state, job, filtered);
+    renderCsvTable(state, job, filtered);
+    renderCsvPanel(state);
+    renderFooterAndTopbar(state, job, filtered);
+  }
+
+  const unsub = store.subscribe(renderAll);
+  cleanupFns.push(unsub);
+
+  void api.listJobs({ limit: 50, offset: 0 }).then((res) => {
+    if (Array.isArray(res?.jobs)) {
+      const current = store.getState();
+      const nextJobId =
+        current.results?.selectedJobId || current.activeJob?.id || res.jobs[0]?.id || null;
+      store.patch({ jobs: res.jobs });
+      if (nextJobId && nextJobId !== current.results?.selectedJobId) {
+        store.patchResults({ selectedJobId: nextJobId });
+      }
+    }
+  }).catch(() => {});
+
+  renderAll(store.getState());
 
   return () => {
     cleanupFns.forEach((fn) => fn());
