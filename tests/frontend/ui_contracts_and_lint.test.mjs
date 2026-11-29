@@ -89,11 +89,15 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.rc-add-popover\s*\{/);
   assert.match(compCss, /\.custom-select-menu\.is-dropup/);
   assert.match(compCss, /\.custom-select-menu\.is-align-right/);
+  assert.match(compCss, /\.platform-meta-group:has\(\.custom-select\.is-open\)/);
+  assert.match(compCss, /\.modal-dialog--studio\s*\{/);
   assert.match(pagesCss, /\.hud-sidebar-scroll\s*\{/);
   assert.match(pagesCss, /\.hud-empty-state\s*\{/);
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);
   assert.match(pagesCss, /\.item-modal-grid--split\s*\{/);
   assert.match(pagesCss, /\.item-modal-editor-pane\s*\{/);
+  assert.match(pagesCss, /\.platform-meta-three-col\s*\{/);
+  assert.match(pagesCss, /\.csv-pill-btn\s*\{/);
 });
 
 test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {

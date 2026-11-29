@@ -873,3 +873,92 @@ def test_export_output_csv_override_format_filtering_zero_skip_and_platform_meta
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_ws_streams_granular_pipeline_steps_and_size_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        src_dir = tmp_path / "ws_steps_src"
+        out_dir = tmp_path / "ws_steps_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        img_jpg = _make_jpg(src_dir / "alpine.jpg", color=(25, 160, 145))
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/chat/completions"):
+                return httpx.Response(200, json=_chat_ok("Alpine Summit"), request=request)
+            return httpx.Response(404, json={"error": "unexpected"}, request=request)
+
+        queue = get_queue_service()
+        queue._transport = httpx.MockTransport(handler)
+
+        async def fake_embed(file_path: Path, metadata: Any, **kwargs: Any) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=4)
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "api_keys_by_provider": {"OpenAI": ["sk-studio-516-ws"]},
+                    "auto_export_csv": False,
+                },
+            )
+
+            with tc.websocket_connect("/ws/jobs") as ws:
+                hello = ws.receive_json()
+                assert hello["type"] == "connected"
+
+                created = tc.post(
+                    "/api/jobs",
+                    json={
+                        "source_paths": [str(img_jpg)],
+                        "output_dir": str(out_dir),
+                        "auto_start": True,
+                    },
+                )
+                assert created.status_code == 201
+                job_id = created.json()["job"]["id"]
+
+                item_updates: list[dict[str, Any]] = []
+                while True:
+                    evt = ws.receive_json()
+                    if evt.get("type") == "item_update" and evt.get("job_id") == job_id:
+                        item_updates.append(evt)
+                    if evt.get("type") == "job_finished" and evt.get("job_id") == job_id:
+                        break
+
+                running_steps = [
+                    evt.get("pipeline_step")
+                    for evt in item_updates
+                    if evt.get("status") == "running" and evt.get("pipeline_step")
+                ]
+                assert running_steps == [
+                    "prepare_media",
+                    "ai_completion",
+                    "sanitize",
+                    "copy_output",
+                    "embed_exif",
+                ]
+
+                terminal_updates = [
+                    evt for evt in item_updates if evt.get("status") == "completed"
+                ]
+                assert len(terminal_updates) >= 1
+                last_terminal = terminal_updates[-1]
+                assert last_terminal.get("pipeline_step") is None
+                assert last_terminal.get("output_path")
+
+                rest_items = tc.get(f"/api/jobs/{job_id}/items").json()["items"]
+                assert len(rest_items) == 1
+                assert rest_items[0]["size_bytes"] == Path(rest_items[0]["output_path"]).stat().st_size
+                assert rest_items[0]["size_bytes"] > 0
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

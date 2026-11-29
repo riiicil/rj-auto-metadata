@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.15` `[COMPLETE]`, `5.16` `[PLANNED]`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.16` `[COMPLETE]`) | `[COMPLETE]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -162,9 +162,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Refine Results Gallery (`Grid | List` icons, horizontal `.rc-clip-card` `.view-list`, dual selection + `Delete (N)` vs `Delete Job`), Results CSV preview (`Action` header, filtered 6-platform schemas, `output_csv` default), split scrollable autosave Metadata Studio Modal (`Re-embed EXIF (Optional)`, 6-platform controls + searchable ISO 3166-1 alpha-2 country picker), and remove `123RF Country Code` from Settings.
 - [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.16 — `test(ui): expand Addendum 5 suites and verify dev and dist builds` `[PLANNED]`
-- [ ] Expand `tests/frontend/*.test.mjs` & `tests/backend/`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
-- [ ] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.16 — `test(ui): expand Addendum 5 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand `tests/frontend/*.test.mjs` & `tests/backend/`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
 
 ---
 

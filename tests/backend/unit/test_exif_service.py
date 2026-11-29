@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from app.services import exif_service
 from app.services.exif_service import (
@@ -373,3 +378,63 @@ async def test_exiftool_worker_broken_pipe_and_runtime_error_return_failed_resul
     assert res_vid.ok is False
     assert res_vid.status == ExifStatus.FAILED
     assert "pipes unavailable" in (res_vid.error or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_live_stay_open_exiftool_embeds_jpg_and_tiff_without_timeout(
+    tmp_path: Path,
+) -> None:
+    exiftool_bin = shutil.which("exiftool")
+    if not exiftool_bin:
+        fallback = Path(r"C:\exiftool\exiftool.exe")
+        if fallback.is_file():
+            exiftool_bin = str(fallback)
+    if not exiftool_bin:
+        pytest.skip("ExifTool not installed locally")
+
+    jpg_path = tmp_path / "live_sample.jpg"
+    tiff_path = tmp_path / "live_sample.tiff"
+
+    with Image.new("RGB", (64, 48), color=(14, 145, 131)) as img:
+        img.save(jpg_path, format="JPEG", quality=90)
+        img.save(tiff_path, format="TIFF")
+
+    worker = ExifToolWorker(exiftool_path=exiftool_bin)
+    meta = ExifMetadata(
+        title="Stay Open Live Title",
+        description="Stay Open Live Desc",
+        keywords=["alpha tag", "beta tag"],
+    )
+
+    started = time.monotonic()
+    try:
+        jpg_res = await embed_metadata(jpg_path, meta, worker=worker, timeout_seconds=10.0)
+        tiff_res = await embed_metadata(tiff_path, meta, worker=worker, timeout_seconds=10.0)
+    finally:
+        await worker.close()
+    elapsed = time.monotonic() - started
+
+    assert jpg_res.ok is True
+    assert jpg_res.status == ExifStatus.OK
+    assert tiff_res.ok is True
+    assert tiff_res.status == ExifStatus.OK
+    assert elapsed < 10.0
+
+    proc = subprocess.run(
+        [exiftool_bin, "-j", "-Title", "-Description", "-Subject", "-Keywords", str(jpg_path), str(tiff_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=True,
+    )
+    records = json.loads(proc.stdout)
+    assert len(records) == 2
+    for record in records:
+        assert record.get("Title") == "Stay Open Live Title."
+        assert record.get("Description") == "Stay Open Live Desc"
+        tags = record.get("Subject") or record.get("Keywords") or []
+        if isinstance(tags, str):
+            tags = [tags]
+        assert "alpha tag" in tags
+        assert "beta tag" in tags

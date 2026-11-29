@@ -5,6 +5,7 @@ import { AppStore } from '../../frontend/state.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { CustomSelect } from '../../frontend/components/custom_select.js';
+import { openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
 import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
 import { mountResultsPage } from '../../frontend/pages/results.js';
 import { mountLogsPage } from '../../frontend/pages/logs.js';
@@ -1016,6 +1017,320 @@ test('mountSettingsPage renders 2 tabs without 123RF country input, supports aut
 
     unmount();
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountWorkspacePage enforces List Shift+Click, Clear button, checked-mode plain click, and +Add Escape dismissal', async () => {
+  const dom = installDomGlobals({
+    rjMeta: {
+      selectFiles: async () => ['C:\\In\\one.jpg', 'C:\\In\\two.jpg', 'C:\\In\\three.jpg'],
+      selectFolders: async () => [],
+      selectFolder: async () => 'C:\\Out',
+      openPath: async () => true
+    }
+  });
+  try {
+    const ctx = createMockCtx(dom, {
+      api: {
+        async inspectSources() {
+          return {
+            files: [
+              { path: 'C:\\In\\one.jpg', filename: 'one.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1024 },
+              { path: 'C:\\In\\two.jpg', filename: 'two.jpg', extension: '.jpg', media_type: 'image', size_bytes: 2048 },
+              { path: 'C:\\In\\three.jpg', filename: 'three.jpg', extension: '.jpg', media_type: 'image', size_bytes: 3072 }
+            ],
+            unsupported_count: 0
+          };
+        }
+      }
+    });
+
+    const unmount = mountWorkspacePage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+
+    // +Add popover opens then closes on Escape
+    doc.getElementById('wsAddMenuBtn').click();
+    assert.equal(doc.getElementById('wsAddPopover').hidden, false);
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
+    assert.equal(doc.getElementById('wsAddPopover').hidden, true);
+
+    // Stage 3 items via Add Files
+    doc.getElementById('wsAddMenuBtn').click();
+    doc.getElementById('wsAddFilesBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+
+    const rows = () => doc.querySelectorAll('#wsQueueHost .hud-queue-row.has-checkbox');
+    assert.equal(rows().length, 3);
+
+    // Plain click highlights row 0, then Shift+Click row 2 range-checks 0..2
+    rows()[0].click();
+    assert.deepEqual(ctx.store.getState().workspace.selectedIds, ['path:C:\\In\\one.jpg']);
+    rows()[2].dispatchEvent({ type: 'click', shiftKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, [
+      'path:C:\\In\\one.jpg',
+      'path:C:\\In\\two.jpg',
+      'path:C:\\In\\three.jpg'
+    ]);
+
+    // When checkedIds > 0, plain click toggles checked state directly
+    rows()[1].click();
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, [
+      'path:C:\\In\\one.jpg',
+      'path:C:\\In\\three.jpg'
+    ]);
+
+    // Clear resets checked selection without removing items
+    doc.getElementById('wsClearSelectionBtn').click();
+    assert.deepEqual(ctx.store.getState().workspace.checkedIds, []);
+    assert.equal(ctx.store.getState().workspace.stagedFiles.length, 3);
+    assert.equal(doc.getElementById('wsSelectionBar').hidden, true);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountResultsPage covers single Delete (1), Gallery SelectAll/Clear/Shift+Click, 0 compatible pills, and inline CSV toggles', async () => {
+  const dom = installDomGlobals();
+  try {
+    const deleteCalls = [];
+    const patchCalls = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async deleteAsset(itemId) {
+          deleteCalls.push(itemId);
+          return {
+            deleted: true,
+            item_id: itemId,
+            job_id: 9,
+            job: { id: 9, status: 'completed', output_dir: 'C:\\Out', completed_items: 2, total_items: 2 }
+          };
+        },
+        async patchAsset(id, body) {
+          patchCalls.push({ id, body });
+          const existing = ctx.store.getState().results.items.find((it) => it.id === id) || {};
+          return {
+            ...existing,
+            ...body,
+            platform_meta: { ...(existing.platform_meta || {}), ...(body.platform_meta || {}) }
+          };
+        },
+        async getJobExports() {
+          return {
+            output_dir: 'C:\\Out\\output_csv',
+            files: [
+              { platform: 'adobe_stock', filename: 'adobe_stock_export.csv', path: 'C:\\Out\\output_csv\\adobe_stock_export.csv', exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 3, total_completed: 3 },
+              { platform: 'shutterstock', filename: 'shutterstock_export.csv', path: 'C:\\Out\\output_csv\\shutterstock_export.csv', exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 0, total_completed: 3 },
+              { platform: '123rf', filename: '123rf_export.csv', path: 'C:\\Out\\output_csv\\123rf_export.csv', exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 0, total_completed: 3 },
+              { platform: 'vecteezy', filename: 'vecteezy_export.csv', path: 'C:\\Out\\output_csv\\vecteezy_export.csv', exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 3, total_completed: 3 },
+              { platform: 'depositphotos', filename: 'depositphotos_export.csv', path: 'C:\\Out\\output_csv\\depositphotos_export.csv', exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 3, total_completed: 3 },
+              { platform: 'miricanvas', filename: 'miri_canvas_export.csv', path: 'C:\\Out\\output_csv\\miri_canvas_export.csv', exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 3, total_completed: 3 }
+            ]
+          };
+        }
+      }
+    });
+
+    ctx.store.patch({
+      jobs: [{ id: 9, status: 'completed', output_dir: 'C:\\Out', completed_items: 3, total_items: 3 }]
+    });
+    ctx.store.patchResults({
+      selectedJobId: 9,
+      items: [
+        { id: 91, job_id: 9, filename: 'a.png', extension: '.png', output_path: 'C:\\Out\\a.png', media_type: 'image', status: 'completed', exif_status: 'skipped_csv_only', size_bytes: 512, title: 'PNG Alpha', description: 'Alpha desc', keywords: ['png'], adobe_category_id: '8', shutterstock_category: 'Objects', platform_meta: {} },
+        { id: 92, job_id: 9, filename: 'b.png', extension: '.png', output_path: 'C:\\Out\\b.png', media_type: 'image', status: 'completed', exif_status: 'skipped_csv_only', size_bytes: 1024, title: 'PNG Beta', description: 'Beta desc', keywords: ['png'], adobe_category_id: '8', shutterstock_category: 'Objects', platform_meta: {} },
+        { id: 93, job_id: 9, filename: 'c.png', extension: '.png', output_path: 'C:\\Out\\c.png', media_type: 'image', status: 'completed', exif_status: 'skipped_csv_only', size_bytes: 2048, title: 'PNG Gamma', description: 'Gamma desc', keywords: ['png'], adobe_category_id: '8', shutterstock_category: 'Objects', platform_meta: {} }
+      ],
+      total: 3
+    });
+
+    const unmount = mountResultsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Shift+Click range-checks in Gallery, Select All toggles to Deselect All, Clear resets
+    const cards = () => doc.querySelectorAll('#resGalleryViewHost .rc-clip-card');
+    cards()[0].click();
+    cards()[1].dispatchEvent({ type: 'click', shiftKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, [91, 92]);
+
+    doc.getElementById('resSelectAllBtn').click();
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, [91, 92, 93]);
+    assert.equal(doc.getElementById('resSelectAllBtn').textContent.trim(), 'Deselect All');
+
+    doc.getElementById('resClearSelectionBtn').click();
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, []);
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+
+    // Single checked item invokes deleteAsset (not bulkDeleteAssets)
+    cards()[0].querySelector('[data-row-select]').click();
+    assert.equal(doc.getElementById('resDeleteCheckedBtn').textContent.trim(), 'Delete (1)');
+    doc.getElementById('resDeleteCheckedBtn').click();
+    doc.getElementById('dialogConfirmBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(deleteCalls, [91]);
+    assert.equal(ctx.store.getState().results.items.length, 2);
+
+    // CSV tab: 0 compatible pills on Shutterstock/123RF + inline Releases & pill toggles
+    doc.getElementById('resTabCsvBtn').click();
+    assert.ok(doc.querySelector('[data-platform-card="shutterstock"]').textContent.includes('0 compatible'));
+    assert.ok(doc.querySelector('[data-platform-card="123rf"]').textContent.includes('0 compatible'));
+
+    const adobeRelInput = doc.querySelector('#resCsvTbody [data-csv-meta-key="adobe_releases"]');
+    adobeRelInput.value = 'Property Release';
+    adobeRelInput.dispatchEvent({ type: 'change', bubbles: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(patchCalls[0].body.platform_meta.adobe_releases, 'Property Release');
+
+    doc.querySelector('#resCsvPlatformHost [data-value="vecteezy"]').click();
+    doc.querySelector('#resCsvTbody [data-csv-meta-toggle="vecteezy_license"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(patchCalls[1].body.platform_meta.vecteezy_license, 'free');
+
+    doc.querySelector('#resCsvPlatformHost [data-value="depositphotos"]').click();
+    doc.querySelector('#resCsvTbody [data-csv-meta-toggle="depositphotos_nudity"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(patchCalls[2].body.platform_meta.depositphotos_nudity, 'yes');
+
+    doc.querySelector('#resCsvPlatformHost [data-value="miricanvas"]').click();
+    doc.querySelector('#resCsvTbody [data-csv-meta-toggle="miricanvas_tier"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(patchCalls[3].body.platform_meta.miricanvas_tier, 'Standard');
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('openItemDetailModal supports debounced autosave, backdrop flush, searchable 123RF country + Escape precedence, non-vector defaults, and jobLocked mode', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const patches = [];
+    const api = {
+      async patchAsset(id, body) {
+        patches.push({ id, body });
+        return {
+          id,
+          job_id: 5,
+          filename: 'photo.jpg',
+          extension: '.jpg',
+          media_type: 'image',
+          status: 'completed',
+          exif_status: 'exif_ok',
+          size_bytes: 2048,
+          ...body
+        };
+      }
+    };
+
+    // 1. Non-vector JPG defaults Shutterstock Illustration to no & MiriCanvas Content Type to Photo, debounced autosave fires automatically, searchable 123RF selects US via Enter, Escape closes dropdown before modal, backdrop click flushes
+    openItemDetailModal({
+      item: {
+        id: 501,
+        job_id: 5,
+        filename: 'photo.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\Out\\photo.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 2048,
+        title: 'Original Title',
+        description: 'Original Desc',
+        keywords: ['sunset'],
+        adobe_category_id: '8',
+        shutterstock_category: 'Nature',
+        platform_meta: {}
+      },
+      settings: { title_max_chars: 180, desc_max_chars: 180 },
+      api,
+      jobLocked: false
+    });
+
+    assert.equal(doc.querySelector('#modalSsIllustrationHost .custom-select-value').textContent, 'no');
+    assert.equal(doc.querySelector('#modalMiriContentTypeHost .custom-select-value').textContent, 'Photo');
+
+    // Typing triggers debounced autosave -> Saved pill without closing
+    const titleEl = doc.getElementById('modalTitleInput');
+    titleEl.value = 'Debounced Saved Title';
+    titleEl.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(doc.getElementById('modalAutosavePill').dataset.state, 'saving');
+    await new Promise((r) => setTimeout(r, 340));
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].body.title, 'Debounced Saved Title');
+    assert.equal(doc.getElementById('modalAutosavePill').dataset.state, 'saved');
+
+    // Searchable 123RF Country filter + Enter selects US - United States
+    const countryRoot = doc.querySelector('#modalCountry123rfHost .custom-select');
+    doc.querySelector('#modalCountry123rfHost .custom-select-trigger').click();
+    assert.equal(countryRoot.classList.contains('is-open'), true);
+    const searchInput = doc.querySelector('#modalCountry123rfHost .custom-select-search input');
+    searchInput.value = 'united states';
+    searchInput.dispatchEvent({ type: 'input', bubbles: true });
+    const filteredCountryOpts = doc.querySelectorAll('#modalCountry123rfHost .custom-select-option');
+    assert.equal(filteredCountryOpts.length, 1);
+    assert.equal(filteredCountryOpts[0].dataset.value, 'US');
+
+    // First Escape closes only the open CustomSelect inside modal, keeping modal open
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.equal(countryRoot.classList.contains('is-open'), false);
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+
+    // Re-open, select US via Enter, then edit Description and close via backdrop click -> flushes edits
+    doc.querySelector('#modalCountry123rfHost .custom-select-trigger').click();
+    searchInput.value = 'united states';
+    searchInput.dispatchEvent({ type: 'input', bubbles: true });
+    searchInput.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.querySelector('#modalCountry123rfHost .custom-select-value').textContent, 'US - United States');
+
+    const descEl = doc.getElementById('modalDescInput');
+    descEl.value = 'Flushed via backdrop click';
+    descEl.dispatchEvent({ type: 'input', bubbles: true });
+    const modalRoot = doc.getElementById('modalRoot');
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot, bubbles: true });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(patches[patches.length - 1].body.description, 'Flushed via backdrop click');
+    assert.equal(patches[patches.length - 1].body.platform_meta.country_123rf, 'US');
+
+    // 2. jobLocked: true renders Read-only pill and disables inputs, dropdowns, and Re-embed EXIF (Optional)
+    openItemDetailModal({
+      item: {
+        id: 502,
+        job_id: 5,
+        filename: 'clip.mp4',
+        extension: '.mp4',
+        output_path: 'C:\\Out\\clip.mp4',
+        media_type: 'video',
+        status: 'running',
+        exif_status: 'pending',
+        size_bytes: 4096,
+        title: 'Locked Video',
+        description: 'Locked Video Desc',
+        keywords: ['clip'],
+        platform_meta: {}
+      },
+      settings: {},
+      api,
+      jobLocked: true
+    });
+
+    assert.equal(doc.getElementById('modalAutosavePill').textContent, 'Read-only');
+    assert.equal(doc.getElementById('modalTitleInput').disabled, true);
+    assert.equal(doc.getElementById('modalReEmbedBtn').disabled, true);
+    assert.equal(doc.querySelector('#modalMiriContentTypeHost .custom-select-value').textContent, 'None');
+    assert.equal(doc.querySelector('#modalCountry123rfHost .custom-select-trigger').disabled, true);
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
   } finally {
     dom.cleanup();
   }

@@ -6,28 +6,29 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI`) — Sub-Phase `5.15` `[COMPLETE]` on `task/electron-vanilla-ui`
+- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI`) — Sub-Phase `5.16` `[COMPLETE]` on `task/electron-vanilla-ui` (Phase 5 complete)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `feat(ui): upgrade Results Gallery/CSV, split Studio modal, and Settings` (`61caef7` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.15` commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `21` frontend `node --test`, `134` backend `pytest`, Ruff clean, git tracked-ignored clean) + isolated Electron CDP smoke check `[CDP_SMOKE_515_OK]` (`0` errors)
+- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 5 suites and verify dev and dist builds` (`4ab8f37` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.16` commit
+- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `24` frontend `node --test`, `136` backend `pytest`, Ruff clean, git tracked-ignored clean), `.\scripts\build.ps1 -Clean` exited `0`, and packaged CDP smoke test `[CDP_SMOKE_516_DIST_OK]` (`0` errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.15` (Results Gallery/CSV upgrades, split autosave Metadata Studio Modal & cleaned Settings on `task/electron-vanilla-ui`) is complete and verified:
-- **API Bridge, Validators & Styles (`frontend/services/{api_bridge,validators}.js`, `frontend/styles/{components,pages}.css`)**: Added `deleteAsset`/`bulkDeleteAssets` bridge methods, `stripFileExtension`/`resolveDefaultCsvOutputDir`/`resolveItemPlatformMeta` helpers, `.platform-meta-group:has(.custom-select.is-open)` stacking context rule, `.platform-meta-three-col`, and `.csv-pill-btn`.
-- **Split Scrollable Autosave Studio Modal (`frontend/components/item_detail_modal.js`)**: Rebuilt modal into `.modal-dialog--studio` / `.item-modal-grid--split` with fixed left preview pane (raw filepath removed below Open/Reveal) and independently scrollable `.item-modal-editor-pane`; simplified Title/Desc counters to `x/y chars`; added all 6 platform metadata control groups (Adobe Stock `Category`+`Releases`, Shutterstock `Category`+`Editorial`/`Mature content`/`Illustration`, searchable 249-country ISO 3166-1 alpha-2 `Country` for 123RF, Vecteezy `License`, Depositphotos `Nudity`/`Editorial`, MiriCanvas `Tier`/`Content Type`); replaced `Cancel`/`Save` with debounced autosave + flush on `X`/Escape/backdrop + `Saved` pill; renamed EXIF action button to `Re-embed EXIF (Optional)`.
-- **Results Gallery & Filtered 6-Platform CSV (`frontend/pages/results.js`)**: Removed `#resFooterGoCsvBtn`, `#resFooterEditBtn`, and `#resRefreshBtn`; converted `Grid | List` toggle to icon buttons; replaced Gallery List `<table>` with horizontal `.rc-clip-card.is-list` cards; ported Curator dual `selectedItemIds`/`checkedItemIds` + `#resSelectionBar` (`Select All`/`Deselect All`, `Delete (N)` calling `deleteAsset`/`bulkDeleteAssets`, `Clear`, separate `Delete Job`); renamed `"Studio"` CSV header to `"Action"`; aligned all 6 platform CSV preview schemas (omitting MiriCanvas `uniqueId` in UI while exporting empty on disk, removing erroneous Depositphotos `Title`/`Categories` and 123RF `Title`); added `PLATFORM_SUPPORTED_EXTENSIONS` row filtering + `X / Y compatible` / `0 compatible` badges; defaulted CSV output display and API export to `<Output Folder>/output_csv` (keeping `Browse` as manual override).
-- **Cleaned Settings (`frontend/pages/settings.js`)**: Removed `123RF Country Code` (`#setCountry123rfInput`) from `Vision & Defaults`.
+Sub-Phase `5.16` (final verification, test expansion, doc sync, and packaged build verification for Phase 5 / Addendum 5 on `task/electron-vanilla-ui`) is complete and verified:
+- **Sub-Phase 5.15 Audit**: Verified `4ab8f37` against Addendum 5 (`bahan/pre_refactor_audit_report.md`) with zero missing, partial, or non-compliant items.
+- **Backend Tests (`tests/backend/`)**: Added `test_live_stay_open_exiftool_embeds_jpg_and_tiff_without_timeout` in `unit/test_exif_service.py` (confirming real `ExifToolWorker` `-stay_open` embedding across `.jpg` and `.tiff` completes cleanly without hanging) and `test_ws_streams_granular_pipeline_steps_and_size_bytes` in `integration/test_phase5_studio_api.py` (`136` pytest passing).
+- **Frontend Tests (`tests/frontend/`)**: Expanded `ui_contracts_and_lint.test.mjs` (`.platform-meta-three-col`, `.csv-pill-btn`, `.modal-dialog--studio`, `.platform-meta-group:has(.custom-select.is-open)`) and `pages_and_controls.test.mjs` (Workspace `Shift+Click`/checked-click/`Clear`/`+Add` `Escape`; Results `Delete (1)` via `deleteAsset`/`Select All`/`0 compatible`/inline CSV toggles; `openItemDetailModal` debounced autosave, backdrop click flush, searchable 123RF filter + `Escape` precedence, non-vector defaults, and `jobLocked` mode; `24` tests passing).
+- **Design & Architecture Docs (`DESIGN.md`, `docs/ARCHITECTURE.md`)**: Synchronized RJ Suite components, 21 media formats, ExifTool `-stay_open` stdin behavior, `output_csv` & 6-platform CSV filters, asset delete endpoints, `pipeline_step` WS stream, and Addendum 5 UI behavior.
+- **Packaged Build & Live CDP Smoke (`scripts/build.ps1 -Clean`, `dist/win-unpacked/RJ Auto Metadata.exe`)**: Rebuilt clean NSIS/Portable/ZIP outputs and verified live packaged app boot, 4 routes, Workspace 5-accordion Inspector, `+Add` popover, Results Gallery card-list, `CustomSelect` single-open & `.is-dropup`, split autosave Metadata Studio modal, 6-platform filtered CSV previews, and `Delete (1)` via isolated CDP (`[CDP_SMOKE_516_DIST_OK]`, `0` errors).
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.16 (`tests/`, `DESIGN.md`, `docs/`, `scripts/`)**: Expand Addendum 5 frontend and backend test suites (`ExifTool -stay_open` live/unit checks, `size_bytes`, `pipeline_step` badges, 6-platform CSV schemas & format filtering, `output_csv` default, `CustomSelect` single-open & `.dropup`, Workspace 5-accordion Inspector & Curator checkbox state machine, Results Gallery card-list & `Delete (N)`, split autosave Metadata Studio modal with 6-platform controls & ISO 3166-1 alpha-2 country picker), sync `DESIGN.md` & `docs/ARCHITECTURE.md` & `docs/ROADMAP.md`, run `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via isolated CDP smoke test.
-2. **Git Boundary**: Keep work on `task/electron-vanilla-ui`; do NOT merge to `dev` or push to `origin` without explicit owner authorization.
+1. **Owner Review / Merge Gate**: Phase 5 (`5.1`-`5.16`) is complete on `task/electron-vanilla-ui`. Await explicit owner confirmation before running `git merge --no-ff task/electron-vanilla-ui` into `dev` or pushing to `origin`.
+2. **Future Phase (`Phase TBD`)**: Do not begin `4.0.0` release manifest sync (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`) or deferred backlog items (global Inspector platform defaults, `Pipeline & Concurrency` redesign, vector pairing/zip automation) until explicitly instructed by the owner.
 
 ---
 
@@ -44,7 +45,7 @@ Sub-Phase `5.15` (Results Gallery/CSV upgrades, split autosave Metadata Studio M
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `21` frontend tests, `134` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `24` frontend tests, `136` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -55,7 +56,8 @@ Sub-Phase `5.15` (Results Gallery/CSV upgrades, split autosave Metadata Studio M
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 35 | 2026-11-29 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.15`: Upgraded Results Gallery (removed `CSV & Export`/`Edit Item`/`Refresh`, icon-only `Grid \| List`, horizontal `.rc-clip-card.is-list` cards, dual selection + `Delete (N)` vs `Delete Job`), filtered 6-platform CSV preview (`Action` header, `output_csv` default), split scrollable autosave Metadata Studio modal (6-platform controls + searchable 249-country 123RF picker, `Re-embed EXIF (Optional)`, zero raw filepath, `x/y chars`), and removed `123RF Country Code` from Settings (`21` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_515_OK]`) | Sub-Phase `5.16`: Expand Addendum 5 suites, sync docs, and verify rebuilt `dist/` build |
+| 36 | 2026-11-30 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.16`: Audited `5.15`, expanded backend (`136` pytest: live ExifTool `-stay_open` `.jpg`/`.tiff`, WS `pipeline_step` + `size_bytes`) & frontend (`24` tests: Workspace/Results/Modal edge cases & CSS lint), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` + `build.ps1 -Clean`, and verified packaged CDP (`[CDP_SMOKE_516_DIST_OK]`, `0` errors) | Await owner review / `--no-ff` merge to `dev` or Phase TBD |
+| 35 | 2026-11-29 | `task/electron-vanilla-ui` | `4ab8f37` | Sub-Phase `5.15`: Upgraded Results Gallery (removed `CSV & Export`/`Edit Item`/`Refresh`, icon-only `Grid \| List`, horizontal `.rc-clip-card.is-list` cards, dual selection + `Delete (N)` vs `Delete Job`), filtered 6-platform CSV preview (`Action` header, `output_csv` default), split scrollable autosave Metadata Studio modal (6-platform controls + searchable 249-country 123RF picker, `Re-embed EXIF (Optional)`, zero raw filepath, `x/y chars`), and removed `123RF Country Code` from Settings (`21` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_515_OK]`) | Sub-Phase `5.16`: Expand Addendum 5 suites, sync docs, and verify rebuilt `dist/` build |
 | 34 | 2026-11-29 | `task/electron-vanilla-ui` | `61caef7` | Sub-Phase `5.14`: Refined Workspace Studio (removed progress strip & recursive switch, Curator toolbar + flush-right `+ Add` popover + dual checkbox selection, pixel-space `.row-border-glow`, live `pipeline_step` badges, and 5-accordion Inspector with `Output Setting`, 2-col `AI Engine` + `.rj-btn-link` + spinning refresh, and `CSV Settings` w/ `output_csv` hint & mixed-format notice; `20` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_OK]`) | Sub-Phase `5.15`: Results Gallery/CSV, split autosave Studio modal & Settings |
 | 33 | 2026-11-29 | `task/electron-vanilla-ui` | `36b179f` | Sub-Phase `5.13`: Upgraded `CustomSelect` (single-open registry + modal/viewport `.is-dropup`/`.is-align-right`), aligned `index.html`/`icons.js` SVGs, synced 21 `MEDIA_EXTENSIONS`/`PLATFORM_SUPPORTED_EXTENSIONS`/249 `ISO_3166_COUNTRIES`/step badges in `validators.js` & `main.ts`, added dual-selection & 5-accordion state in `state.js`, added Addendum 5 CSS (`19` frontend tests + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.14`: Workspace toolbar, Curator checkboxes, glow & 5-accordion Inspector |
 | 32 | 2026-11-29 | `task/electron-vanilla-ui` | `d550a91` | Sub-Phase `5.12`: Added `resolve_csv_output_dir()` (`output_csv/` default), aligned all 6 platform CSV schemas & per-item `platform_meta` overrides, added `PLATFORM_SUPPORTED_EXTENSIONS` filtering + 0-compatible skip, updated reference specs (`134` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.13`: `CustomSelect`, shell icons, validators & state |
