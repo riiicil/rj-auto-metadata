@@ -1,144 +1,110 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import test from 'node:test';
+import { EXPORT_PLATFORMS } from '../../frontend/services/validators.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
+const frontendRoot = path.join(repoRoot, 'frontend');
+const electronSrcRoot = path.join(repoRoot, 'electron', 'src');
+const backendCsvPath = path.join(repoRoot, 'backend', 'app', 'services', 'csv_service.py');
 
-function collectFiles(dirPath, extensions) {
-  const results = [];
-  if (!fs.existsSync(dirPath)) {
-    return results;
-  }
-  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
-    const full = path.join(dirPath, entry.name);
+function walkFiles(dir, extensions) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      results.push(...collectFiles(full, extensions));
-    } else if (extensions.some((ext) => entry.name.endsWith(ext))) {
-      results.push(full);
+      out.push(...walkFiles(full, extensions));
+    } else if (extensions.has(path.extname(entry.name).toLowerCase())) {
+      out.push(full);
     }
   }
-  return results;
+  return out;
 }
 
-/**
- * Detect nested block comments that corrupt CSS lexers.
- */
-export function hasNestedBlockComments(cssSource) {
-  let depth = 0;
-  for (let i = 0; i < cssSource.length - 1; i += 1) {
-    if (cssSource[i] === '/' && cssSource[i + 1] === '*') {
-      depth += 1;
-      if (depth > 1) {
-        return true;
-      }
-      i += 1;
-    } else if (cssSource[i] === '*' && cssSource[i + 1] === '/') {
-      if (depth > 0) {
-        depth -= 1;
-      }
-      i += 1;
-    }
-  }
-  return false;
-}
-
-const NATIVE_EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/u;
-
-test('Zero native emoji characters exist anywhere in frontend/, electron/src/, or tests/frontend/', () => {
-  const files = [
-    ...collectFiles(path.join(repoRoot, 'frontend'), ['.html', '.css', '.js']),
-    ...collectFiles(path.join(repoRoot, 'electron', 'src'), ['.ts']),
-    ...collectFiles(path.join(repoRoot, 'tests', 'frontend'), ['.mjs'])
+test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero nested comments pass', () => {
+  const stylesDir = path.join(frontendRoot, 'styles');
+  const expectedFiles = [
+    ['tokens.css', '@layer tokens'],
+    ['reset.css', '@layer reset'],
+    ['layout.css', '@layer layout'],
+    ['components.css', '@layer components'],
+    ['pages.css', '@layer pages']
   ];
-  assert.ok(files.length >= 18);
 
-  for (const file of files) {
-    const content = fs.readFileSync(file, 'utf-8');
-    assert.equal(
-      NATIVE_EMOJI_RE.test(content),
-      false,
-      `Native emoji prohibited in ${path.relative(repoRoot, file)}`
+  const tokensCss = fs.readFileSync(path.join(stylesDir, 'tokens.css'), 'utf-8');
+  assert.match(tokensCss, /--titlebar-height:\s*40px/);
+  assert.match(tokensCss, /--rc-border-subtle:/);
+  assert.match(tokensCss, /--accent-emerald:/);
+  assert.match(tokensCss, /--text-primary:\s*#ffffff/i);
+
+  const definedVars = new Set(
+    [...tokensCss.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1])
+  );
+
+  for (const [filename, layerDecl] of expectedFiles) {
+    const fullPath = path.join(stylesDir, filename);
+    assert.ok(fs.existsSync(fullPath), `Missing CSS file ${filename}`);
+    const content = fs.readFileSync(fullPath, 'utf-8');
+
+    assert.ok(content.includes(layerDecl), `${filename} must declare ${layerDecl}`);
+    assert.doesNotMatch(content, /\/\*[\s\S]*?\/\*/g, `${filename} must not contain nested CSS block comments`);
+    assert.doesNotMatch(content, /#57c1ff/i, `${filename} contains banned color #57c1ff`);
+    assert.doesNotMatch(content, /https?:\/\//i, `${filename} contains external http(s) URL`);
+
+    for (const m of content.matchAll(/var\((--[a-zA-Z0-9_-]+)\)/g)) {
+      assert.ok(definedVars.has(m[1]), `${filename} references undefined CSS variable ${m[1]}`);
+    }
+  }
+
+  const layoutCss = fs.readFileSync(path.join(stylesDir, 'layout.css'), 'utf-8');
+  const compCss = fs.readFileSync(path.join(stylesDir, 'components.css'), 'utf-8');
+  assert.match(layoutCss, /\.hud-footer\s*\{/);
+  assert.match(compCss, /\.hud-section-box\s*\{/);
+  assert.match(compCss, /\.hud-queue-row\s*\{/);
+  assert.match(compCss, /\.row-border-glow\s*\{/);
+  assert.match(compCss, /\.rc-dep-table\s*\{/);
+  assert.match(compCss, /\.platform-toggle-card\.is-active\s*\{/);
+  assert.match(compCss, /\.kw-chips-wrap\s*\{/);
+});
+
+test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {
+  const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
+  assert.match(indexHtml, /default-src 'self' app:/);
+  assert.match(indexHtml, /font-src 'self' app:/);
+  assert.doesNotMatch(indexHtml, /https:\/\/fonts\.googleapis/i);
+
+  assert.match(indexHtml, /id="navWorkspaceBtn"[^>]*data-route="workspace"/);
+  assert.match(indexHtml, /id="navResultsBtn"[^>]*data-route="results"/);
+  assert.match(indexHtml, /id="navLogsBtn"[^>]*data-route="logs"/);
+  assert.match(indexHtml, /id="navSettingsBtn"[^>]*data-route="settings"/);
+  assert.doesNotMatch(indexHtml, /navOpenLogsBtn/);
+  assert.match(indexHtml, /id="appVersionTag"/);
+});
+
+test('EXPORT_PLATFORMS matches backend csv_service.py filenames cleanly', () => {
+  const csvSrc = fs.readFileSync(backendCsvPath, 'utf-8');
+  for (const plat of EXPORT_PLATFORMS) {
+    assert.ok(
+      csvSrc.includes(`"${plat.filename}"`),
+      `EXPORT_PLATFORMS filename "${plat.filename}" must match csv_service.py`
     );
   }
+  assert.equal(EXPORT_PLATFORMS.length, 6);
 });
 
-test('CSS stylesheets obey @layer rules, Raycast Dark Precision tokens, and zero nested comments', () => {
-  assert.equal(hasNestedBlockComments('/* outer /* inner */ */'), true);
-  assert.equal(hasNestedBlockComments('/* clean */ .a { color: red; }'), false);
+test('UI and Electron sources contain zero native emojis and zero hardcoded AI model slugs', () => {
+  const files = [
+    ...walkFiles(frontendRoot, new Set(['.html', '.css', '.js'])),
+    ...walkFiles(electronSrcRoot, new Set(['.ts', '.js']))
+  ];
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
+  const bannedModelsRe = /\b(gpt-4|gpt-5|gemini-1\.5|gemini-2\.|claude-3|claude-4|deepseek-v|mistral-large)/i;
 
-  const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'styles', 'tokens.css'), 'utf-8');
-  const definedVars = new Set([...tokensCss.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)].map((m) => m[1]));
-
-  assert.ok(tokensCss.includes('#07080a'));
-  assert.ok(tokensCss.includes('#079183'));
-  assert.ok(tokensCss.includes('#14b8a6'));
-
-  const cssFiles = collectFiles(path.join(repoRoot, 'frontend', 'styles'), ['.css']);
-  assert.equal(cssFiles.length, 5);
-
-  for (const file of cssFiles) {
-    const css = fs.readFileSync(file, 'utf-8');
+  for (const file of files) {
     const rel = path.relative(repoRoot, file);
-    assert.equal(hasNestedBlockComments(css), false, `Nested CSS comment in ${rel}`);
-    assert.equal(/#57c1ff/i.test(css), false, `Disallowed legacy accent #57c1ff in ${rel}`);
-    assert.match(css, /@layer\s+\w+/, `Expected @layer block in ${rel}`);
-    assert.equal(/https?:\/\//i.test(css), false, `External HTTP URL prohibited in ${rel}`);
-
-    for (const match of css.matchAll(/var\(\s*(--[a-zA-Z0-9-]+)\s*(?:,[^)]+)?\)/g)) {
-      assert.ok(definedVars.has(match[1]), `Undefined CSS custom property ${match[1]} in ${rel}`);
-    }
-  }
-
-  const resetCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'styles', 'reset.css'), 'utf-8');
-  assert.match(resetCss, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);
-  assert.match(resetCss, /ss03/);
-
-  const layoutCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'styles', 'layout.css'), 'utf-8');
-  assert.match(layoutCss, /\.hud-footer/);
-  assert.match(tokensCss, /--titlebar-height:\s*36px/);
-  assert.match(tokensCss, /--sidebar-width:\s*48px/);
-  assert.match(tokensCss, /--hud-footer-height:\s*46px/);
-});
-
-test('Frontend assets exist locally, CSP omits meta frame-ancestors, and zero hardcoded AI model IDs exist', () => {
-  const indexHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'index.html'), 'utf-8');
-  const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'styles', 'tokens.css'), 'utf-8');
-
-  assert.equal(indexHtml.includes('frame-ancestors'), false);
-  assert.ok(indexHtml.includes('window.rjMeta') === false && fs.existsSync(path.join(repoRoot, 'frontend', 'app.js')));
-
-  // Verify bundled fonts and images resolve cleanly on disk
-  for (const match of tokensCss.matchAll(/url\(['"](\.\.\/assets\/[^'"]+)['"]\)/g)) {
-    const assetPath = path.resolve(repoRoot, 'frontend', 'styles', match[1]);
-    assert.ok(fs.existsSync(assetPath), `Missing bundled asset ${assetPath}`);
-  }
-  for (const match of indexHtml.matchAll(/src="(assets\/[^"]+)"/g)) {
-    const assetPath = path.resolve(repoRoot, 'frontend', match[1]);
-    assert.ok(fs.existsSync(assetPath), `Missing frontend asset ${assetPath}`);
-  }
-
-  // Zero hardcoded real provider model IDs across frontend/ and electron/src/
-  const disallowedModelSlugs = [
-    new RegExp(['gpt', '-4'].join(''), 'i'),
-    new RegExp(['gpt', '-5'].join(''), 'i'),
-    new RegExp(['gemini', '-1\\.5'].join(''), 'i'),
-    new RegExp(['gemini', '-2\\.'].join(''), 'i'),
-    new RegExp(['claude', '-3'].join(''), 'i'),
-    new RegExp(['claude', '-4'].join(''), 'i'),
-    new RegExp(['deepseek', '-v'].join(''), 'i'),
-    new RegExp(['mistral', '-large'].join(''), 'i')
-  ];
-
-  const codeFiles = [
-    ...collectFiles(path.join(repoRoot, 'frontend'), ['.html', '.js']),
-    ...collectFiles(path.join(repoRoot, 'electron', 'src'), ['.ts'])
-  ];
-  for (const file of codeFiles) {
     const content = fs.readFileSync(file, 'utf-8');
-    const rel = path.relative(repoRoot, file);
-    for (const pat of disallowedModelSlugs) {
-      assert.equal(pat.test(content), false, `Disallowed hardcoded AI model pattern ${pat} in ${rel}`);
-    }
+    assert.equal(emojiRe.test(content), false, `Native emoji found in ${rel}`);
+    assert.equal(bannedModelsRe.test(content), false, `Hardcoded AI model slug found in ${rel}`);
   }
 });

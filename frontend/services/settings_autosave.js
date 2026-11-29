@@ -12,6 +12,7 @@ export class SettingsAutosave {
     this._timer = null;
     this._inFlight = null;
     this._needsProviderRefresh = false;
+    this._waiters = [];
   }
 
   hasPending() {
@@ -45,11 +46,24 @@ export class SettingsAutosave {
     }
 
     return new Promise((resolve) => {
+      this._waiters.push(resolve);
       this._timer = setTimeout(() => {
         this._timer = null;
-        void this.flush().then(resolve);
+        void this.flush();
       }, this._delayMs);
     });
+  }
+
+  _resolveWaiters(result) {
+    const callbacks = this._waiters;
+    this._waiters = [];
+    for (const resolve of callbacks) {
+      try {
+        resolve(result);
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   async flush() {
@@ -63,6 +77,7 @@ export class SettingsAutosave {
     }
 
     if (Object.keys(this._pendingPatch).length === 0) {
+      this._resolveWaiters(null);
       return null;
     }
 
@@ -72,9 +87,11 @@ export class SettingsAutosave {
     this._needsProviderRefresh = false;
 
     const run = (async () => {
+      let result = null;
       try {
         this._store.patch({ autosaveStatus: 'saving', autosaveError: '' });
         const res = await this._api.saveSettings(payload);
+        result = res;
         if (res?.settings) {
           this._store.setSettings(res.settings);
         }
@@ -85,11 +102,13 @@ export class SettingsAutosave {
           }
         }
         this._store.patch({ autosaveStatus: 'saved', autosaveError: '' });
+        this._resolveWaiters(res);
         return res;
       } catch (err) {
         const msg = err?.detail || err?.message || 'Failed to save settings';
         this._store.patch({ autosaveStatus: 'error', autosaveError: msg });
         showToast(msg, 'error');
+        this._resolveWaiters(result);
         return null;
       } finally {
         this._inFlight = null;
@@ -109,5 +128,6 @@ export class SettingsAutosave {
       this._timer = null;
     }
     this._pendingPatch = {};
+    this._resolveWaiters(null);
   }
 }

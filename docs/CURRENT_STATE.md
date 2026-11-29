@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-29*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 In Progress — Sub-Phase 5.9 Complete (Results Gallery/CSV, Live Logs Page & 2-Tab Settings)*
+*Current Milestone: Phase 5 Complete — Addendum 4 RJ Suite UI/UX Redesign, Verification & Packaging Clean*
 
 ---
 
@@ -13,8 +13,8 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.9` `[COMPLETE]`, `5.10` `[PLANNED]`)
-- **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until Phase 5 UI/UX redesign settles)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4 Studio UI**: `[COMPLETE]` (`5.1`-`5.10` `[COMPLETE]`)
+- **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
 
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), and Addendum 4 Studio UI/UX Redesign (`5.6`-`5.10`) |
+| `task/electron-vanilla-ui` | Complete (`5.1`-`5.10`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), and Addendum 4 Studio UI/UX Redesign (`5.6`-`5.10`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29}.md` | Full English zero-emoji governance suite + formal ADRs + Addendum 4 Studio specs (`5.10` sync) | `[IN_PROGRESS]` |
-| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP pipeline verified in `5.5` (re-verified in `5.10`) | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
-| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Sub-Phase `5.6` Studio extensions: additive `Job.source_paths_json` & `Job.csv_export_state_json`, `auto_export_csv` & synced `csv_export_platforms` in `AppSettingsSchema`, `POST /api/folders/inspect-sources`, allowlisted `GET /api/folders/thumbnail`, `GET /api/assets/{item_id}/thumbnail` (`thumbnail_service.py`), OS CSV lock pre-check (`423 CSV_FILE_LOCKED` + CORS `X-Error-Code`), stale `needs_reexport` tracking, and optional EXIF re-embed (`re_embed_exif` / `POST /api/assets/{item_id}/re-embed`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF re-embed | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29}.md` all synchronized with Addendum 4 (`5.10`) | Full English zero-emoji governance suite + formal ADRs + Addendum 4 Studio specs | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP rebuilt & verified in `5.10` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
+| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Sub-Phase `5.6` Studio extensions (`Job.source_paths_json`, `Job.csv_export_state_json`, `auto_export_csv`, `csv_export_platforms`, `POST /api/folders/inspect-sources`, `thumbnail_service.py`, `423 CSV_FILE_LOCKED` + CORS `X-Error-Code`, `needs_reexport`, `re_embed_exif` / `POST /api/assets/{item_id}/re-embed`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF re-embed | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`) + Sub-Phase `5.6` `selectFiles()`, `selectFolders()`, `getPathForFile(file)` (`webUtils.getPathForFile`), and `source_paths` root allowlisting | Hardened Electron shell supporting multi-select dialogs & sandbox-safe drag-and-drop paths | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Sub-Phase `5.9` complete: all 4 Studio pages (`Workspace`, `Results`, `Logs`, `Settings`) & Metadata Studio modal rebuilt with `@layer` CSS (`40px` titlebar, `--rc-border-subtle`, focus halos, `#10b981` cards), `Gallery \| CSV` bidirectional SQLite sync, keyword chips + EXIF re-embed, `423` lock retry modal, 2-tab autosave Settings + `.rc-dep-table`, and temporary legacy CSS rules removed from `pages.css` | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Sub-Phase `5.7`-`5.10` complete: all 4 Studio pages (`Workspace`, `Results`, `Logs`, `Settings`) & modals built with RJ Suite `@layer` CSS (`40px` titlebar, `--rc-border-subtle`, focus halos, `#10b981` emerald cards, `46px` `.hud-footer`), `SettingsAutosave`, `ThumbnailLoader`, `17` unit/contract tests passing cleanly | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave | `[COMPLETE]` |
 
 ---
 
@@ -48,30 +48,31 @@
 - **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md`, `references/`, `agent-logs/2026-11-{28,29}.md`.
 - **Backend (`backend/`)**: `run.py`, `pyproject.toml`, `app/{main.py,core/*,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,exports}.py,services/{dependency_service,provider_service,media_prep_service,thumbnail_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}`.
 - **Desktop Shell & UI (`electron/`, `frontend/`)**: `electron/src/{main,preload}.ts`, `resources/icons/`, `frontend/`.
-- **Test Suites & Scripts (`tests/`, `scripts/`)**: `tests/backend/{conftest.py,unit/*,integration/{test_phase4_api_and_ws,test_phase5_studio_api}.py}`, `tests/frontend/*`, `scripts/{dev,app,check,build}.ps1`, `scripts/app.bat`, `scripts/generate_licenses.py`.
+- **Test Suites & Scripts (`tests/`, `scripts/`)**: `tests/backend/{conftest.py,unit/*,integration/{test_phase4_api_and_ws,test_phase5_studio_api}.py}`, `tests/frontend/{_dom_shim.mjs,preload_contract.test.mjs,state_and_bridge.test.mjs,pages_and_controls.test.mjs,ui_contracts_and_lint.test.mjs}`, `scripts/{dev,app,check,build}.ps1`, `scripts/app.bat`, `scripts/generate_licenses.py`.
 
 ---
 
 ## 5. What Does NOT Exist Yet
 
-- Sub-Phase `5.10`: Updated `tests/frontend/*.test.mjs`, `DESIGN.md`/`ARCHITECTURE.md` sync, and rebuilt `dist/` CDP smoke check.
 - `Phase TBD`: `4.0.0` release manifest sync and `README`/`CHANGELOG`/`CONTRIBUTING` refresh.
 
 ---
 
 ## 6. Testing & Build Verification Status
 
-- **Sub-Phase 5.5 (`befb773`)**: `scripts/check.ps1` (`[CHECK_OK]`), `scripts/build.ps1 -Clean` (NSIS/Portable/ZIP), and packaged CDP smoke test passed cleanly (`0` console/CSP errors).
-- **Sub-Phase 5.6 (`767843f`)**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`122 passed`); Ruff clean; Electron `typecheck` & `build` exited `0`.
-- **Sub-Phase 5.7 (`09cb99a`)**: `node --check` passed on `18` frontend JS files; live Electron CDP smoke test verified 4-route shell (`0` errors).
-- **Sub-Phase 5.8 (`63467ac`)**: `node --check` passed on `19` frontend JS files; live Electron CDP smoke test verified rebuilt Workspace Studio (`0` errors).
-- **Sub-Phase 5.9 *(this commit)***:
-  - `node --check` passed on all `19` `.js` modules under `frontend/`.
-  - Live Electron + FastAPI CDP smoke test verified Gallery Grid/List & cached thumbnails, `openItemDetailModal` Keyword Chips / Raw CSV toggle, bidirectional `Gallery <-> CSV` SQLite sync, emerald platform toggles synced with Workspace (`5/6`), `Needs Re-export` badge, real Windows `msvcrt` lock -> HTTP `423` modal -> `Retry Export`, `#/logs` filter & routing to Settings Tab 2 (`.rc-dep-table` + `Open Logs Folder`), and 2-tab Settings autosave (`0` manual Save buttons, `0` AI Engine cards in Settings, `0` console/CSP/runtime errors).
-  - CSS `var(--...)` completeness and zero-emoji scans passed with `0` hits.
+- **Sub-Phase 5.5 (`befb773`)**: Initial packaging baseline verified.
+- **Sub-Phase 5.6 (`767843f`)**: `pytest tests/backend/` (`122 passed`); Ruff & Electron clean.
+- **Sub-Phase 5.7 (`09cb99a`)**: RJ Suite chrome & shared services verified via live Electron CDP (`0` errors).
+- **Sub-Phase 5.8 (`63467ac`)**: Rebuilt Workspace Studio verified via live Electron CDP (`0` errors).
+- **Sub-Phase 5.9 (`26e1214`)**: Rebuilt `Results`, `Logs`, and 2-tab `Settings` verified via live Electron CDP (`0` errors).
+- **Sub-Phase 5.10 *(this commit)***:
+  - Updated `tests/frontend/*.test.mjs` (`17 passed, 0 failed`): covers DOM shim, Electron preload/main multi-source contracts, `ApiBridge` (`X-Bridge-Token`, `inspectSources`, `reEmbedAssetExif`, `fetchThumbnailBlob`, `423 CSV_FILE_LOCKED`), `SettingsAutosave` debounce/waiters/flush, `ThumbnailLoader` LRU eviction, 4-route `AppRouter`, rebuilt `Workspace` / `Results` (`Gallery | CSV`, Keyword Chips, `Save & Re-embed EXIF`, emerald platform sync, `423` retry modal) / `Logs` / 2-tab `Settings`, and CSS `@layer` / token / zero-emoji / zero-hardcoded-model lint checks.
+  - `.\scripts\check.ps1`: `[CHECK_OK]` (`tsc --noEmit`, `tsc`, `17` frontend `node --test`, `122` backend `pytest`, `Ruff`, git tracked-ignored clean).
+  - `.\scripts\build.ps1 -Clean`: built PyInstaller `--onedir` backend, `dist\win-unpacked\RJ Auto Metadata.exe`, NSIS `setup.exe`, Portable `.exe`, and `releases\v4.0.0-dev.0.zip` cleanly.
+  - Packaged CDP smoke check against `dist\win-unpacked\RJ Auto Metadata.exe`: verified `40px` titlebar, `48px` 4-route sidebar, `46px` `.hud-footer`, real PyInstaller `resvg-py`/`Pillow` SVG thumbnail creation in `Results`, `#/logs`, 2-tab `#/settings`, and `#/` Dropzone with `0` console/CSP/runtime errors.
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 5.10** (`test(ui): update test suites and verify rebuilt dev and dist builds`) on `task/electron-vanilla-ui`.
+- Await owner authorization on `task/electron-vanilla-ui` to `--no-ff` merge Phase 5 into `dev` and schedule `Phase TBD` (`v4.0.0` release prep).

@@ -40,13 +40,11 @@ flowchart LR
 
 ---
 
-## 2. Target Repository Layout (v4 Rebuild)
-
-> During Phase 0-5 migration, legacy v3.12.3 modules remain under `src/` and `tests/api/` so characterization baselines stay green until legacy retirement in Sub-Phase `6.1`.
+## 2. Repository Layout (v4 Architecture)
 
 ```text
 RJ_Auto_Metadata/
-├── AGENTS.md, CLAUDE.md, DESIGN.md, README.md, CHANGELOG.md, LICENSE
+├── AGENTS.md, CLAUDE.md, DESIGN.md, README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_LICENSES.md
 ├── package.json, pnpm-workspace.yaml, .gitattributes, .gitignore
 ├── resources/icons/{app.ico,app.png}
 ├── docs/
@@ -59,9 +57,9 @@ RJ_Auto_Metadata/
 │   ├── index.html, app.js, router.js, state.js
 │   ├── assets/{logo_rj.png,fonts/}
 │   ├── styles/{tokens,reset,layout,components,pages}.css
-│   ├── components/{icons,custom_select,custom_controls,toast,item_detail_modal}.js
-│   ├── services/{api_bridge,ws_client,settings_autosave,validators}.js
-│   └── pages/{workspace,results,settings}.js
+│   ├── components/{icons,custom_select,custom_controls,toast,dialog_modal,workspace_preview_modal,item_detail_modal}.js
+│   ├── services/{api_bridge,ws_client,settings_autosave,thumbnail_loader,validators}.js
+│   └── pages/{workspace,results,logs,settings}.js
 ├── backend/
 │   ├── pyproject.toml, run.py
 │   └── app/
@@ -71,11 +69,11 @@ RJ_Auto_Metadata/
 │       ├── db/{models,database}.py
 │       ├── schemas/schemas.py
 │       ├── api/{health,settings,providers,folders,jobs,exports,system}.py
-│       └── services/{dependency_service,media_prep_service,exif_service,category_service,csv_service,queue_service,pipeline_service}.py
+│       └── services/{dependency_service,media_prep_service,thumbnail_service,exif_service,category_service,csv_service,queue_service,pipeline_service}.py
 ├── tests/
 │   ├── backend/{conftest.py,fixtures/,unit/,integration/}
 │   └── frontend/{_dom_shim.mjs,*.test.mjs}
-└── scripts/{dev,app,build,check}.ps1, app.bat
+└── scripts/{dev,app,build,check}.ps1, scripts/app.bat, scripts/generate_licenses.py
 ```
 
 ---
@@ -108,26 +106,30 @@ RJ_Auto_Metadata/
 
 ## 4. REST, WebSocket & Security Boundaries
 
-- **Per-Launch `X-Bridge-Token`**: Required on all `/api/*` and `/ws/*` routes (`401`/`403` otherwise); `GET /health` stays unauthenticated for readiness probes.
+- **Per-Launch `X-Bridge-Token`**: Required on all `/api/*` and `/ws/*` routes (`401`/`403` otherwise); `GET /health` stays unauthenticated for readiness probes. CORS exposes `X-Total-Count` and `X-Error-Code`.
 - **Core Endpoints**:
   - `GET /health`
-  - `POST /api/system/shutdown`, `GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download`, `POST /api/folders/validate`
-  - `GET /api/settings`, `PUT /api/settings` (with `safeStorage` `enc:v1:...` + masked responses + opt-in legacy `config.json` migration)
+  - `POST /api/system/shutdown`, `POST /api/system/open-logs`, `GET /api/system/dependencies`, `GET /api/system/downloads/status`, `POST /api/system/tools/{tool}/download`
+  - `POST /api/folders/validate`, `POST /api/folders/inspect-sources` (multi-file + multi-folder inventory), `GET /api/folders/thumbnail` (allowlisted cached JPEG thumbnails via `thumbnail_service.py`)
+  - `GET /api/settings`, `PUT /api/settings`, `POST /api/settings/import-legacy` (with `safeStorage` `enc:v1:...` + masked responses)
   - `GET /api/providers`, `POST /api/providers/models` (4-tier filter + `Show all`), `POST /api/providers/verify-keys`
-  - `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/items`, `PATCH /api/jobs/{id}/items/{item_id}`, `POST /api/jobs/{id}/stop`, `POST /api/jobs/{id}/retry-failed`, `POST /api/exports/{job_id}`
+  - `POST /api/jobs` (supports `source_paths[]` & `input_dir`, persists `Job.source_paths_json` & `Job.csv_export_state_json`), `GET /api/jobs`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/items`, `PATCH /api/jobs/{id}/items/{item_id}`, `POST /api/jobs/{id}/stop`, `POST /api/jobs/{id}/retry-failed`, `DELETE /api/jobs/{id}`
+  - `GET /api/assets`, `GET /api/assets/{item_id}`, `PATCH /api/assets/{item_id}` (with optional `re_embed_exif`), `POST /api/assets/{item_id}/re-embed`, `GET /api/assets/{item_id}/thumbnail`
+  - `GET /api/exports/{job_id}` (returns `needs_reexport` dirty state), `POST /api/exports/{job_id}` (OS CSV lock pre-check failing fast with HTTP `423` + `X-Error-Code: CSV_FILE_LOCKED`)
   - `WS /ws/jobs` (per-file state transitions, progress counts, structured logs, circuit-breaker alerts)
-- **SSRF & Secret Safety**: `validate_ai_base_url()` and `is_blocked_hostname()` guard every HTTP probe/completion; zero GA4/Firebase telemetry; zero secret suffixes in stdout or date-foldered logs (`logs/YYYY-MM-DD/`).
+- **SSRF, IPC & Secret Safety**: `validate_ai_base_url()` and `is_blocked_hostname()` guard every HTTP probe/completion; Electron exposes sandboxed multi-source dialogs (`selectFiles`, `selectFolders`) and `webUtils.getPathForFile`; zero GA4/Firebase telemetry; zero secret suffixes in stdout or date-foldered logs (`logs/YYYY-MM-DD/`).
 
 ---
 
 ## 5. UI Architecture & 3-Layer Offline Testing Strategy
 
 ### UI Architecture (`frontend/` + `electron/`)
-- **Shell**: `36px` frameless titlebar + `48px` fixed icon-only sidebar + `46px` docked `.hud-footer` action bar.
-- **Pages**:
-  - **Workspace (`#/`)**: Split Studio with folder preflight, media inventory, batch & Advanced prompt controls, live WebSocket item status rows + log drawer, Graceful/Force Stop, and Retry Failed.
-  - **Results (`#/results`)**: Browse/edit persisted SQLite `job_items` metadata and one-click re-export for all 6 stock CSV formats.
-  - **Settings (`#/settings`)**: Imperative DOM hydration for provider presets, multi-key input + verify, live 4-tier Fetch Models, Custom URL with SSRF errors, vision resize defaults, and on-demand Tool Downloader (`ExifTool`, `Ghostscript`, optional `FFmpeg`).
+- **Shell**: `40px` frameless titlebar with flush window controls + `48px` fixed 4-route icon-only activity bar (`Workspace #/` `Ctrl+1`, `Results #/results` `Ctrl+2`, `Logs #/logs` `Ctrl+3`, `Settings #/settings` `Ctrl+4`) + docked `46px` `.hud-footer` action bar across all 4 routes.
+- **Pages & Modals**:
+  - **Workspace (`#/`)**: Multi-source Dropzone (`selectFiles`/`selectFolders`/drag-and-drop), List/Grid views with cached `ThumbnailLoader` previews, single-click multi-select vs double-click read-only `WorkspacePreviewModal` (`Show in Gallery` gated on `completed`), `360px` collapsible right Inspector housing global AI Engine, Output Folder + Auto-Export CSV, Pipeline, and Prompt bounds wired to `SettingsAutosave`, and exact `.hud-footer` state machine (`Start` -> `Stop` + `.row-border-glow` -> `Stopping + Force Stop` -> `Clear + Reset`).
+  - **Results (`#/results`)**: Centered `Gallery | CSV` switcher; `Gallery` Grid/List view + `focusItemId` highlight + `openItemDetailModal` (dual-mode Keyword Chips / Raw CSV editor, `Save`, `Save & Re-embed EXIF`); `CSV` inline table bidirectionally synced via SQLite with emerald `#10b981` `.platform-toggle-card` switches (synced with Workspace), `Needs Re-export` dirty tracking, and `openCsvLockModal` (`Retry Export` on HTTP `423 CSV_FILE_LOCKED`).
+  - **Logs (`#/logs`)**: Dedicated live WebSocket session stream isolated from Workspace (`ALL | INFO | WARNING | ERROR` filter, search, auto-scroll, Copy, Clear, direct `Open Logs Folder`, and shortcut to Settings `External Tools & Runtime`).
+  - **Settings (`#/settings`)**: Centered 2-tab autosave layout (`Vision & Defaults` | `External Tools & Runtime` `.rc-dep-table` + `Open Logs Folder` + opt-in legacy import), zero AI provider cards and zero manual Save button.
 
 ### 3-Layer Offline Testing Strategy
 1. **Layer 1 — Golden-Master & Backend Unit Tests (`pytest tests/backend/unit/`)**: Offline characterization tests locking categories, 6 CSV schemas, sanitizers, ExifTool arg lists, prompt engine, SSRF/auth security, and SQLite recovery.

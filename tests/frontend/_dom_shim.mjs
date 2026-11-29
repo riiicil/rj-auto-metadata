@@ -218,8 +218,8 @@ export class ShimElement {
     this.style = {};
     this._value = null;
     this._checked = false;
-    this.disabled = false;
-    this.hidden = false;
+    this._disabled = false;
+    this._hidden = false;
     this.scrollTop = 0;
     this.scrollHeight = 0;
 
@@ -241,6 +241,43 @@ export class ShimElement {
         }
       }
     );
+  }
+
+  get isConnected() {
+    let cur = this;
+    while (cur) {
+      if (cur === this.ownerDocument?.body) {
+        return true;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  get disabled() {
+    return this._disabled;
+  }
+
+  set disabled(val) {
+    this._disabled = Boolean(val);
+    if (this._disabled) {
+      this._attrs.set('disabled', '');
+    } else {
+      this._attrs.delete('disabled');
+    }
+  }
+
+  get hidden() {
+    return this._hidden;
+  }
+
+  set hidden(val) {
+    this._hidden = Boolean(val);
+    if (this._hidden) {
+      this._attrs.set('hidden', '');
+    } else {
+      this._attrs.delete('hidden');
+    }
   }
 
   get children() {
@@ -383,12 +420,35 @@ export class ShimElement {
     if (!child) {
       return null;
     }
+    if (child.parentNode && Array.isArray(child.parentNode.childNodes)) {
+      child.parentNode.childNodes = child.parentNode.childNodes.filter((n) => n !== child);
+    }
     child.parentNode = this;
     this.childNodes.push(child);
     if (this.tagName === 'TEXTAREA' && child.nodeType === 3) {
       this._value = this.textContent;
     }
     return child;
+  }
+
+  insertBefore(newNode, refNode) {
+    if (!newNode) {
+      return null;
+    }
+    if (!refNode) {
+      return this.appendChild(newNode);
+    }
+    if (newNode.parentNode && Array.isArray(newNode.parentNode.childNodes)) {
+      newNode.parentNode.childNodes = newNode.parentNode.childNodes.filter((n) => n !== newNode);
+    }
+    newNode.parentNode = this;
+    const idx = this.childNodes.indexOf(refNode);
+    if (idx === -1) {
+      this.childNodes.push(newNode);
+    } else {
+      this.childNodes.splice(idx, 0, newNode);
+    }
+    return newNode;
   }
 
   remove() {
@@ -458,6 +518,32 @@ export class ShimElement {
 
   focus() {
     this.ownerDocument.activeElement = this;
+  }
+
+  blur() {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+
+  scrollIntoView() {}
+
+  closest(selector) {
+    const selectors = String(selector || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      for (const sel of selectors) {
+        const parts = sel.split(/\s+/).filter(Boolean);
+        if (matchesSelectorParts(cur, parts)) {
+          return cur;
+        }
+      }
+      cur = cur.parentNode;
+    }
+    return null;
   }
 
   querySelectorAll(selector) {
@@ -541,19 +627,22 @@ export function installDomGlobals({ rjMeta = null } = {}) {
   const prevDocument = globalThis.document;
   const prevWindow = globalThis.window;
   const prevNoBoot = globalThis.__RJ_TEST_NO_AUTO_BOOT__;
+  const prevCreateObjectURL = globalThis.URL?.createObjectURL;
+  const prevRevokeObjectURL = globalThis.URL?.revokeObjectURL;
+  const prevClipboard = globalThis.navigator?.clipboard;
 
   const doc = new ShimDocument();
   doc.body.innerHTML = `
     <header id="titlebar">
-      <span id="appVersionTag">v4.0.0</span>
+      <span id="appVersionTag">(v4.0.0)</span>
       <span id="routeBreadcrumb">Workspace</span>
       <div id="bridgeStatusPill" data-state="connecting"><span id="bridgeStatusText">Connecting</span></div>
     </header>
     <aside id="sidebar">
       <button type="button" class="nav-btn is-active" id="navWorkspaceBtn" data-route="workspace"></button>
       <button type="button" class="nav-btn" id="navResultsBtn" data-route="results"></button>
+      <button type="button" class="nav-btn" id="navLogsBtn" data-route="logs"></button>
       <button type="button" class="nav-btn" id="navSettingsBtn" data-route="settings"></button>
-      <button type="button" class="nav-btn" id="navOpenLogsBtn"></button>
     </aside>
     <main id="mainStage">
       <div id="appViewRoot"></div>
@@ -564,7 +653,7 @@ export function installDomGlobals({ rjMeta = null } = {}) {
 
   const winListeners = new Map();
   const win = {
-    location: { hash: '#workspace' },
+    location: { hash: '#/' },
     rjMeta,
     addEventListener: (type, fn) => {
       if (!winListeners.has(type)) {
@@ -586,6 +675,35 @@ export function installDomGlobals({ rjMeta = null } = {}) {
     }
   };
 
+  let blobSeq = 0;
+  const revokedUrls = [];
+  const copiedTexts = [];
+
+  if (globalThis.URL) {
+    globalThis.URL.createObjectURL = () => {
+      blobSeq += 1;
+      return `blob:test/${blobSeq}`;
+    };
+    globalThis.URL.revokeObjectURL = (url) => {
+      revokedUrls.push(url);
+    };
+  }
+
+  try {
+    if (globalThis.navigator) {
+      Object.defineProperty(globalThis.navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedTexts.push(String(text));
+          }
+        }
+      });
+    }
+  } catch {
+    // Ignore read-only navigator environments
+  }
+
   globalThis.__RJ_TEST_NO_AUTO_BOOT__ = true;
   globalThis.document = doc;
   globalThis.window = win;
@@ -593,10 +711,26 @@ export function installDomGlobals({ rjMeta = null } = {}) {
   return {
     document: doc,
     window: win,
+    revokedUrls,
+    copiedTexts,
     cleanup() {
       globalThis.document = prevDocument;
       globalThis.window = prevWindow;
       globalThis.__RJ_TEST_NO_AUTO_BOOT__ = prevNoBoot;
+      if (globalThis.URL) {
+        globalThis.URL.createObjectURL = prevCreateObjectURL;
+        globalThis.URL.revokeObjectURL = prevRevokeObjectURL;
+      }
+      try {
+        if (globalThis.navigator && prevClipboard !== undefined) {
+          Object.defineProperty(globalThis.navigator, 'clipboard', {
+            configurable: true,
+            value: prevClipboard
+          });
+        }
+      } catch {
+        // Ignore cleanup restrictions
+      }
     }
   };
 }

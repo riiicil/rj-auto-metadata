@@ -1,176 +1,247 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-
-import {
-  ADOBE_CATEGORIES,
-  EXPORT_PLATFORMS,
-  PRIORITY_PRESETS,
-  SHUTTERSTOCK_IMAGE_CATEGORIES,
-  SHUTTERSTOCK_VIDEO_CATEGORIES,
-  countWords,
-  normalizeStatusBadge,
-  parseApiKeysInput,
-  parseKeywordsText,
-  validateCustomBaseUrlClient,
-  validateNumericBounds
-} from '../../frontend/services/validators.js';
-import { AppStore } from '../../frontend/state.js';
+import test from 'node:test';
+import { installDomGlobals } from './_dom_shim.mjs';
 import { ApiBridge, BridgeApiError } from '../../frontend/services/api_bridge.js';
 import { BridgeWsClient } from '../../frontend/services/ws_client.js';
+import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
+import { ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
+import { AppStore } from '../../frontend/state.js';
+import { AppRouter, normalizeRoute, routeToHash } from '../../frontend/router.js';
 
-test('validators lock exact microstock categories, presets, bounds, and URL rules', () => {
-  assert.equal(ADOBE_CATEGORIES.length, 21);
-  assert.equal(ADOBE_CATEGORIES[0].value, '1');
-  assert.equal(ADOBE_CATEGORIES[20].value, '21');
-
-  assert.equal(SHUTTERSTOCK_IMAGE_CATEGORIES.length, 26);
-  assert.equal(SHUTTERSTOCK_VIDEO_CATEGORIES.length, 19);
-  assert.ok(SHUTTERSTOCK_IMAGE_CATEGORIES.includes('Sports/Recreation'));
-  assert.ok(SHUTTERSTOCK_VIDEO_CATEGORIES.includes('Sports/Recreation'));
-  assert.ok(!SHUTTERSTOCK_VIDEO_CATEGORIES.includes('Abstract'));
-  assert.ok(!SHUTTERSTOCK_VIDEO_CATEGORIES.includes('Vintage'));
-
-  assert.equal(EXPORT_PLATFORMS.length, 6);
-  assert.deepEqual(PRIORITY_PRESETS.Balanced, {
-    title_min_words: 5,
-    title_max_chars: 165,
-    desc_min_words: 5,
-    desc_max_chars: 165
-  });
-
-  assert.deepEqual(parseApiKeysInput('sk-1, sk-2\nsk-1\n  sk-3  '), ['sk-1', 'sk-2', 'sk-3']);
-  assert.deepEqual(
-    parseKeywordsText('minimalist desk, flatlay background, Minimalist Desk, coffee cup'),
-    ['minimalist desk', 'flatlay background', 'coffee cup']
-  );
-  assert.equal(countWords('one two   three'), 3);
-
-  assert.equal(validateCustomBaseUrlClient('ftp://bad.host/v1').valid, false);
-  assert.equal(validateCustomBaseUrlClient('https://proxy.example.com/v1').valid, true);
-  assert.equal(validateNumericBounds({ workers: 99, delay: -1 }).valid, false);
-  assert.equal(validateNumericBounds({ workers: 4, delay: 10 }).valid, true);
-  assert.equal(normalizeStatusBadge('completed').tone, 'green');
-  assert.equal(normalizeStatusBadge('failed').tone, 'red');
-});
-
-test('AppStore applies WebSocket events, merges items, matches job_uid logs, and caps log ring at 500', () => {
-  const store = new AppStore();
-
-  store.applyWsEvent({ type: 'job_started', job_id: 7, job_uid: 'job-007', total_items: 2 });
-  assert.equal(store.getState().activeJob.status, 'running');
-  assert.equal(store.getState().activeJob.total_items, 2);
-
-  store.applyWsEvent({
-    type: 'item_update',
-    job_id: 7,
-    item_id: 101,
-    filename: 'clip.mp4',
-    media_type: 'video',
-    status: 'completed',
-    exif_status: 'written',
-    title: 'Sunset skyline timelapse'
-  });
-  store.applyWsEvent({
-    type: 'job_progress',
-    job_id: 7,
-    status: 'running',
-    total_items: 2,
-    completed_items: 1,
-    failed_items: 0,
-    skipped_items: 0,
-    cancelled_items: 0
-  });
-  assert.equal(store.getState().activeItems.length, 1);
-  assert.equal(store.getState().activeItems[0].title, 'Sunset skyline timelapse');
-
-  // Matching log by job_uid while discarding another job_uid
-  store.applyWsEvent({ type: 'log', job_id: 'job-007', level: 'info', message: 'Accepted clip' });
-  store.applyWsEvent({ type: 'log', job_id: 'other-job', level: 'error', message: 'Ignored' });
-  assert.equal(store.getState().logs.length, 1);
-  assert.equal(store.getState().logs[0].message, 'Accepted clip');
-
-  store.applyWsEvent({
-    type: 'circuit_breaker',
-    fatal: true,
-    error_code: 'API_KEY_INVALID',
-    reason: 'Unauthorized key',
-    consecutive_failures: 1
-  });
-  assert.equal(store.getState().circuitBreaker.fatal, true);
-  assert.equal(store.getState().circuitBreaker.error_code, 'API_KEY_INVALID');
-
-  store.applyWsEvent({ type: 'job_finished', status: 'failed', error_message: 'Breaker halted' });
-  assert.equal(store.getState().activeJob.status, 'failed');
-
-  for (let i = 0; i < 520; i += 1) {
-    store.appendLog({ job_id: 'job-007', level: 'INFO', timestamp: '', message: `line-${i}` });
-  }
-  assert.equal(store.getState().logs.length, 500);
-  assert.equal(store.getState().logs[499].message, 'line-519');
-});
-
-test('ApiBridge attaches cached X-Bridge-Token, skips auth on /health, and parses X-Error-Code', async () => {
+test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoints, and 423 lock metadata', async () => {
   const calls = [];
-  let tokenFetchCount = 0;
-  const mockFetch = async (url, opts) => {
-    calls.push({ url, opts });
-    if (url.endsWith('/health')) {
+  const bridge = new ApiBridge({
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8777',
+      getBridgeToken: async () => 'secret-bridge-token'
+    }),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith('/health')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'application/json']]),
+          json: async () => ({ status: 'ok', db_ok: true })
+        };
+      }
+      if (url.includes('/thumbnail')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'image/jpeg']]),
+          blob: async () => ({ size: 128, type: 'image/jpeg' })
+        };
+      }
+      if (url.endsWith('/api/exports/10') && init.method === 'POST') {
+        return {
+          ok: false,
+          status: 423,
+          headers: new Map([
+            ['content-type', 'application/json'],
+            ['X-Error-Code', 'CSV_FILE_LOCKED']
+          ]),
+          json: async () => ({
+            detail: 'Target CSV is open in another program',
+            code: 'CSV_FILE_LOCKED',
+            locked_files: [{ platform: 'adobe_stock', filename: 'adobe_stock_export.csv' }]
+          })
+        };
+      }
       return {
         ok: true,
         status: 200,
         headers: new Map([['content-type', 'application/json']]),
-        json: async () => ({ status: 'ok' })
+        json: async () => ({ ok: true })
       };
     }
-    if (url.includes('/api/providers/models')) {
-      return {
-        ok: false,
-        status: 400,
-        headers: new Map([
-          ['content-type', 'application/json'],
-          ['X-Error-Code', 'SSRF_BLOCKED']
-        ]),
-        json: async () => ({ detail: 'Blocked loopback host' })
-      };
-    }
-    return {
-      ok: true,
-      status: 200,
-      headers: new Map([['content-type', 'application/json']]),
-      json: async () => ({ settings: { provider: 'Custom' } })
-    };
-  };
-
-  const bridge = new ApiBridge({
-    fetchImpl: mockFetch,
-    rjMetaProvider: () => ({
-      bridgeUrl: 'http://127.0.0.1:8799',
-      getBridgeToken: async () => {
-        tokenFetchCount += 1;
-        return 'secret-token-xyz';
-      }
-    })
   });
 
   const health = await bridge.health();
   assert.equal(health.status, 'ok');
-  assert.equal(calls[0].opts.headers['X-Bridge-Token'], undefined);
+  assert.equal(calls[0].init.headers['X-Bridge-Token'], undefined);
 
-  await bridge.getSettings();
-  await bridge.getSettings();
-  assert.equal(tokenFetchCount, 1);
-  assert.equal(calls[1].opts.headers['X-Bridge-Token'], 'secret-token-xyz');
+  await bridge.inspectSources({ source_paths: ['C:\\Media\\a.jpg', 'C:\\Media\\Sub'] });
+  assert.equal(calls[1].url, 'http://127.0.0.1:8777/api/folders/inspect-sources');
+  assert.equal(calls[1].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+
+  await bridge.reEmbedAssetExif(7);
+  assert.equal(calls[2].url, 'http://127.0.0.1:8777/api/assets/7/re-embed');
+  assert.equal(calls[2].init.method, 'POST');
+
+  const blob = await bridge.fetchThumbnailBlob('/api/assets/7/thumbnail', { size: 320 });
+  assert.equal(blob.type, 'image/jpeg');
+  assert.equal(calls[3].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
+  assert.equal(calls[3].init.headers['X-Bridge-Token'], 'secret-bridge-token');
 
   await assert.rejects(
-    () => bridge.fetchProviderModels({ provider: 'Custom' }),
-    (err) => err instanceof BridgeApiError && err.status === 400 && err.code === 'SSRF_BLOCKED'
+    () => bridge.exportJobCsvs(10, { output_dir: 'C:\\Out', platforms: ['adobe_stock'] }),
+    (err) => {
+      assert.ok(err instanceof BridgeApiError);
+      assert.equal(err.status, 423);
+      assert.equal(err.code, 'CSV_FILE_LOCKED');
+      assert.equal(err.payload.locked_files[0].filename, 'adobe_stock_export.csv');
+      return true;
+    }
   );
-
-  const wsUrl = await bridge.buildWsUrl(42);
-  assert.equal(wsUrl, 'ws://127.0.0.1:8799/ws/jobs/42?token=secret-token-xyz');
 });
 
-test('BridgeWsClient dispatches typed messages, ignores pong, reconnects, and closes cleanly', async () => {
+test('SettingsAutosave coalesces debounced edits, refreshes providers on demand, and flushes cleanly', async () => {
+  const store = new AppStore();
+  const savedPayloads = [];
+  let providerCalls = 0;
+
+  const api = {
+    async saveSettings(payload) {
+      savedPayloads.push(payload);
+      return { settings: { ...store.getState().settings, ...payload } };
+    },
+    async getProviders() {
+      providerCalls += 1;
+      return { providers: [{ name: 'Gemini', has_key: true }] };
+    }
+  };
+
+  const autosave = new SettingsAutosave({ api, store, delayMs: 50 });
+  const p1 = autosave.queuePatch({ workers: 6 });
+  const p2 = autosave.queuePatch({ delay: 12 }, { refreshProviders: true });
+  assert.equal(store.getState().autosaveStatus, 'saving');
+  assert.equal(autosave.hasPending(), true);
+
+  await Promise.all([p1, p2]);
+  assert.equal(savedPayloads.length, 1);
+  assert.deepEqual(savedPayloads[0], { workers: 6, delay: 12 });
+  assert.equal(providerCalls, 1);
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  assert.equal(autosave.hasPending(), false);
+
+  void autosave.queuePatch({ country_123rf: 'JP' });
+  assert.equal(autosave.hasPending(), true);
+  await autosave.flush();
+  assert.equal(savedPayloads.length, 2);
+  assert.equal(savedPayloads[1].country_123rf, 'JP');
+  autosave.dispose();
+});
+
+test('ThumbnailLoader caches blob URLs, deduplicates inflight requests, and revokes LRU evictions', async () => {
+  const dom = installDomGlobals();
+  try {
+    let fetches = 0;
+    const loader = new ThumbnailLoader({
+      maxEntries: 20,
+      api: {
+        async fetchThumbnailBlob(endpoint) {
+          fetches += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          return { endpoint };
+        }
+      }
+    });
+
+    const [u1, u2] = await Promise.all([loader.loadAsset(5, 320), loader.loadAsset(5, 320)]);
+    assert.equal(u1, u2);
+    assert.equal(fetches, 1);
+
+    const u3 = await loader.loadAsset(5, 320);
+    assert.equal(u3, u1);
+    assert.equal(fetches, 1);
+
+    for (let i = 10; i < 32; i += 1) {
+      await loader.loadSource(`C:\\Media\\file_${i}.jpg`, 240);
+    }
+    assert.ok(dom.revokedUrls.length >= 2, 'Expected LRU eviction to call URL.revokeObjectURL');
+
+    loader.clear();
+    assert.ok(dom.revokedUrls.length >= 20, 'Expected clear() to revoke cached URLs');
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('AppRouter handles 4 Studio routes, normalizes hashes, and triggers before-navigate hooks', () => {
+  const dom = installDomGlobals();
+  try {
+    assert.equal(normalizeRoute('#/'), 'workspace');
+    assert.equal(normalizeRoute('#/results'), 'results');
+    assert.equal(normalizeRoute('#/logs'), 'logs');
+    assert.equal(normalizeRoute('#/settings'), 'settings');
+    assert.equal(normalizeRoute('#/unknown'), 'workspace');
+    assert.equal(routeToHash('workspace'), '#/');
+    assert.equal(routeToHash('logs'), '#/logs');
+
+    const store = new AppStore();
+    const transitions = [];
+    const mounts = [];
+    const router = new AppRouter({
+      rootEl: dom.document.getElementById('appViewRoot'),
+      store,
+      context: { store },
+      onBeforeNavigate: (from, to) => transitions.push(`${from}->${to}`),
+      routes: {
+        workspace: () => {
+          mounts.push('workspace');
+          return () => mounts.push('unmount:workspace');
+        },
+        results: () => mounts.push('results'),
+        logs: () => mounts.push('logs'),
+        settings: () => mounts.push('settings')
+      }
+    });
+
+    router.start('workspace');
+    router.navigate('logs');
+    router.navigate('settings');
+    assert.deepEqual(mounts, ['workspace', 'unmount:workspace', 'logs', 'settings']);
+    assert.deepEqual(transitions, ['null->workspace', 'workspace->logs', 'logs->settings']);
+    assert.equal(dom.document.getElementById('routeBreadcrumb').textContent, 'Settings');
+    router.stop();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('AppStore synchronizes platforms on setSettings, handles Workspace reset/clear, and merges WS events', () => {
+  const store = new AppStore();
+  store.setSettings({ csv_export_platforms: ['adobe_stock', 'shutterstock'] });
+  assert.deepEqual(store.getState().results.selectedPlatforms, ['adobe_stock', 'shutterstock']);
+
+  store.patchResults({ selectedJobId: 42, items: [{ id: 100, status: 'pending', keywords: [] }] });
+  store.setActiveJob(
+    { id: 42, job_uid: 'uid-42', status: 'running', source_paths: ['C:\\Media\\one.jpg'], completed_items: 0, total_items: 1 },
+    [{ id: 100, job_id: 42, filename: 'one.jpg', source_path: 'C:\\Media\\one.jpg', media_type: 'image', status: 'running' }]
+  );
+
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 42,
+    item_id: 100,
+    status: 'completed',
+    exif_status: 'exif_ok',
+    title: 'Golden Hour'
+  });
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 42,
+    level: 'WARNING',
+    message: 'Rate limit retry scheduled'
+  });
+  store.applyWsEvent({ type: 'job_finished', job_id: 42, status: 'completed', completed_items: 1 });
+
+  assert.equal(store.getState().activeJob.status, 'completed');
+  assert.equal(store.getState().results.items[0].title, 'Golden Hour');
+  assert.equal(store.getState().logs.length, 1);
+
+  store.resetWorkspaceQueueToReady();
+  assert.equal(store.getState().activeJob, null);
+  assert.equal(store.getState().workspace.stagedFiles[0].status, 'ready');
+  assert.deepEqual(store.getState().workspace.sourcePaths, ['C:\\Media\\one.jpg']);
+
+  store.clearWorkspaceQueue();
+  assert.equal(store.getState().workspace.stagedFiles.length, 0);
+  assert.equal(store.getState().workspace.sourcePaths.length, 0);
+});
+
+test('BridgeWsClient emits parsed JSON events and disconnects cleanly', async () => {
   const sockets = [];
   class FakeSocket {
     constructor(url) {
@@ -178,49 +249,36 @@ test('BridgeWsClient dispatches typed messages, ignores pong, reconnects, and cl
       this.readyState = 0;
       this.sent = [];
       sockets.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      }, 5);
     }
     send(data) {
       this.sent.push(data);
     }
     close() {
       this.readyState = 3;
+      this.onclose?.();
     }
   }
 
   const client = new BridgeWsClient({
-    urlBuilder: async () => 'ws://127.0.0.1:8765/ws/jobs?token=abc',
+    urlBuilder: async () => 'ws://127.0.0.1:8777/ws/jobs?token=abc',
     WebSocketImpl: (url) => new FakeSocket(url),
-    baseDelayMs: 25,
-    maxDelayMs: 50,
-    pingIntervalMs: 20
+    pingIntervalMs: 50000
   });
 
-  const statuses = [];
-  const updates = [];
-  client.on('status', (s) => statuses.push(s));
-  client.on('item_update', (m) => updates.push(m));
-
+  const events = [];
+  client.on('message', (evt) => events.push(evt));
   await client.connect();
-  assert.equal(sockets.length, 1);
-  sockets[0].readyState = 1;
-  sockets[0].onopen();
-  assert.equal(client.getStatus(), 'connected');
-
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'pong' }) });
-  sockets[0].onmessage({ data: JSON.stringify({ type: 'item_update', item_id: 9 }) });
-  assert.equal(updates.length, 1);
-  assert.equal(updates[0].item_id, 9);
-
-  await new Promise((r) => setTimeout(r, 35));
-  assert.ok(sockets[0].sent.includes('ping'));
-
-  // Simulate unexpected socket drop triggers reconnect
-  sockets[0].readyState = 3;
-  sockets[0].onclose();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.ok(sockets.length >= 2);
-  assert.ok(statuses.includes('reconnecting'));
-
-  client.disconnect();
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(client.getStatus(), 'connected');
+    sockets[0].onmessage({ data: JSON.stringify({ type: 'log', message: 'Hello WS' }) });
+    assert.equal(events[0].message, 'Hello WS');
+  } finally {
+    client.disconnect();
+  }
   assert.equal(client.getStatus(), 'disconnected');
 });

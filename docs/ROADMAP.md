@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -135,9 +135,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Rebuild `frontend/pages/results.js` (`Gallery | CSV` topbar, bidirectional SQLite sync, Metadata Studio Modal with keyword chips + `Save & Re-embed EXIF`, emerald platform toggle cards synced with Workspace, `Needs Re-export` badge, `423 CSV_FILE_LOCKED` modal), add dedicated `frontend/pages/logs.js` live stream, and rebuild 2-tab `frontend/pages/settings.js` (`Vision & Defaults` | `External Tools & Runtime` + Open Logs Folder).
 - [x] Gate: Live Electron + FastAPI CDP smoke check passes across Results, Logs, and 2-tab Settings with `0` console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.10 — `test(ui): update test suites and verify rebuilt dev and dist builds` `[PLANNED]`
-- [ ] Update `tests/frontend/*.test.mjs` covering all Addendum 4 behaviors, sync `DESIGN.md` & `docs/ARCHITECTURE.md`, run full `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
-- [ ] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.10 — `test(ui): update test suites and verify rebuilt dev and dist builds` `[COMPLETE]`
+- [x] Update `tests/frontend/*.test.mjs` covering all Addendum 4 behaviors, sync `DESIGN.md` & `docs/ARCHITECTURE.md`, run full `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
 
 ---
 
