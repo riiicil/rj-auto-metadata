@@ -9,6 +9,39 @@ const TOOL_METADATA = [
   { id: 'ffmpeg', name: 'FFmpeg', purpose: 'Uniform multi-frame video sampler' }
 ];
 
+const ACTIVE_DOWNLOAD_STATES = new Set([
+  'connecting',
+  'starting',
+  'pending',
+  'downloading',
+  'extracting',
+  'installing',
+  'verifying',
+  'running'
+]);
+
+function resolveDownloadPhaseLabel(dlState, isPendingLocal) {
+  if (isPendingLocal || dlState === 'connecting' || dlState === 'starting' || dlState === 'pending') {
+    return 'Connecting';
+  }
+  if (dlState === 'extracting' || dlState === 'installing') {
+    return 'Extracting';
+  }
+  if (dlState === 'verifying') {
+    return 'Verifying';
+  }
+  return 'Downloading';
+}
+
+function resolveProgressButtonLabel(dl) {
+  const raw = dl?.progress ?? dl?.percent;
+  const parsed = Number.parseFloat(String(raw ?? '').replace('%', '').trim());
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return `${Math.round(parsed)}%`;
+  }
+  return '...';
+}
+
 /**
  * Mount the 2-tab global Settings view (Vision & Defaults | External Tools & Runtime).
  */
@@ -18,6 +51,7 @@ export function mountSettingsPage(container, ctx) {
 
   let activeTab = store.getState().settingsTab === 'tools' ? 'tools' : 'vision';
   let pollTimer = null;
+  let pendingToolId = null;
 
   container.innerHTML = `
     <div class="page-shell">
@@ -111,18 +145,18 @@ export function mountSettingsPage(container, ctx) {
               <div class="rc-dep-table-wrap">
                 <table class="rc-dep-table">
                   <colgroup>
-                    <col style="width:29%;" />
-                    <col style="width:14%;" />
-                    <col style="width:17%;" />
-                    <col style="width:24%;" />
-                    <col style="width:16%;" />
+                    <col style="width:28%;" />
+                    <col style="width:30%;" />
+                    <col style="width:12%;" />
+                    <col style="width:15%;" />
+                    <col style="width:15%;" />
                   </colgroup>
                   <thead>
                     <tr>
                       <th>Tool</th>
+                      <th>Path</th>
+                      <th>Version</th>
                       <th>Status</th>
-                      <th>Version / Source</th>
-                      <th>Resolved Path</th>
                       <th>Action</th>
                     </tr>
                   </thead>
@@ -163,13 +197,9 @@ export function mountSettingsPage(container, ctx) {
             <span class="hud-status-dot" aria-hidden="true"></span>
             <span id="setFooterStatus">0 / 3 external tools ready</span>
           </span>
-          <span class="autosave-pill" id="setAutosavePill" data-state="idle">Autosave ready</span>
+          <span class="autosave-pill" id="setAutosavePill" data-state="idle" hidden></span>
         </div>
-        <div class="hud-footer-actions">
-          <button type="button" class="btn btn--sm" id="setViewLiveLogsBtn">
-            ${renderIcon('terminal')}<span>Live Logs</span>
-          </button>
-        </div>
+        <div class="hud-footer-actions"></div>
       </footer>
     </div>
   `;
@@ -187,6 +217,7 @@ export function mountSettingsPage(container, ctx) {
     }
     const status = state.autosaveStatus || 'idle';
     pill.dataset.state = status;
+    pill.hidden = status === 'idle';
     pill.textContent =
       status === 'saving'
         ? 'Saving...'
@@ -194,7 +225,7 @@ export function mountSettingsPage(container, ctx) {
           ? 'Saved'
           : status === 'error'
             ? 'Save Error'
-            : 'Autosave ready';
+            : '';
   }
 
   function renderDepsTable(state) {
@@ -222,32 +253,85 @@ export function mountSettingsPage(container, ctx) {
       return;
     }
 
+    const anyDownloading =
+      Boolean(pendingToolId) ||
+      TOOL_METADATA.some((t) => {
+        const entry = dlMap[t.id] || {};
+        const st = String(entry.state || entry.status || '').trim().toLowerCase();
+        return ACTIVE_DOWNLOAD_STATES.has(st);
+      });
+
     tbody.innerHTML = TOOL_METADATA.map((tool) => {
       const info = deps[tool.id] || {};
       const dl = dlMap[tool.id] || {};
-      const dlState = String(dl.state || dl.status || '').toLowerCase();
-      const isDownloading = dlState === 'downloading' || dlState === 'extracting' || dlState === 'running';
+      const dlState = String(dl.state || dl.status || '').trim().toLowerCase();
+      const isPendingLocal = pendingToolId === tool.id;
+      const isDownloading = isPendingLocal || ACTIVE_DOWNLOAD_STATES.has(dlState);
       const installed = Boolean(info.installed ?? info.available);
       const errorMsg = dl.error || info.error || '';
+      const resolvedPath = String(info.path || info.executable || '').trim() || '-';
+      const versionText = String(info.version || '').trim() || '-';
 
-      let statusBadge = installed
-        ? `<span class="status-dot-badge status-dot-badge--green">Installed</span>`
-        : `<span class="status-dot-badge status-dot-badge--amber">Missing</span>`;
+      let statusBadge;
+      let actionHtml;
       if (isDownloading) {
-        const rawProgress = dl.progress ?? dl.percent;
-        const pctLabel =
-          typeof rawProgress === 'string' && rawProgress.trim()
-            ? ` ${rawProgress.trim()}`
-            : Number.isFinite(Number(rawProgress))
-              ? ` ${Math.round(Number(rawProgress))}%`
-              : '';
-        statusBadge = `<span class="status-dot-badge status-dot-badge--teal">Installing${escapeHtml(pctLabel)}</span>`;
-      } else if (dlState === 'error' || dlState === 'failed') {
-        statusBadge = `<span class="status-dot-badge status-dot-badge--red">Error</span>`;
+        const phaseLabel = resolveDownloadPhaseLabel(dlState, isPendingLocal);
+        const progressLabel = resolveProgressButtonLabel(dl);
+        statusBadge = `<span class="status-dot-badge status-dot-badge--amber">${escapeHtml(phaseLabel)}</span>`;
+        actionHtml = `
+          <button
+            type="button"
+            class="btn btn--sm btn--dep-progress tabular-nums"
+            data-dep-state="downloading"
+            style="white-space:nowrap;"
+            disabled
+          >
+            ${renderIcon('refreshCw', 'icon is-spinning')}<span>${escapeHtml(progressLabel)}</span>
+          </button>
+        `;
+      } else if (installed) {
+        statusBadge = `<span class="status-dot-badge status-dot-badge--green">Installed</span>`;
+        actionHtml = `
+          <button
+            type="button"
+            class="btn btn--sm btn--dep-installed"
+            data-dep-state="installed"
+            style="white-space:nowrap;"
+            disabled
+            title="Already installed"
+          >
+            ${renderIcon('check')}<span>Installed</span>
+          </button>
+        `;
+      } else if (dlState === 'failed' || dlState === 'error') {
+        statusBadge = `<span class="status-dot-badge status-dot-badge--red">Failed</span>`;
+        actionHtml = `
+          <button
+            type="button"
+            class="btn btn--sm"
+            data-download-tool="${tool.id}"
+            data-dep-state="failed"
+            style="white-space:nowrap;"
+            ${anyDownloading ? 'disabled' : ''}
+          >
+            ${renderIcon('rotateCcw')}<span>Retry</span>
+          </button>
+        `;
+      } else {
+        statusBadge = `<span class="status-dot-badge status-dot-badge--amber">Missing</span>`;
+        actionHtml = `
+          <button
+            type="button"
+            class="btn btn--sm btn--teal"
+            data-download-tool="${tool.id}"
+            data-dep-state="missing"
+            style="white-space:nowrap;"
+            ${anyDownloading ? 'disabled' : ''}
+          >
+            ${renderIcon('download')}<span>Download</span>
+          </button>
+        `;
       }
-
-      const verSrc = [info.version, info.source].filter(Boolean).join(' · ') || '-';
-      const resolvedPath = info.path || info.executable || '-';
 
       return `
         <tr data-tool-row="${tool.id}">
@@ -256,36 +340,29 @@ export function mountSettingsPage(container, ctx) {
             <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(tool.purpose)}</div>
             ${errorMsg ? `<div style="font-size:11px;color:var(--status-red);margin-top:2px;">${escapeHtml(errorMsg)}</div>` : ''}
           </td>
-          <td>${statusBadge}</td>
-          <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(verSrc)}">${escapeHtml(verSrc)}</td>
           <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(resolvedPath)}">${escapeHtml(resolvedPath)}</td>
-          <td>
-            <button
-              type="button"
-              class="btn btn--sm ${installed ? '' : 'btn--primary'}"
-              data-download-tool="${tool.id}"
-              data-force-download="${installed ? '1' : '0'}"
-              style="white-space:nowrap;"
-              ${isDownloading ? 'disabled' : ''}
-            >
-              ${renderIcon('download')}<span>${isDownloading ? 'Working...' : installed ? 'Reinstall' : 'Download'}</span>
-            </button>
-          </td>
+          <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(versionText)}">${escapeHtml(versionText)}</td>
+          <td>${statusBadge}</td>
+          <td>${actionHtml}</td>
         </tr>
       `;
     }).join('');
 
     tbody.querySelectorAll('[data-download-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.disabled) {
+          return;
+        }
         const toolId = btn.dataset.downloadTool;
-        const force = btn.dataset.forceDownload === '1';
-        void triggerDownload(toolId, force);
+        if (toolId) {
+          void triggerDownload(toolId);
+        }
       });
     });
 
     const anyActive = Object.values(dlMap).some((entry) => {
-      const st = String(entry?.state || entry?.status || '').toLowerCase();
-      return st === 'downloading' || st === 'extracting' || st === 'running';
+      const st = String(entry?.state || entry?.status || '').trim().toLowerCase();
+      return ACTIVE_DOWNLOAD_STATES.has(st);
     });
     if (anyActive && !pollTimer) {
       pollTimer = setInterval(() => {
@@ -318,14 +395,29 @@ export function mountSettingsPage(container, ctx) {
     }
   }
 
-  async function triggerDownload(toolId, force) {
+  async function triggerDownload(toolId) {
+    const currentDlMap = store.getState().downloadStatus || {};
+    const alreadyActive =
+      Boolean(pendingToolId) ||
+      TOOL_METADATA.some((t) => {
+        const entry = currentDlMap[t.id] || {};
+        const st = String(entry.state || entry.status || '').trim().toLowerCase();
+        return ACTIVE_DOWNLOAD_STATES.has(st);
+      });
+    if (alreadyActive) {
+      return;
+    }
+    pendingToolId = toolId;
+    renderDepsTable(store.getState());
     try {
-      await api.downloadTool(toolId, force);
+      await api.downloadTool(toolId, false);
       showToast(`Started ${toolId} installation`, 'info');
-      await pollDownloadProgress();
     } catch (err) {
       showToast(err?.detail || err?.message || `Failed to start ${toolId} download`, 'error');
+    } finally {
+      pendingToolId = null;
       await pollDownloadProgress();
+      renderDepsTable(store.getState());
     }
   }
 
@@ -362,10 +454,6 @@ export function mountSettingsPage(container, ctx) {
 
   container.querySelector('#setGoWorkspaceBtn')?.addEventListener('click', () => {
     router?.navigate?.('workspace');
-  });
-
-  container.querySelector('#setViewLiveLogsBtn')?.addEventListener('click', () => {
-    router?.navigate?.('logs');
   });
 
   container.querySelector('#setRefreshDepsBtn')?.addEventListener('click', async () => {

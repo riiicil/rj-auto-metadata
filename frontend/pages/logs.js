@@ -6,7 +6,7 @@ import { showToast } from '../components/toast.js';
  * Live session log stream view (#/logs) isolated from Workspace.
  */
 export function mountLogsPage(container, ctx) {
-  const { store, api, router } = ctx;
+  const { store, api } = ctx;
   const cleanupFns = [];
 
   const initial = store.getState();
@@ -48,14 +48,10 @@ export function mountLogsPage(container, ctx) {
             <span class="hud-status-dot" aria-hidden="true"></span>
             <span id="logsCountLabel">0 / 0 entries</span>
           </span>
-          <span class="badge" id="logsWsBadge">WS: disconnected</span>
         </div>
         <div class="hud-footer-actions">
           <button type="button" class="btn btn--sm" id="logsOpenFolderBtn">
             ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
-          </button>
-          <button type="button" class="btn btn--sm" id="logsOpenSettingsToolsBtn">
-            ${renderIcon('wrench')}<span>External Tools &amp; Runtime</span>
           </button>
         </div>
       </footer>
@@ -67,7 +63,19 @@ export function mountLogsPage(container, ctx) {
     const q = searchFilter.trim().toLowerCase();
     return allLogs.filter((entry) => {
       const lvl = String(entry.level || 'INFO').toUpperCase();
-      if (levelFilter !== 'ALL' && lvl !== levelFilter) {
+      if (levelFilter === 'ERROR') {
+        if (lvl !== 'ERROR' && lvl !== 'CRITICAL') {
+          return false;
+        }
+      } else if (levelFilter === 'WARNING') {
+        if (lvl !== 'WARNING' && lvl !== 'WARN') {
+          return false;
+        }
+      } else if (levelFilter === 'INFO') {
+        if (lvl !== 'INFO' && lvl !== 'SUCCESS') {
+          return false;
+        }
+      } else if (levelFilter !== 'ALL' && lvl !== levelFilter) {
         return false;
       }
       if (q) {
@@ -83,11 +91,10 @@ export function mountLogsPage(container, ctx) {
   function renderLogs(state) {
     const viewport = container.querySelector('#logsViewport');
     const countLabel = container.querySelector('#logsCountLabel');
-    const wsBadge = container.querySelector('#logsWsBadge');
     const allLogs = state.logs || [];
     const filtered = getFilteredLogs(state);
     const tail = allLogs[allLogs.length - 1];
-    const sig = `${allLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${levelFilter}:${searchFilter}:${state.wsStatus}`;
+    const sig = `${allLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${levelFilter}:${searchFilter}`;
     if (sig === lastRenderSignature) {
       return;
     }
@@ -96,17 +103,14 @@ export function mountLogsPage(container, ctx) {
     if (countLabel) {
       countLabel.textContent = `${filtered.length} / ${allLogs.length} entries`;
     }
-    if (wsBadge) {
-      const wsSt = String(state.wsStatus || 'disconnected');
-      wsBadge.textContent = `WS: ${wsSt}`;
-      wsBadge.className = `badge badge--${wsSt === 'connected' ? 'green' : wsSt === 'reconnecting' ? 'amber' : 'neutral'}`;
-    }
     if (!viewport) {
       return;
     }
 
+    viewport.classList.toggle('is-empty', filtered.length === 0);
+
     if (filtered.length === 0) {
-      viewport.innerHTML = `<div class="empty-state">No live session logs match the active filters yet.</div>`;
+      viewport.innerHTML = `<div class="empty-state logs-empty-state">No live session logs match the active filters yet.</div>`;
       return;
     }
 
@@ -118,14 +122,16 @@ export function mountLogsPage(container, ctx) {
             ? 'error'
             : level === 'WARNING' || level === 'WARN'
               ? 'warning'
-              : 'info';
+              : level === 'SUCCESS'
+                ? 'success'
+                : 'info';
         const timePart = entry.timestamp ? String(entry.timestamp).slice(11, 19) : '--:--:--';
         return `
           <div class="log-line log-line--${cls}">
             <span class="log-line-time">${escapeHtml(timePart)}</span>
-            <span>[${escapeHtml(level)}]</span>
-            ${entry.job_id ? `<span class="badge badge--neutral">#${escapeHtml(String(entry.job_id))}</span>` : ''}
-            <span>${escapeHtml(entry.message || '')}</span>
+            <span class="log-line-level">[${escapeHtml(level)}]</span>
+            ${entry.job_id ? `<span class="badge badge--neutral log-line-job">#${escapeHtml(String(entry.job_id))}</span>` : ''}
+            <span class="log-line-message">${escapeHtml(entry.message || '')}</span>
           </div>
         `;
       })
@@ -196,11 +202,6 @@ export function mountLogsPage(container, ctx) {
     } catch (err) {
       showToast(err?.detail || err?.message || 'Failed to open logs folder', 'error');
     }
-  });
-
-  container.querySelector('#logsOpenSettingsToolsBtn')?.addEventListener('click', () => {
-    store.patch({ settingsTab: 'tools' });
-    router?.navigate?.('settings');
   });
 
   const unsub = store.subscribe(renderLogs);

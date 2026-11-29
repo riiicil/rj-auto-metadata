@@ -97,8 +97,15 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.modal-dialog--studio\s*\{/);
   assert.match(compCss, /\.modal-dialog--preview\s*\{/);
   assert.match(compCss, /\.btn--teal\s*\{/);
+  assert.match(compCss, /\.btn--dep-installed/);
+  assert.match(compCss, /\.btn--dep-progress/);
   assert.match(pagesCss, /\.hud-sidebar-scroll\s*\{/);
   assert.match(pagesCss, /\.hud-empty-state\s*\{/);
+  assert.match(pagesCss, /\.logs-viewport\.is-empty\s*\{/);
+  assert.match(pagesCss, /\.logs-empty-state/);
+  assert.match(pagesCss, /\.log-line--success/);
+  assert.match(pagesCss, /\.log-line-level\s*\{/);
+  assert.match(pagesCss, /\.log-line-message\s*\{/);
   assert.match(pagesCss, /\.res-studio-toolbar\s*\{/);
   assert.match(pagesCss, /\.gallery-card-keywords\s*\{/);
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);

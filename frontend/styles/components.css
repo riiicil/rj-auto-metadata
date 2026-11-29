@@ -182,6 +182,24 @@
     background: rgba(255, 197, 51, 0.22);
   }
 
+  .btn--dep-installed,
+  .btn--dep-installed:disabled {
+    background: rgba(255, 255, 255, 0.03);
+    border-color: var(--rc-border-subtle);
+    color: var(--text-muted);
+    opacity: 0.72;
+    cursor: default;
+  }
+
+  .btn--dep-progress,
+  .btn--dep-progress:disabled {
+    background: var(--status-amber-soft);
+    border-color: var(--status-amber-border);
+    color: var(--status-amber);
+    opacity: 0.92;
+    cursor: wait;
+  }
+
   .btn--ghost {
     background: transparent;
     border-color: transparent;

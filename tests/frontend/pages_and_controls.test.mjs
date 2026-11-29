@@ -936,15 +936,26 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
   }
 });
 
-test('mountLogsPage filters entries, copies to clipboard, clears, and routes to Settings External Tools tab', async () => {
+test('mountLogsPage filters entries, copies to clipboard, clears, and opens logs folder without WS or Settings footer clutter', async () => {
   const dom = installDomGlobals();
   try {
-    const ctx = createMockCtx(dom);
+    let logsFolderOpened = false;
+    const ctx = createMockCtx(dom, {
+      api: {
+        async openLogsFolder() {
+          logsFolderOpened = true;
+          return { status: 'ok' };
+        }
+      }
+    });
     ctx.store.appendLog({ job_id: 1, level: 'INFO', timestamp: '2026-11-29T12:00:00Z', message: 'Info line' });
     ctx.store.appendLog({ job_id: 1, level: 'ERROR', timestamp: '2026-11-29T12:00:01Z', message: 'Error line' });
 
     const unmount = mountLogsPage(dom.document.getElementById('appViewRoot'), ctx);
     const doc = dom.document;
+    assert.equal(doc.getElementById('logsWsBadge'), null);
+    assert.equal(doc.getElementById('logsOpenSettingsToolsBtn'), null);
+    assert.ok(doc.getElementById('logsOpenFolderBtn'));
     assert.equal(doc.querySelectorAll('#logsViewport .log-line').length, 2);
 
     doc.querySelector('#logsLevelSegmented [data-value="ERROR"]').click();
@@ -954,12 +965,14 @@ test('mountLogsPage filters entries, copies to clipboard, clears, and routes to 
     await new Promise((r) => setTimeout(r, 15));
     assert.ok(dom.copiedTexts[0].includes('Error line'));
 
-    doc.getElementById('logsOpenSettingsToolsBtn').click();
-    assert.equal(ctx.store.getState().settingsTab, 'tools');
-    assert.equal(ctx.navCalls.includes('settings'), true);
+    doc.getElementById('logsOpenFolderBtn').click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(logsFolderOpened, true);
 
     doc.getElementById('logsClearBtn').click();
     assert.equal(ctx.store.getState().logs.length, 0);
+    assert.equal(doc.getElementById('logsViewport').classList.contains('is-empty'), true);
+    assert.ok(doc.querySelector('#logsViewport .logs-empty-state'));
 
     unmount();
   } finally {
@@ -997,12 +1010,15 @@ test('mountSettingsPage renders 2 tabs without 123RF country input, supports aut
     assert.equal(doc.querySelector('[data-provider-card]'), null);
     assert.equal(doc.querySelector('#setSaveBtn'), null);
     assert.equal(doc.getElementById('setCountry123rfInput'), null);
+    assert.equal(doc.getElementById('setViewLiveLogsBtn'), null);
+    assert.equal(doc.getElementById('setAutosavePill').hidden, true);
 
     const stepperIncBtn = doc.querySelectorAll('#setMaxEdgeHost .stepper-btn')[1];
     stepperIncBtn.click();
     await ctx.autosave.flush();
     assert.equal(ctx.store.getState().settings.vision_max_edge_px, 1088);
     assert.equal(doc.getElementById('setAutosavePill').dataset.state, 'saved');
+    assert.equal(doc.getElementById('setAutosavePill').hidden, false);
 
     doc.getElementById('setImportLegacyBtn').click();
     await new Promise((r) => setTimeout(r, 20));
@@ -1011,7 +1027,25 @@ test('mountSettingsPage renders 2 tabs without 123RF country input, supports aut
     doc.getElementById('setTabToolsBtn').click();
     assert.equal(doc.getElementById('setToolsPane').hidden, false);
     assert.equal(doc.querySelectorAll('#setDepsTbody [data-tool-row]').length, 3);
-    assert.ok(doc.getElementById('setDepsTbody').innerHTML.includes('Installing 42%'));
+    assert.equal(
+      doc.querySelector('[data-tool-row="ghostscript"] .status-dot-badge--amber').textContent.trim(),
+      'Downloading'
+    );
+    assert.equal(
+      doc.querySelector('[data-tool-row="ghostscript"] [data-dep-state="downloading"]').disabled,
+      true
+    );
+    assert.ok(
+      doc.querySelector('[data-tool-row="ghostscript"] [data-dep-state="downloading"]').textContent.includes('42%')
+    );
+    assert.equal(
+      doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]').disabled,
+      true
+    );
+    assert.equal(
+      doc.querySelector('[data-tool-row="ffmpeg"] [data-dep-state="missing"]').disabled,
+      true
+    );
 
     doc.getElementById('setOpenLogsBtn').click();
     await new Promise((r) => setTimeout(r, 15));
@@ -2152,6 +2186,215 @@ test('mountResultsPage enforces Addendum 6 fixed CSV table, extensionless stems,
     ctx.store.applyWsEvent({ type: 'csv_export', job_id: 20, ok: true });
     await new Promise((r) => setTimeout(r, 30));
     assert.ok(doc.querySelector('[data-platform-card="adobe_stock"]').textContent.includes('768 B'));
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountSettingsPage enforces Addendum 6 column order, 4-state dependency lock machine, auto-hiding autosave pill, and footer cleanup', async () => {
+  const dom = installDomGlobals();
+  try {
+    let resolveDownload = null;
+    const downloadCalls = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async downloadTool(toolId, force) {
+          downloadCalls.push({ toolId, force });
+          return await new Promise((resolve) => {
+            resolveDownload = resolve;
+          });
+        }
+      }
+    });
+    ctx.autosave.dispose();
+    ctx.autosave = new SettingsAutosave({ api: ctx.api, store: ctx.store, delayMs: 50, savedDisplayMs: 40 });
+
+    ctx.store.patch({
+      dependencies: {
+        exiftool: { installed: true, version: '13.26', path: 'C:\\exiftool\\exiftool.EXE', source: 'path' },
+        ghostscript: { installed: false, version: '', path: null, source: null },
+        ffmpeg: { installed: false, version: '', path: null, source: null }
+      },
+      downloadStatus: {
+        exiftool: { status: 'idle', progress: '0%', error: null },
+        ghostscript: { status: 'idle', progress: '0%', error: null },
+        ffmpeg: { status: 'idle', progress: '0%', error: null }
+      }
+    });
+
+    const unmount = mountSettingsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 1. Footer cleanup & auto-hiding autosave pill
+    assert.equal(doc.getElementById('setViewLiveLogsBtn'), null);
+    const pill = doc.getElementById('setAutosavePill');
+    assert.equal(pill.hidden, true);
+    assert.equal(pill.dataset.state, 'idle');
+
+    const stepperIncBtn = doc.querySelectorAll('#setMaxEdgeHost .stepper-btn')[1];
+    stepperIncBtn.click();
+    assert.equal(pill.hidden, false);
+    assert.equal(pill.dataset.state, 'saving');
+    assert.equal(pill.textContent, 'Saving...');
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(pill.dataset.state, 'saved');
+    assert.equal(pill.textContent, 'Saved');
+    assert.equal(pill.hidden, false);
+
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(pill.dataset.state, 'idle');
+    assert.equal(pill.hidden, true);
+
+    // 2. Table columns: Tool | Path | Version | Status | Action (no / Source or · path)
+    doc.getElementById('setTabToolsBtn').click();
+    const headers = doc.querySelectorAll('.rc-dep-table thead th').map((th) => th.textContent.trim());
+    assert.deepEqual(headers, ['Tool', 'Path', 'Version', 'Status', 'Action']);
+
+    const exifCells = doc.querySelectorAll('[data-tool-row="exiftool"] td');
+    assert.equal(exifCells[1].textContent.trim(), 'C:\\exiftool\\exiftool.EXE');
+    assert.equal(exifCells[2].textContent.trim(), '13.26');
+    assert.equal(exifCells[2].textContent.includes('path'), false);
+    assert.equal(exifCells[3].textContent.trim(), 'Installed');
+
+    // Installed row renders disabled subtle Installed button (never triggers downloadTool)
+    const installedBtn = doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]');
+    assert.equal(installedBtn.disabled, true);
+    assert.equal(installedBtn.classList.contains('btn--dep-installed'), true);
+    assert.equal(installedBtn.textContent.trim(), 'Installed');
+    installedBtn.click();
+    assert.equal(downloadCalls.length, 0);
+
+    // Missing rows start unlocked with Download buttons
+    const gsDownloadBtn = () => doc.querySelector('[data-tool-row="ghostscript"] button');
+    const ffDownloadBtn = () => doc.querySelector('[data-tool-row="ffmpeg"] button');
+    assert.equal(gsDownloadBtn().disabled, false);
+    assert.equal(gsDownloadBtn().textContent.trim(), 'Download');
+    assert.equal(ffDownloadBtn().disabled, false);
+
+    // 3. Clicking Download sets immediate Connecting state and locks sibling Missing tool
+    gsDownloadBtn().click();
+    assert.equal(downloadCalls.length, 1);
+    assert.deepEqual(downloadCalls[0], { toolId: 'ghostscript', force: false });
+    assert.equal(
+      doc.querySelector('[data-tool-row="ghostscript"] .status-dot-badge--amber').textContent.trim(),
+      'Connecting'
+    );
+    assert.equal(gsDownloadBtn().disabled, true);
+    assert.equal(gsDownloadBtn().textContent.trim(), '...');
+    assert.equal(ffDownloadBtn().disabled, true);
+
+    // Finish initial POST and cycle active download phases: downloading -> extracting -> verifying
+    resolveDownload({ status: 'started', tool: 'ghostscript' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    for (const [phase, pct, expectedBadge, expectedBtn] of [
+      ['downloading', '42%', 'Downloading', '42%'],
+      ['extracting', '96%', 'Extracting', '96%'],
+      ['verifying', '98%', 'Verifying', '98%']
+    ]) {
+      ctx.store.patch({
+        downloadStatus: {
+          ...ctx.store.getState().downloadStatus,
+          ghostscript: { status: phase, progress: pct, error: null }
+        }
+      });
+      assert.equal(
+        doc.querySelector('[data-tool-row="ghostscript"] .status-dot-badge--amber').textContent.trim(),
+        expectedBadge
+      );
+      assert.equal(gsDownloadBtn().disabled, true);
+      assert.equal(gsDownloadBtn().textContent.trim(), expectedBtn);
+      assert.equal(ffDownloadBtn().disabled, true);
+    }
+
+    // 4. Failed state renders red Failed badge + enabled Retry and unlocks sibling
+    ctx.store.patch({
+      downloadStatus: {
+        ...ctx.store.getState().downloadStatus,
+        ghostscript: { status: 'failed', progress: '0%', error: 'Checksum mismatch' }
+      }
+    });
+    assert.equal(
+      doc.querySelector('[data-tool-row="ghostscript"] .status-dot-badge--red').textContent.trim(),
+      'Failed'
+    );
+    assert.equal(gsDownloadBtn().dataset.depState, 'failed');
+    assert.equal(gsDownloadBtn().textContent.trim(), 'Retry');
+    assert.equal(gsDownloadBtn().disabled, false);
+    assert.equal(ffDownloadBtn().disabled, false);
+
+    // Sibling active download locks Retry button on failed tool as well
+    ctx.store.patch({
+      downloadStatus: {
+        ...ctx.store.getState().downloadStatus,
+        ffmpeg: { status: 'downloading', progress: '15%', error: null }
+      }
+    });
+    assert.equal(gsDownloadBtn().disabled, true);
+    assert.equal(ffDownloadBtn().textContent.trim(), '15%');
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountLogsPage enforces Addendum 6 footer cleanup, centered empty state, level filtering, and color hierarchy', () => {
+  const dom = installDomGlobals();
+  try {
+    const ctx = createMockCtx(dom);
+    const unmount = mountLogsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+
+    // 1. Footer cleanup & centered empty state
+    assert.equal(doc.getElementById('logsWsBadge'), null);
+    assert.equal(doc.getElementById('logsOpenSettingsToolsBtn'), null);
+    assert.ok(doc.getElementById('logsOpenFolderBtn'));
+
+    const viewport = doc.getElementById('logsViewport');
+    assert.equal(viewport.classList.contains('is-empty'), true);
+    assert.equal(
+      viewport.querySelector('.logs-empty-state').textContent.trim(),
+      'No live session logs match the active filters yet.'
+    );
+
+    // 2. Append INFO, SUCCESS, WARNING, ERROR entries -> structured level/message hierarchy
+    ctx.store.appendLog({ job_id: 2, level: 'INFO', timestamp: '2026-11-30T06:00:01Z', message: 'Starting job' });
+    ctx.store.appendLog({ job_id: 2, level: 'SUCCESS', timestamp: '2026-11-30T06:00:02Z', message: 'Embedded EXIF' });
+    ctx.store.appendLog({ job_id: 2, level: 'WARNING', timestamp: '2026-11-30T06:00:03Z', message: 'No platforms selected' });
+    ctx.store.appendLog({ job_id: 2, level: 'ERROR', timestamp: '2026-11-30T06:00:04Z', message: 'Auth failed' });
+
+    assert.equal(viewport.classList.contains('is-empty'), false);
+    assert.equal(viewport.querySelectorAll('.log-line').length, 4);
+    assert.ok(viewport.querySelector('.log-line--info .log-line-level'));
+    assert.ok(viewport.querySelector('.log-line--info .log-line-message'));
+    assert.ok(viewport.querySelector('.log-line--success .log-line-level'));
+    assert.ok(viewport.querySelector('.log-line--success .log-line-message'));
+    assert.ok(viewport.querySelector('.log-line--warning .log-line-level'));
+    assert.ok(viewport.querySelector('.log-line--warning .log-line-message'));
+    assert.ok(viewport.querySelector('.log-line--error .log-line-level'));
+    assert.ok(viewport.querySelector('.log-line--error .log-line-message'));
+
+    // 3. Level filter coverage
+    doc.querySelector('#logsLevelSegmented [data-value="INFO"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 2);
+    doc.querySelector('#logsLevelSegmented [data-value="WARNING"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 1);
+    doc.querySelector('#logsLevelSegmented [data-value="ERROR"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 1);
+    doc.querySelector('#logsLevelSegmented [data-value="ALL"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 4);
+
+    // 4. Clear restores empty state
+    doc.getElementById('logsClearBtn').click();
+    assert.equal(viewport.classList.contains('is-empty'), true);
+    assert.ok(viewport.querySelector('.logs-empty-state'));
 
     unmount();
     ctx.autosave.dispose();

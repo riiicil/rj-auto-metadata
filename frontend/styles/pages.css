@@ -603,30 +603,106 @@
     gap: 4px;
   }
 
+  .logs-viewport.is-empty {
+    align-items: center;
+    justify-content: center;
+  }
+
+  .logs-viewport .logs-empty-state,
+  .logs-viewport .empty-state {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 24px 16px;
+    font-family: var(--font-sans);
+  }
+
   .log-line {
     display: flex;
     align-items: baseline;
     gap: 8px;
+    padding: 2px 6px;
+    border-radius: var(--radius-xs);
     word-break: break-word;
     user-select: text;
   }
 
-  .log-line--error,
-  .log-line--critical {
-    color: var(--status-red);
+  .log-line--info {
+    background: transparent;
+  }
+
+  .log-line--success {
+    background: rgba(89, 212, 153, 0.05);
   }
 
   .log-line--warning {
-    color: var(--status-amber);
+    background: rgba(255, 197, 51, 0.05);
   }
 
-  .log-line--info {
-    color: var(--text-secondary);
+  .log-line--error,
+  .log-line--critical {
+    background: rgba(255, 97, 97, 0.06);
   }
 
   .log-line-time {
-    color: var(--text-muted);
+    color: var(--text-disabled);
     flex-shrink: 0;
+  }
+
+  .log-line-level {
+    font-weight: 600;
+    flex-shrink: 0;
+    letter-spacing: 0.02em;
+  }
+
+  .log-line-job {
+    flex-shrink: 0;
+    font-size: 10px;
+    padding: 0 5px;
+    height: 17px;
+  }
+
+  .log-line-message {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-ink);
+  }
+
+  .log-line--info .log-line-level {
+    color: var(--accent-bright);
+  }
+
+  .log-line--info .log-line-message {
+    color: var(--text-secondary);
+  }
+
+  .log-line--success .log-line-level {
+    color: var(--status-green);
+  }
+
+  .log-line--success .log-line-message {
+    color: var(--text-ink);
+  }
+
+  .log-line--warning .log-line-level {
+    color: var(--status-amber);
+  }
+
+  .log-line--warning .log-line-message {
+    color: var(--text-ink);
+  }
+
+  .log-line--error .log-line-level,
+  .log-line--critical .log-line-level {
+    color: var(--status-red);
+  }
+
+  .log-line--error .log-line-message,
+  .log-line--critical .log-line-message {
+    color: var(--text-primary);
   }
 
   .item-modal-grid {
