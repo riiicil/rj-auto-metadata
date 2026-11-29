@@ -61,6 +61,39 @@ function getPlatformTableHeaders(platformId) {
   }
 }
 
+function getItemKeywordsPreview(item) {
+  const list = Array.isArray(item?.keywords)
+    ? item.keywords.map((kw) => String(kw || '').trim()).filter(Boolean)
+    : parseKeywordsText(item?.keywords_text || '');
+  return {
+    count: list.length,
+    preview: list.length > 0 ? list.join(', ') : 'No keywords'
+  };
+}
+
+const STATUS_FILTER_OPTIONS = [
+  { value: '', label: 'All Statuses' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'failed', label: 'Failed' },
+  { value: 'skipped', label: 'Skipped' },
+  { value: 'cancelled', label: 'Cancelled' }
+];
+
+const MEDIA_FILTER_OPTIONS = [
+  { value: '', label: 'All Media' },
+  { value: 'image', label: 'Image' },
+  { value: 'vector', label: 'Vector' },
+  { value: 'video', label: 'Video' }
+];
+
+const SORT_FIELD_OPTIONS = [
+  { value: 'order', label: 'Order' },
+  { value: 'filename', label: 'Name' },
+  { value: 'title_len', label: 'Title length' },
+  { value: 'kw_count', label: 'Keywords' },
+  { value: 'size', label: 'Size' }
+];
+
 /**
  * Mount the Results & CSV Export workspace with live bidirectional SQLite synchronization.
  */
@@ -71,6 +104,7 @@ export function mountResultsPage(container, ctx) {
   let customExportDir = '';
   let serverExportDir = '';
   let lastLoadedJobId = null;
+  let lastJobItemsKey = '';
   let lastGridRenderKey = '';
   let lastCsvTableKey = '';
   let lastAnchorIndex = -1;
@@ -91,21 +125,9 @@ export function mountResultsPage(container, ctx) {
         <div id="resTopbarBadgeHost" style="position:absolute;right:16px;display:flex;align-items:center;gap:8px;"></div>
       </div>
 
-      <div class="studio-toolbar studio-toolbar--wrap" id="resToolbar">
-        <div class="studio-toolbar-group" style="flex:1;flex-wrap:wrap;">
-          <div id="resJobSelectHost" style="width:230px;"></div>
-          <div class="rc-search-wrap" style="width:195px;">
-            ${renderIcon('search')}
-            <input
-              type="text"
-              class="input-control"
-              id="resSearchInput"
-              placeholder="Filter filename, title, keyword..."
-            />
-          </div>
-          <div id="resStatusHost" style="width:125px;"></div>
-          <div id="resMediaHost" style="width:108px;"></div>
-          <div id="resSortHost" style="width:128px;"></div>
+      <div class="studio-toolbar res-studio-toolbar" id="resToolbar">
+        <div class="studio-toolbar-group toolbar-left">
+          <div id="resJobSelectHost" class="res-job-select-host"></div>
           <div class="rc-studio-selection-bar" id="resSelectionBar" hidden>
             <span class="toolbar-sep" aria-hidden="true"></span>
             <button type="button" class="btn btn--sm btn--ghost" id="resSelectAllBtn">Select All</button>
@@ -116,6 +138,88 @@ export function mountResultsPage(container, ctx) {
           </div>
         </div>
         <div class="studio-toolbar-group toolbar-right">
+          <div class="rc-search-wrap res-search-wrap">
+            ${renderIcon('search')}
+            <input
+              type="text"
+              class="input-control"
+              id="resSearchInput"
+              placeholder="Filter filename, title, keyword..."
+            />
+          </div>
+          <div id="resStatusHost" class="rc-explorer-menu-wrap">
+            <button
+              type="button"
+              class="btn btn--sm rc-explorer-trigger"
+              id="resStatusMenuBtn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              <span id="resStatusBtnLabel">All Statuses</span>${renderIcon('chevronDown')}
+            </button>
+            <div class="rc-explorer-menu" id="resStatusPopover" role="menu" hidden>
+              ${STATUS_FILTER_OPTIONS.map(
+                (opt) => `
+                <button type="button" class="rc-explorer-menu-item" role="menuitemradio" aria-checked="false" data-status-filter="${escapeHtml(opt.value)}">
+                  <span class="rc-explorer-check"></span>
+                  <span>${escapeHtml(opt.label)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+          <div id="resMediaHost" class="rc-explorer-menu-wrap">
+            <button
+              type="button"
+              class="btn btn--sm btn--icon rc-explorer-trigger"
+              id="resMediaMenuBtn"
+              title="Filter by media type"
+              aria-label="Filter by media type"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >${renderIcon('filter')}</button>
+            <div class="rc-explorer-menu" id="resMediaPopover" role="menu" hidden>
+              ${MEDIA_FILTER_OPTIONS.map(
+                (opt) => `
+                <button type="button" class="rc-explorer-menu-item" role="menuitemradio" aria-checked="false" data-media-filter="${escapeHtml(opt.value)}">
+                  <span class="rc-explorer-check"></span>
+                  <span>${escapeHtml(opt.label)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+          <div id="resSortHost" class="rc-explorer-menu-wrap">
+            <button
+              type="button"
+              class="btn btn--sm rc-explorer-trigger"
+              id="resSortMenuBtn"
+              title="Sort assets"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              ${renderIcon('arrowUpDown')}<span>Sort by</span>
+            </button>
+            <div class="rc-explorer-menu" id="resSortPopover" role="menu" hidden>
+              ${SORT_FIELD_OPTIONS.map(
+                (opt) => `
+                <button type="button" class="rc-explorer-menu-item" role="menuitemradio" aria-checked="false" data-sort-field="${escapeHtml(opt.value)}">
+                  <span class="rc-explorer-check"></span>
+                  <span>${escapeHtml(opt.label)}</span>
+                </button>
+              `
+              ).join('')}
+              <div class="rc-explorer-menu-sep" role="separator"></div>
+              <button type="button" class="rc-explorer-menu-item" role="menuitemradio" aria-checked="false" data-sort-dir="asc">
+                <span class="rc-explorer-check"></span>
+                <span>Ascending</span>
+              </button>
+              <button type="button" class="rc-explorer-menu-item" role="menuitemradio" aria-checked="false" data-sort-dir="desc">
+                <span class="rc-explorer-check"></span>
+                <span>Descending</span>
+              </button>
+            </div>
+          </div>
           <div id="resViewModeHost">
             <div class="topbar-tabs" id="resViewModeSeg" style="padding:2px;">
               <button type="button" class="topbar-tab" id="resViewGridBtn" data-view-mode="grid" style="height:24px;padding:0 8px;" title="Grid View" aria-label="Grid View">
@@ -128,9 +232,6 @@ export function mountResultsPage(container, ctx) {
           </div>
           <button type="button" class="btn btn--sm" id="resOpenOutBtn" title="Open job output folder">
             ${renderIcon('folderOpen')}<span>Output</span>
-          </button>
-          <button type="button" class="btn btn--sm btn--danger" id="resDeleteJobBtn" title="Delete selected job from history">
-            ${renderIcon('trash')}<span>Delete Job</span>
           </button>
         </div>
       </div>
@@ -215,32 +316,48 @@ export function mountResultsPage(container, ctx) {
     const statusFilter = String(filters.status || '').toLowerCase();
     const mediaFilter = String(filters.media_type || '').toLowerCase();
     const sortBy = state.results?.sortBy || 'order';
+    const sortDir = state.results?.sortDir === 'desc' ? 'desc' : 'asc';
+    const dir = sortDir === 'desc' ? -1 : 1;
 
-    const filtered = items.filter((item) => {
-      if (statusFilter && String(item.status || '').toLowerCase() !== statusFilter) {
-        return false;
-      }
-      if (mediaFilter && String(item.media_type || '').toLowerCase() !== mediaFilter) {
-        return false;
-      }
-      if (search) {
-        const kws = Array.isArray(item.keywords) ? item.keywords.join(', ') : item.keywords_text || '';
-        const haystack = `${item.filename || ''} ${item.title || ''} ${item.description || ''} ${kws}`.toLowerCase();
-        if (!haystack.includes(search)) {
+    const indexed = items
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => {
+        if (statusFilter && String(item.status || '').toLowerCase() !== statusFilter) {
           return false;
         }
+        if (mediaFilter && String(item.media_type || '').toLowerCase() !== mediaFilter) {
+          return false;
+        }
+        if (search) {
+          const kws = Array.isArray(item.keywords) ? item.keywords.join(', ') : item.keywords_text || '';
+          const haystack = `${item.filename || ''} ${item.title || ''} ${item.description || ''} ${kws}`.toLowerCase();
+          if (!haystack.includes(search)) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+    indexed.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'filename') {
+        cmp = String(a.item.filename || '').localeCompare(String(b.item.filename || ''));
+      } else if (sortBy === 'title_len') {
+        cmp = String(a.item.title || '').length - String(b.item.title || '').length;
+      } else if (sortBy === 'kw_count') {
+        cmp = getItemKeywordsPreview(a.item).count - getItemKeywordsPreview(b.item).count;
+      } else if (sortBy === 'size') {
+        cmp = Number(a.item.size_bytes || 0) - Number(b.item.size_bytes || 0);
+      } else {
+        cmp = a.idx - b.idx;
       }
-      return true;
+      if (cmp !== 0) {
+        return cmp * dir;
+      }
+      return (a.idx - b.idx) * dir;
     });
 
-    if (sortBy === 'filename') {
-      filtered.sort((a, b) => String(a.filename || '').localeCompare(String(b.filename || '')));
-    } else if (sortBy === 'title_len') {
-      filtered.sort((a, b) => String(b.title || '').length - String(a.title || '').length);
-    } else if (sortBy === 'kw_count') {
-      filtered.sort((a, b) => (b.keywords?.length || 0) - (a.keywords?.length || 0));
-    }
-    return filtered;
+    return indexed.map((entry) => entry.item);
   }
 
   async function refreshExportsOnly(jobId) {
@@ -334,6 +451,7 @@ export function mountResultsPage(container, ctx) {
     const job = getSelectedJob(state);
     const selectedSet = new Set(state.results?.selectedItemIds || []);
     const checkedSet = new Set(state.results?.checkedItemIds || []);
+    const focusId = state.results?.focusItemId ?? null;
     const filteredIds = filtered.map((it) => it.id);
     const allFilteredChecked =
       filteredIds.length > 0 && filteredIds.every((id) => checkedSet.has(id));
@@ -354,10 +472,14 @@ export function mountResultsPage(container, ctx) {
     }
 
     container.querySelectorAll('#resGalleryViewHost [data-item-id]').forEach((el) => {
+      if (el.tagName === 'INPUT') {
+        return;
+      }
       const id = Number(el.dataset.itemId);
       const isChecked = checkedSet.has(id);
       el.classList.toggle('is-selected', selectedSet.has(id));
       el.classList.toggle('is-checked', isChecked);
+      el.classList.toggle('is-focused', focusId === id);
       const cb = el.querySelector('[data-row-select]');
       if (cb) {
         cb.checked = isChecked;
@@ -507,8 +629,12 @@ export function mountResultsPage(container, ctx) {
     const renderKey = [
       job?.id || 'none',
       viewMode,
-      focusId || 'nofocus',
-      filtered.map((it) => `${it.id}:${it.status}:${it.exif_status}:${it.size_bytes || 0}:${it.title || ''}:${(it.keywords || []).length}`).join('|')
+      filtered
+        .map((it) => {
+          const kwInfo = getItemKeywordsPreview(it);
+          return `${it.id}:${it.status}:${it.size_bytes || 0}:${it.title || ''}:${kwInfo.count}:${kwInfo.preview}`;
+        })
+        .join('|')
     ].join('::');
 
     if (renderKey === lastGridRenderKey) {
@@ -537,8 +663,8 @@ export function mountResultsPage(container, ctx) {
           ${filtered
             .map((item, idx) => {
               const stBadge = normalizeStatusBadge(item.status);
-              const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
-              const kwCount = Array.isArray(item.keywords) ? item.keywords.length : 0;
+              const kwInfo = getItemKeywordsPreview(item);
+              const titleText = item.title || item.description || 'No generated title';
               const isSelected = selectedSet.has(item.id);
               const isChecked = checkedSet.has(item.id);
               const selectedClass = isSelected ? 'is-selected' : '';
@@ -553,21 +679,22 @@ export function mountResultsPage(container, ctx) {
                     ${getMediaPlaceholderIcon(item.media_type)}
                   </div>
                   <div class="rc-clip-card-body">
-                    <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
-                    <div class="rc-clip-card-meta">
-                      <span class="truncate-cell" style="max-width:440px;">${escapeHtml(item.title || item.description || 'No generated title')}</span>
+                    <div class="rc-clip-card-header">
+                      <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
+                      ${
+                        Number(item.size_bytes) > 0
+                          ? `<span class="rc-clip-card-filemeta mono tabular-nums">${escapeHtml(formatByteSize(item.size_bytes))}</span>`
+                          : ''
+                      }
                     </div>
-                    <div class="rc-clip-card-meta mono">
-                      <span>${escapeHtml(item.media_type || '-')}</span>
-                      <span>·</span>
-                      <span class="tabular-nums">${escapeHtml(formatByteSize(item.size_bytes))}</span>
-                      <span>·</span>
-                      <span class="tabular-nums">${kwCount} kw</span>
+                    <div class="gallery-card-subtitle" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</div>
+                    <div class="gallery-card-keywords">
+                      <span class="gallery-card-keywords-text" title="${escapeHtml(kwInfo.preview)}">${escapeHtml(kwInfo.preview)}</span>
+                      <span class="badge gallery-card-kw-count tabular-nums">${kwInfo.count} kw</span>
                     </div>
                   </div>
                   <div class="rc-clip-card-actions">
                     <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
-                    <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
                     <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}">Edit</button>
                   </div>
                 </div>
@@ -582,8 +709,8 @@ export function mountResultsPage(container, ctx) {
           ${filtered
             .map((item, idx) => {
               const stBadge = normalizeStatusBadge(item.status);
-              const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
-              const kwCount = Array.isArray(item.keywords) ? item.keywords.length : 0;
+              const kwInfo = getItemKeywordsPreview(item);
+              const titleText = item.title || item.description || 'No generated title';
               const isSelected = selectedSet.has(item.id);
               const isChecked = checkedSet.has(item.id);
               const selectedClass = isSelected ? 'is-selected' : '';
@@ -597,12 +724,16 @@ export function mountResultsPage(container, ctx) {
                   <div class="gallery-thumb" data-res-thumb-id="${item.id}">
                     ${getMediaPlaceholderIcon(item.media_type)}
                   </div>
-                  <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
-                  <div class="gallery-card-subtitle">${escapeHtml(item.title || item.description || 'No generated title')}</div>
+                  <div class="gallery-card-details">
+                    <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
+                    <div class="gallery-card-subtitle" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</div>
+                    <div class="gallery-card-keywords">
+                      <span class="gallery-card-keywords-text" title="${escapeHtml(kwInfo.preview)}">${escapeHtml(kwInfo.preview)}</span>
+                      <span class="badge gallery-card-kw-count tabular-nums">${kwInfo.count} kw</span>
+                    </div>
+                  </div>
                   <div class="gallery-card-footer">
                     <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
-                    <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
-                    <span class="badge tabular-nums">${kwCount} kw</span>
                     <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}" style="margin-left:auto;">Edit</button>
                   </div>
                 </div>
@@ -650,7 +781,8 @@ export function mountResultsPage(container, ctx) {
         lastAnchorIndex = idx;
         store.patchResults({
           checkedItemIds: Array.from(currentChecked),
-          selectedItemIds: []
+          selectedItemIds: [],
+          focusItemId: null
         });
       });
 
@@ -683,7 +815,7 @@ export function mountResultsPage(container, ctx) {
           store.patchResults({
             checkedItemIds: Array.from(currentChecked),
             selectedItemIds: [],
-            focusItemId: itemId
+            focusItemId: null
           });
           return;
         }
@@ -704,7 +836,7 @@ export function mountResultsPage(container, ctx) {
           store.patchResults({
             checkedItemIds: Array.from(nextChecked),
             selectedItemIds: [],
-            focusItemId: itemId
+            focusItemId: null
           });
           return;
         }
@@ -719,17 +851,17 @@ export function mountResultsPage(container, ctx) {
           store.patchResults({
             checkedItemIds: Array.from(currentChecked),
             selectedItemIds: [],
-            focusItemId: itemId
+            focusItemId: null
           });
           return;
         }
 
         if (currentSelected.size === 1 && currentSelected.has(itemId)) {
           lastAnchorIndex = -1;
-          store.patchResults({ selectedItemIds: [], checkedItemIds: [] });
+          store.patchResults({ selectedItemIds: [], checkedItemIds: [], focusItemId: null });
         } else {
           lastAnchorIndex = idx;
-          store.patchResults({ selectedItemIds: [itemId], checkedItemIds: [], focusItemId: itemId });
+          store.patchResults({ selectedItemIds: [itemId], checkedItemIds: [], focusItemId: null });
         }
       });
 
@@ -1121,7 +1253,6 @@ export function mountResultsPage(container, ctx) {
     const mediaHost = container.querySelector('#resMediaHost');
     const sortHost = container.querySelector('#resSortHost');
     const viewModeHost = container.querySelector('#resViewModeHost');
-    const deleteJobBtn = container.querySelector('#resDeleteJobBtn');
     const viewMode = state.results?.viewMode === 'list' ? 'list' : 'grid';
 
     if (statusHost) {
@@ -1136,9 +1267,8 @@ export function mountResultsPage(container, ctx) {
     if (viewModeHost) {
       viewModeHost.hidden = activeTab !== 'gallery';
     }
-    if (deleteJobBtn) {
-      deleteJobBtn.hidden = activeTab !== 'gallery';
-      deleteJobBtn.disabled = !job || isJobExecuting(job);
+    if (activeTab !== 'gallery') {
+      closeAllExplorerMenus();
     }
 
     container.querySelector('#resViewGridBtn')?.classList.toggle('is-active', viewMode === 'grid');
@@ -1184,10 +1314,6 @@ export function mountResultsPage(container, ctx) {
 
     if (badgesEl) {
       const parts = [];
-      if (job) {
-        const badge = normalizeStatusBadge(job.status);
-        parts.push(`<span class="status-dot-badge status-dot-badge--${badge.tone}">${escapeHtml(badge.label)}</span>`);
-      }
       if (dirtyCount > 0) {
         parts.push(`<span class="badge badge--amber">${dirtyCount} stale CSV</span>`);
       }
@@ -1212,12 +1338,58 @@ export function mountResultsPage(container, ctx) {
     }
   }
 
+  function confirmDeleteJob(targetJob) {
+    if (!targetJob || isJobExecuting(targetJob)) {
+      return;
+    }
+    openConfirmDialog({
+      title: `Delete Job #${targetJob.id}?`,
+      message: 'This deletes the SQLite job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
+      tone: 'danger',
+      confirmLabel: 'Delete Job',
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        await api.deleteJob(targetJob.id);
+        const cur = store.getState();
+        const remaining = (cur.jobs || []).filter((j) => j.id !== targetJob.id);
+        const currentSelected = getSelectedJob(cur);
+        const deletedSelected = currentSelected ? currentSelected.id === targetJob.id : cur.results?.selectedJobId === targetJob.id;
+        store.patch({ jobs: remaining });
+        if (deletedSelected) {
+          const nextId = remaining[0]?.id || null;
+          customExportDir = '';
+          serverExportDir = '';
+          lastAnchorIndex = -1;
+          store.patchResults({
+            selectedJobId: nextId,
+            items: [],
+            total: 0,
+            exports: [],
+            focusItemId: null,
+            selectedItemIds: [],
+            checkedItemIds: []
+          });
+          lastLoadedJobId = null;
+          if (nextId) {
+            await loadJobData(nextId);
+          }
+        }
+        showToast(`Deleted Job #${targetJob.id}`, 'success');
+      }
+    });
+  }
+
   const jobSelect = new CustomSelect(container.querySelector('#resJobSelectHost'), {
     id: 'resJobSelect',
     items: [],
     value: '',
     placeholder: 'Select job...',
     searchable: true,
+    onAction: (item) => {
+      const targetId = Number(item?.value);
+      const targetJob = (store.getState().jobs || []).find((j) => j.id === targetId);
+      confirmDeleteJob(targetJob);
+    },
     onChange: (nextVal) => {
       const id = Number(nextVal);
       if (id) {
@@ -1229,53 +1401,166 @@ export function mountResultsPage(container, ctx) {
   });
   cleanupFns.push(() => jobSelect.destroy());
 
-  const statusSelect = new CustomSelect(container.querySelector('#resStatusHost'), {
-    id: 'resStatusFilterSelect',
-    items: [
-      { value: '', label: 'All Statuses' },
-      { value: 'completed', label: 'Completed' },
-      { value: 'failed', label: 'Failed' },
-      { value: 'skipped', label: 'Skipped' },
-      { value: 'cancelled', label: 'Cancelled' }
-    ],
-    value: store.getState().results?.filters?.status || '',
-    onChange: (nextVal) => {
-      const filters = { ...(store.getState().results?.filters || {}), status: nextVal };
-      store.patchResults({ filters });
-    }
-  });
-  cleanupFns.push(() => statusSelect.destroy());
+  const statusMenuBtn = container.querySelector('#resStatusMenuBtn');
+  const statusPopover = container.querySelector('#resStatusPopover');
+  const statusBtnLabel = container.querySelector('#resStatusBtnLabel');
+  const mediaMenuBtn = container.querySelector('#resMediaMenuBtn');
+  const mediaPopover = container.querySelector('#resMediaPopover');
+  const sortMenuBtn = container.querySelector('#resSortMenuBtn');
+  const sortPopover = container.querySelector('#resSortPopover');
 
-  const mediaSelect = new CustomSelect(container.querySelector('#resMediaHost'), {
-    id: 'resMediaFilterSelect',
-    items: [
-      { value: '', label: 'All Media' },
-      { value: 'image', label: 'Image' },
-      { value: 'vector', label: 'Vector' },
-      { value: 'video', label: 'Video' }
-    ],
-    value: store.getState().results?.filters?.media_type || '',
-    onChange: (nextVal) => {
-      const filters = { ...(store.getState().results?.filters || {}), media_type: nextVal };
-      store.patchResults({ filters });
-    }
-  });
-  cleanupFns.push(() => mediaSelect.destroy());
+  const explorerMenus = [
+    { key: 'status', btn: statusMenuBtn, menu: statusPopover },
+    { key: 'media', btn: mediaMenuBtn, menu: mediaPopover },
+    { key: 'sort', btn: sortMenuBtn, menu: sortPopover }
+  ];
 
-  const sortSelect = new CustomSelect(container.querySelector('#resSortHost'), {
-    id: 'resSortSelect',
-    items: [
-      { value: 'order', label: 'Sort: Order' },
-      { value: 'filename', label: 'Sort: Filename' },
-      { value: 'title_len', label: 'Sort: Title Length' },
-      { value: 'kw_count', label: 'Sort: Keywords' }
-    ],
-    value: store.getState().results?.sortBy || 'order',
-    onChange: (nextVal) => {
-      store.patchResults({ sortBy: nextVal || 'order' });
+  function closeAllExplorerMenus(exceptKey = null) {
+    for (const entry of explorerMenus) {
+      if (entry.key !== exceptKey) {
+        if (entry.menu) {
+          entry.menu.hidden = true;
+        }
+        entry.btn?.setAttribute('aria-expanded', 'false');
+      }
     }
+  }
+
+  function toggleExplorerMenu(targetKey) {
+    const entry = explorerMenus.find((m) => m.key === targetKey);
+    if (!entry?.menu) {
+      return;
+    }
+    const willOpen = entry.menu.hidden;
+    CustomSelect.closeAll();
+    closeAllExplorerMenus(willOpen ? targetKey : null);
+    entry.menu.hidden = !willOpen;
+    entry.btn?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  }
+
+  function syncExplorerControls(state) {
+    const statusFilter = String(state.results?.filters?.status || '').toLowerCase();
+    const mediaFilter = String(state.results?.filters?.media_type || '').toLowerCase();
+    const sortBy = state.results?.sortBy || 'order';
+    const sortDir = state.results?.sortDir === 'desc' ? 'desc' : 'asc';
+
+    const activeStatusOpt =
+      STATUS_FILTER_OPTIONS.find((opt) => opt.value === statusFilter) || STATUS_FILTER_OPTIONS[0];
+    if (statusBtnLabel) {
+      statusBtnLabel.textContent = activeStatusOpt.label;
+    }
+    statusMenuBtn?.classList.toggle('is-active', Boolean(statusFilter));
+    statusPopover?.querySelectorAll('[data-status-filter]').forEach((itemBtn) => {
+      const active = itemBtn.dataset.statusFilter === statusFilter;
+      itemBtn.classList.toggle('is-active', active);
+      itemBtn.setAttribute('aria-checked', active ? 'true' : 'false');
+      const checkHost = itemBtn.querySelector('.rc-explorer-check');
+      if (checkHost) {
+        checkHost.innerHTML = active ? renderIcon('check') : '';
+      }
+    });
+
+    mediaMenuBtn?.classList.toggle('is-active', Boolean(mediaFilter));
+    mediaPopover?.querySelectorAll('[data-media-filter]').forEach((itemBtn) => {
+      const active = itemBtn.dataset.mediaFilter === mediaFilter;
+      itemBtn.classList.toggle('is-active', active);
+      itemBtn.setAttribute('aria-checked', active ? 'true' : 'false');
+      const checkHost = itemBtn.querySelector('.rc-explorer-check');
+      if (checkHost) {
+        checkHost.innerHTML = active ? renderIcon('check') : '';
+      }
+    });
+
+    sortMenuBtn?.classList.toggle('is-active', sortBy !== 'order' || sortDir !== 'asc');
+    sortPopover?.querySelectorAll('[data-sort-field]').forEach((itemBtn) => {
+      const active = itemBtn.dataset.sortField === sortBy;
+      itemBtn.classList.toggle('is-active', active);
+      itemBtn.setAttribute('aria-checked', active ? 'true' : 'false');
+      const checkHost = itemBtn.querySelector('.rc-explorer-check');
+      if (checkHost) {
+        checkHost.innerHTML = active ? renderIcon('check') : '';
+      }
+    });
+    sortPopover?.querySelectorAll('[data-sort-dir]').forEach((itemBtn) => {
+      const active = itemBtn.dataset.sortDir === sortDir;
+      itemBtn.classList.toggle('is-active', active);
+      itemBtn.setAttribute('aria-checked', active ? 'true' : 'false');
+      const checkHost = itemBtn.querySelector('.rc-explorer-check');
+      if (checkHost) {
+        checkHost.innerHTML = active ? renderIcon('check') : '';
+      }
+    });
+  }
+
+  statusMenuBtn?.addEventListener('click', (evt) => {
+    evt.stopPropagation();
+    toggleExplorerMenu('status');
   });
-  cleanupFns.push(() => sortSelect.destroy());
+  mediaMenuBtn?.addEventListener('click', (evt) => {
+    evt.stopPropagation();
+    toggleExplorerMenu('media');
+  });
+  sortMenuBtn?.addEventListener('click', (evt) => {
+    evt.stopPropagation();
+    toggleExplorerMenu('sort');
+  });
+
+  statusPopover?.querySelectorAll('[data-status-filter]').forEach((itemBtn) => {
+    itemBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const nextStatus = itemBtn.dataset.statusFilter || '';
+      closeAllExplorerMenus();
+      const filters = { ...(store.getState().results?.filters || {}), status: nextStatus };
+      store.patchResults({ filters });
+    });
+  });
+
+  mediaPopover?.querySelectorAll('[data-media-filter]').forEach((itemBtn) => {
+    itemBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const nextMedia = itemBtn.dataset.mediaFilter || '';
+      closeAllExplorerMenus();
+      const filters = { ...(store.getState().results?.filters || {}), media_type: nextMedia };
+      store.patchResults({ filters });
+    });
+  });
+
+  sortPopover?.querySelectorAll('[data-sort-field]').forEach((itemBtn) => {
+    itemBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const nextField = itemBtn.dataset.sortField || 'order';
+      closeAllExplorerMenus();
+      store.patchResults({ sortBy: nextField });
+    });
+  });
+
+  sortPopover?.querySelectorAll('[data-sort-dir]').forEach((itemBtn) => {
+    itemBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const nextDir = itemBtn.dataset.sortDir === 'desc' ? 'desc' : 'asc';
+      closeAllExplorerMenus();
+      store.patchResults({ sortDir: nextDir });
+    });
+  });
+
+  const onDocClickExplorer = (evt) => {
+    if (!evt.target?.closest?.('.rc-explorer-menu-wrap')) {
+      closeAllExplorerMenus();
+    }
+  };
+  const onDocKeyDownExplorer = (evt) => {
+    if (evt.key === 'Escape') {
+      closeAllExplorerMenus();
+    }
+  };
+  document.addEventListener('click', onDocClickExplorer);
+  document.addEventListener('keydown', onDocKeyDownExplorer);
+  cleanupFns.push(() => document.removeEventListener('click', onDocClickExplorer));
+  cleanupFns.push(() => document.removeEventListener('keydown', onDocKeyDownExplorer));
+
+  jobSelect.triggerBtn?.addEventListener('click', () => {
+    closeAllExplorerMenus();
+  });
 
   const csvPlatformSelect = new CustomSelect(container.querySelector('#resCsvPlatformHost'), {
     id: 'resCsvPlatformSelect',
@@ -1318,13 +1603,14 @@ export function mountResultsPage(container, ctx) {
     lastAnchorIndex = -1;
     store.patchResults({
       checkedItemIds: allChecked ? [] : filteredIds,
-      selectedItemIds: []
+      selectedItemIds: [],
+      focusItemId: null
     });
   });
 
   container.querySelector('#resClearSelectionBtn')?.addEventListener('click', () => {
     lastAnchorIndex = -1;
-    store.patchResults({ selectedItemIds: [], checkedItemIds: [] });
+    store.patchResults({ selectedItemIds: [], checkedItemIds: [], focusItemId: null });
   });
 
   container.querySelector('#resDeleteCheckedBtn')?.addEventListener('click', () => {
@@ -1449,44 +1735,6 @@ export function mountResultsPage(container, ctx) {
     }
   });
 
-  container.querySelector('#resDeleteJobBtn')?.addEventListener('click', () => {
-    const job = getSelectedJob(store.getState());
-    if (!job || isJobExecuting(job)) {
-      return;
-    }
-    openConfirmDialog({
-      title: `Delete Job #${job.id}?`,
-      message: 'This deletes the SQLite job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
-      tone: 'danger',
-      confirmLabel: 'Delete Job',
-      confirmVariant: 'danger',
-      onConfirm: async () => {
-        await api.deleteJob(job.id);
-        const cur = store.getState();
-        const remaining = (cur.jobs || []).filter((j) => j.id !== job.id);
-        const nextId = remaining[0]?.id || null;
-        customExportDir = '';
-        serverExportDir = '';
-        lastAnchorIndex = -1;
-        store.patch({ jobs: remaining });
-        store.patchResults({
-          selectedJobId: nextId,
-          items: [],
-          total: 0,
-          exports: [],
-          focusItemId: null,
-          selectedItemIds: [],
-          checkedItemIds: []
-        });
-        lastLoadedJobId = null;
-        if (nextId) {
-          await loadJobData(nextId);
-        }
-        showToast(`Deleted Job #${job.id}`, 'success');
-      }
-    });
-  });
-
   container.querySelector('#resSelectAllPlatformsBtn')?.addEventListener('click', () => {
     const current = store.getState().results?.selectedPlatforms || [];
     const nextList =
@@ -1499,15 +1747,26 @@ export function mountResultsPage(container, ctx) {
 
   function renderAll(state) {
     const jobs = state.jobs || [];
-    const jobItems = jobs.map((j) => {
-      const labelSource = j.output_dir || j.input_dir || `Job #${j.id}`;
-      const shortName = String(labelSource).split(/[\\/]/).filter(Boolean).pop() || `Job #${j.id}`;
-      return {
-        value: String(j.id),
-        label: `#${j.id} · ${shortName} (${j.completed_items ?? 0}/${j.total_items ?? 0})`
-      };
-    });
-    jobSelect.setItems(jobItems, true);
+    const jobItemsKey = jobs
+      .map((j) => `${j.id}:${j.status || ''}:${j.completed_items ?? 0}:${j.total_items ?? 0}:${j.output_dir || j.input_dir || ''}`)
+      .join('|');
+    if (jobItemsKey !== lastJobItemsKey) {
+      lastJobItemsKey = jobItemsKey;
+      const jobItems = jobs.map((j) => {
+        const labelSource = j.output_dir || j.input_dir || `Job #${j.id}`;
+        const shortName = String(labelSource).split(/[\\/]/).filter(Boolean).pop() || `Job #${j.id}`;
+        const executing = isJobExecuting(j);
+        return {
+          value: String(j.id),
+          label: `#${j.id} · ${shortName} (${j.completed_items ?? 0}/${j.total_items ?? 0})`,
+          actionIcon: 'trash',
+          actionTitle: executing ? 'Cannot delete a running job' : `Delete Job #${j.id}`,
+          actionTone: 'danger',
+          actionDisabled: executing
+        };
+      });
+      jobSelect.setItems(jobItems, true);
+    }
 
     const job = getSelectedJob(state);
     if (job && String(jobSelect.getValue()) !== String(job.id)) {
@@ -1522,6 +1781,7 @@ export function mountResultsPage(container, ctx) {
     }
 
     csvPlatformSelect.setValue(state.results?.csvPlatform || 'adobe_stock', true);
+    syncExplorerControls(state);
 
     const filtered = getFilteredAndSortedItems(state);
     renderGalleryView(state, job, filtered);

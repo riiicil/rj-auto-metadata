@@ -3,13 +3,28 @@ import { escapeHtml } from './custom_controls.js';
 
 function normalizeItem(raw) {
   if (typeof raw === 'string') {
-    return { value: raw, label: raw, meta: '', disabled: false };
+    return {
+      value: raw,
+      label: raw,
+      meta: '',
+      disabled: false,
+      actionIcon: '',
+      actionTitle: '',
+      actionTone: '',
+      actionDisabled: false,
+      onAction: null
+    };
   }
   return {
     value: String(raw?.value ?? ''),
     label: String(raw?.label ?? raw?.value ?? ''),
     meta: raw?.meta ? String(raw.meta) : '',
-    disabled: Boolean(raw?.disabled)
+    disabled: Boolean(raw?.disabled),
+    actionIcon: raw?.actionIcon ? String(raw.actionIcon) : '',
+    actionTitle: raw?.actionTitle ? String(raw.actionTitle) : '',
+    actionTone: raw?.actionTone ? String(raw.actionTone) : '',
+    actionDisabled: Boolean(raw?.actionDisabled),
+    onAction: typeof raw?.onAction === 'function' ? raw.onAction : null
   };
 }
 
@@ -44,6 +59,12 @@ export class CustomSelect {
     this.align = options.align || 'auto';
     this.ariaLabel = options.ariaLabel || this.placeholder;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : null;
+    this.actionIcon = options.actionIcon ? String(options.actionIcon) : '';
+    this.actionTitle = options.actionTitle ? String(options.actionTitle) : '';
+    this.actionTone = options.actionTone ? String(options.actionTone) : '';
+    this.onAction = typeof options.onAction === 'function' ? options.onAction : null;
+    this.overlay = Boolean(options.overlay);
+    this.menuMinWidth = Number(options.menuMinWidth) || 0;
 
     this.isOpen = false;
     this.searchQuery = '';
@@ -59,12 +80,30 @@ export class CustomSelect {
         this._positionMenu();
       }
     };
+    this._onDocScroll = (evt) => {
+      if (!this.isOpen || !this.menuEl.classList.contains('is-viewport-overlay')) {
+        return;
+      }
+      if (this.menuEl.contains(evt.target)) {
+        return;
+      }
+      if (typeof this.triggerBtn.getBoundingClientRect === 'function') {
+        const triggerRect = this.triggerBtn.getBoundingClientRect();
+        const vh = Number(this._win?.innerHeight) || 800;
+        if (triggerRect.bottom < 0 || triggerRect.top > vh) {
+          this.close();
+          return;
+        }
+      }
+      this._positionMenu();
+    };
 
     CustomSelect.instances.add(this);
     this._renderSkeleton();
     this._syncTrigger();
     this._renderOptions();
     this._doc.addEventListener('click', this._onDocClick);
+    this._doc.addEventListener('scroll', this._onDocScroll, true);
     this._win?.addEventListener?.('resize', this._onWindowResize);
   }
 
@@ -173,35 +212,81 @@ export class CustomSelect {
     }
 
     filtered.forEach((item, index) => {
-      const optBtn = document.createElement('button');
-      optBtn.type = 'button';
-      optBtn.className = 'custom-select-option';
-      optBtn.setAttribute('role', 'option');
-      optBtn.dataset.value = item.value;
-      if (item.value === this.value) {
-        optBtn.classList.add('is-selected');
-        optBtn.setAttribute('aria-selected', 'true');
+      const resolvedActionIcon = item.actionIcon || this.actionIcon;
+      const resolvedOnAction = item.onAction || this.onAction;
+      const hasAction = Boolean(resolvedActionIcon && resolvedOnAction);
+      const optEl = document.createElement(hasAction ? 'div' : 'button');
+      if (!hasAction) {
+        optEl.type = 'button';
       } else {
-        optBtn.setAttribute('aria-selected', 'false');
+        optEl.tabIndex = -1;
+      }
+      optEl.className = hasAction ? 'custom-select-option has-action' : 'custom-select-option';
+      optEl.setAttribute('role', 'option');
+      optEl.dataset.value = item.value;
+      if (item.value === this.value) {
+        optEl.classList.add('is-selected');
+        optEl.setAttribute('aria-selected', 'true');
+      } else {
+        optEl.setAttribute('aria-selected', 'false');
       }
       if (index === this.highlightIndex) {
-        optBtn.classList.add('is-highlighted');
+        optEl.classList.add('is-highlighted');
       }
-      optBtn.disabled = item.disabled;
+      if (hasAction) {
+        if (item.disabled) {
+          optEl.classList.add('is-disabled');
+          optEl.setAttribute('aria-disabled', 'true');
+        }
+      } else {
+        optEl.disabled = item.disabled;
+      }
 
       const metaHtml = item.meta
         ? `<span class="custom-select-option-meta">${escapeHtml(item.meta)}</span>`
         : '';
-      optBtn.innerHTML = `<span>${escapeHtml(item.label)}</span>${metaHtml}`;
 
-      optBtn.addEventListener('click', (evt) => {
+      if (hasAction) {
+        const actionTitle = item.actionTitle || this.actionTitle || 'Action';
+        const actionTone = item.actionTone || this.actionTone || '';
+        const toneClass = actionTone ? `is-${escapeHtml(actionTone)}` : '';
+        optEl.innerHTML = `
+          <span class="custom-select-option-label">${escapeHtml(item.label)}</span>
+          ${metaHtml}
+          <button
+            type="button"
+            class="custom-select-option-action ${toneClass}"
+            data-select-action="${escapeHtml(item.value)}"
+            title="${escapeHtml(actionTitle)}"
+            aria-label="${escapeHtml(actionTitle)}"
+            ${item.actionDisabled ? 'disabled' : ''}
+          >${renderIcon(resolvedActionIcon)}</button>
+        `;
+        const actionBtn = optEl.querySelector('.custom-select-option-action');
+        actionBtn?.addEventListener('click', (evt) => {
+          evt.stopPropagation();
+          evt.preventDefault();
+          if (item.actionDisabled) {
+            return;
+          }
+          this.close();
+          resolvedOnAction(item, evt);
+        });
+      } else {
+        optEl.innerHTML = `<span>${escapeHtml(item.label)}</span>${metaHtml}`;
+      }
+
+      optEl.addEventListener('click', (evt) => {
+        if (hasAction && evt.target?.closest?.('.custom-select-option-action')) {
+          return;
+        }
         evt.stopPropagation();
         if (!item.disabled) {
           this.selectItem(item);
         }
       });
 
-      this.listEl.appendChild(optBtn);
+      this.listEl.appendChild(optEl);
     });
   }
 
@@ -251,10 +336,32 @@ export class CustomSelect {
     }
   }
 
+  _isViewportOverlay() {
+    return Boolean(this.overlay || this.root.closest?.('.items-table-scroll, table'));
+  }
+
+  _resetOverlayStyles() {
+    this.menuEl.classList.remove('is-viewport-overlay');
+    this.root.classList.remove('is-viewport-overlay');
+    this.menuEl.style.top = '';
+    this.menuEl.style.bottom = '';
+    this.menuEl.style.left = '';
+    this.menuEl.style.right = '';
+    this.menuEl.style.minWidth = '';
+    this.menuEl.style.maxWidth = '';
+  }
+
   _positionMenu() {
     this.menuEl.classList.remove('is-dropup', 'is-align-right');
     this.root.classList.remove('is-dropup', 'is-align-right');
+    this._resetOverlayStyles();
     this.listEl.style.maxHeight = '';
+
+    const isOverlay = this._isViewportOverlay();
+    if (isOverlay) {
+      this.menuEl.classList.add('is-viewport-overlay');
+      this.root.classList.add('is-viewport-overlay');
+    }
 
     if (typeof this.triggerBtn.getBoundingClientRect !== 'function') {
       if (this.align === 'right') {
@@ -273,15 +380,22 @@ export class CustomSelect {
     let boundBottom = vh;
     let boundRight = vw;
 
-    const boundContainer = this.root.closest?.('.modal-dialog, .modal-body');
-    if (boundContainer && typeof boundContainer.getBoundingClientRect === 'function') {
-      const containerRect = boundContainer.getBoundingClientRect();
-      if (containerRect && containerRect.height > 0 && containerRect.width > 0) {
-        boundTop = Math.max(boundTop, containerRect.top);
-        boundLeft = Math.max(boundLeft, containerRect.left);
-        boundBottom = Math.min(boundBottom, containerRect.bottom);
-        boundRight = Math.min(boundRight, containerRect.right);
+    if (!isOverlay) {
+      const boundContainer = this.root.closest?.('.modal-dialog, .modal-body');
+      if (boundContainer && typeof boundContainer.getBoundingClientRect === 'function') {
+        const containerRect = boundContainer.getBoundingClientRect();
+        if (containerRect && containerRect.height > 0 && containerRect.width > 0) {
+          boundTop = Math.max(boundTop, containerRect.top);
+          boundLeft = Math.max(boundLeft, containerRect.left);
+          boundBottom = Math.min(boundBottom, containerRect.bottom);
+          boundRight = Math.min(boundRight, containerRect.right);
+        }
       }
+    } else {
+      boundTop = 8;
+      boundLeft = 8;
+      boundBottom = Math.max(8, vh - 8);
+      boundRight = Math.max(8, vw - 8);
     }
 
     const spaceBelow = Math.max(0, boundBottom - triggerRect.bottom - 8);
@@ -308,6 +422,36 @@ export class CustomSelect {
         100,
         Math.min(230, Math.floor(availableSpace - (this.searchable ? 44 : 10)))
       )}px`;
+    }
+
+    if (isOverlay && (triggerRect.width > 0 || triggerRect.height > 0)) {
+      const desiredWidth = Math.min(
+        Math.max(160, vw - 16),
+        Math.max(triggerRect.width || 0, menuRect.width || 0, this.menuMinWidth || 160)
+      );
+      const shouldAlignRight =
+        this.align === 'right' ||
+        (this.align !== 'left' &&
+          triggerRect.left + desiredWidth > boundRight &&
+          triggerRect.right - desiredWidth >= boundLeft);
+      const rawLeft = shouldAlignRight ? triggerRect.right - desiredWidth : triggerRect.left;
+      const clampedLeft = Math.max(8, Math.min(rawLeft, Math.max(8, vw - desiredWidth - 8)));
+
+      this.menuEl.style.left = `${Math.round(clampedLeft)}px`;
+      this.menuEl.style.right = 'auto';
+      this.menuEl.style.minWidth = `${Math.round(desiredWidth)}px`;
+      this.menuEl.style.maxWidth = `${Math.max(180, vw - 16)}px`;
+
+      if (shouldDropup) {
+        this.menuEl.style.top = 'auto';
+        this.menuEl.style.bottom = `${Math.round(Math.max(8, vh - triggerRect.top + 4))}px`;
+      } else {
+        this.menuEl.style.bottom = 'auto';
+        this.menuEl.style.top = `${Math.round(Math.max(8, triggerRect.bottom + 4))}px`;
+      }
+      this.menuEl.classList.toggle('is-align-right', shouldAlignRight);
+      this.root.classList.toggle('is-align-right', shouldAlignRight);
+      return;
     }
 
     const menuWidth = Math.max(menuRect.width || 0, triggerRect.width || 0);
@@ -346,6 +490,7 @@ export class CustomSelect {
     this.isOpen = false;
     this.root.classList.remove('is-open', 'is-dropup', 'is-align-right');
     this.menuEl.classList.remove('is-dropup', 'is-align-right');
+    this._resetOverlayStyles();
     this.menuEl.hidden = true;
     this.listEl.style.maxHeight = '';
     this.triggerBtn.setAttribute('aria-expanded', 'false');
@@ -396,6 +541,7 @@ export class CustomSelect {
       this.close();
     }
     this._doc?.removeEventListener('click', this._onDocClick);
+    this._doc?.removeEventListener('scroll', this._onDocScroll, true);
     this._win?.removeEventListener?.('resize', this._onWindowResize);
     CustomSelect.instances.delete(this);
   }

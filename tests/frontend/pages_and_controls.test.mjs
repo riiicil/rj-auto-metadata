@@ -817,12 +817,12 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     const doc = dom.document;
     await new Promise((r) => setTimeout(r, 30));
 
-    // 1. Removed footer CSV/Edit buttons & Refresh toolbar button; icon-only Grid|List + Delete Job
+    // 1. Removed footer CSV/Edit buttons & Refresh toolbar button; icon-only Grid|List; removed standalone Delete Job
     assert.equal(doc.getElementById('resRefreshBtn'), null);
     assert.equal(doc.getElementById('resFooterGoCsvBtn'), null);
     assert.equal(doc.getElementById('resFooterEditBtn'), null);
     assert.equal(doc.getElementById('resFooterActions').innerHTML.trim(), '');
-    assert.equal(doc.getElementById('resDeleteJobBtn').textContent.trim(), 'Delete Job');
+    assert.equal(doc.getElementById('resDeleteJobBtn'), null);
     assert.equal(doc.getElementById('resViewGridBtn').textContent.trim(), '');
     assert.equal(doc.getElementById('resViewListBtn').textContent.trim(), '');
 
@@ -1574,6 +1574,254 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     assert.equal(showGalleryBtn.classList.contains('btn--primary'), false);
     assert.equal(showGalleryBtn.classList.contains('btn--teal'), true);
     doc.getElementById('wsPreviewCloseBtn').click();
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('CustomSelect supports per-option actionIcon/onAction without selection side-effects and viewport-safe CSV overlay positioning', () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const changes = [];
+    const actions = [];
+
+    const actionHost = doc.createElement('div');
+    doc.body.appendChild(actionHost);
+    const actionSelect = new CustomSelect(actionHost, {
+      items: [
+        { value: '1', label: 'Job #1', actionIcon: 'trash', actionTitle: 'Delete Job #1', actionTone: 'danger' },
+        { value: '2', label: 'Job #2 (Running)', actionIcon: 'trash', actionTitle: 'Cannot delete', actionDisabled: true }
+      ],
+      value: '1',
+      onChange: (val) => changes.push(val),
+      onAction: (item) => actions.push(item.value)
+    });
+
+    actionSelect.triggerBtn.click();
+    assert.equal(actionSelect.isOpen, true);
+    const rowBtns = actionHost.querySelectorAll('.custom-select-option.has-action');
+    assert.equal(rowBtns.length, 2);
+
+    const disabledActionBtn = rowBtns[1].querySelector('.custom-select-option-action');
+    assert.equal(disabledActionBtn.disabled, true);
+    disabledActionBtn.click();
+    assert.deepEqual(actions, []);
+
+    const activeActionBtn = rowBtns[0].querySelector('.custom-select-option-action');
+    activeActionBtn.click();
+    assert.deepEqual(actions, ['1']);
+    assert.deepEqual(changes, []);
+    assert.equal(actionSelect.isOpen, false);
+
+    actionSelect.triggerBtn.click();
+    rowBtns[1].click();
+    assert.deepEqual(changes, ['2']);
+
+    const scrollTable = doc.createElement('div');
+    scrollTable.className = 'items-table-scroll';
+    const cellHost = doc.createElement('div');
+    scrollTable.appendChild(cellHost);
+    doc.body.appendChild(scrollTable);
+
+    const overlaySelect = new CustomSelect(cellHost, {
+      items: Array.from({ length: 10 }, (_, idx) => ({ value: `cat-${idx}`, label: `Category ${idx}` })),
+      value: 'cat-0',
+      searchable: true,
+      menuMinWidth: 210
+    });
+    overlaySelect.triggerBtn.getBoundingClientRect = () => ({
+      top: 720,
+      left: 1140,
+      right: 1260,
+      bottom: 752,
+      width: 120,
+      height: 32
+    });
+    overlaySelect.menuEl.getBoundingClientRect = () => ({
+      top: 0,
+      left: 0,
+      right: 210,
+      bottom: 240,
+      width: 210,
+      height: 240
+    });
+
+    overlaySelect.triggerBtn.click();
+    assert.equal(overlaySelect.isOpen, true);
+    assert.equal(overlaySelect.menuEl.classList.contains('is-viewport-overlay'), true);
+    assert.equal(overlaySelect.menuEl.classList.contains('is-dropup'), true);
+    assert.equal(overlaySelect.menuEl.classList.contains('is-align-right'), true);
+    assert.equal(overlaySelect.menuEl.style.top, 'auto');
+    assert.ok(overlaySelect.menuEl.style.bottom.endsWith('px'));
+    assert.ok(overlaySelect.menuEl.style.left.endsWith('px'));
+    assert.equal(overlaySelect.menuEl.style.minWidth, '210px');
+
+    overlaySelect.close();
+    assert.equal(overlaySelect.menuEl.classList.contains('is-viewport-overlay'), false);
+    assert.equal(overlaySelect.menuEl.style.top, '');
+    assert.equal(overlaySelect.menuEl.style.left, '');
+
+    actionSelect.destroy();
+    overlaySelect.destroy();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountResultsPage enforces Addendum 6 inline Delete Job, single-row toolbar & selection parity, RJ_Auto_Clipper popovers, card redesign without EXIF badges, and clean footer', async () => {
+  const dom = installDomGlobals();
+  try {
+    const deletedJobs = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async deleteJob(jobId) {
+          deletedJobs.push(jobId);
+          return { deleted: true, job_id: jobId };
+        }
+      }
+    });
+
+    ctx.store.patch({
+      jobs: [
+        { id: 10, status: 'completed', output_dir: 'C:\\OutA', completed_items: 4, total_items: 4 },
+        { id: 11, status: 'completed', output_dir: 'C:\\OutB', completed_items: 2, total_items: 2 },
+        { id: 12, status: 'running', output_dir: 'C:\\OutC', completed_items: 0, total_items: 1 }
+      ]
+    });
+    ctx.store.patchResults({
+      selectedJobId: 10,
+      items: [
+        {
+          id: 101,
+          job_id: 10,
+          filename: 'zeta.jpg',
+          media_type: 'image',
+          status: 'completed',
+          exif_status: 'exif_timeout',
+          size_bytes: 5120,
+          title: 'Short',
+          keywords: ['one', 'two', 'three', 'four'],
+          platform_meta: {}
+        },
+        {
+          id: 102,
+          job_id: 10,
+          filename: 'alpha.svg',
+          media_type: 'vector',
+          status: 'failed',
+          exif_status: 'exif_failed',
+          size_bytes: 1024,
+          title: 'Very Long Vector Illustration Title',
+          keywords: ['alpha'],
+          platform_meta: {}
+        },
+        {
+          id: 103,
+          job_id: 10,
+          filename: 'beta.mp4',
+          media_type: 'video',
+          status: 'completed',
+          exif_status: 'exif_ok',
+          size_bytes: 12288,
+          title: 'Medium Video Title',
+          keywords: ['video', 'motion'],
+          platform_meta: {}
+        }
+      ],
+      total: 3,
+      exports: []
+    });
+
+    const unmount = mountResultsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+    await new Promise((r) => setTimeout(r, 25));
+
+    // 1. Standalone Delete Job button removed; inline hover trash exists per job option; running job delete disabled
+    assert.equal(doc.getElementById('resDeleteJobBtn'), null);
+    assert.equal(doc.querySelector('#resToolbar').classList.contains('res-studio-toolbar'), true);
+    assert.ok(doc.querySelector('.toolbar-left #resSelectionBar'));
+    assert.equal(doc.getElementById('resFooterBadges').textContent.includes('Completed'), false);
+
+    doc.querySelector('#resJobSelectHost .custom-select-trigger').click();
+    assert.equal(doc.querySelector('#resJobSelectHost [data-select-action="12"]').disabled, true);
+    doc.querySelector('#resJobSelectHost [data-select-action="11"]').click();
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    doc.getElementById('dialogConfirmBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(deletedJobs, [11]);
+    assert.equal(ctx.store.getState().results.selectedJobId, 10);
+    assert.equal(ctx.store.getState().jobs.length, 2);
+
+    // 2. Grid and List cards showcase Filename, Title, Keywords preview + count, Status badge, Edit, and ZERO EXIF badges
+    const gridCards = () => doc.querySelectorAll('#resGalleryViewHost .gallery-card');
+    assert.equal(gridCards().length, 3);
+    assert.ok(gridCards()[0].querySelector('.gallery-card-keywords-text').textContent.includes('one, two, three, four'));
+    assert.equal(gridCards()[0].querySelector('.gallery-card-kw-count').textContent.trim(), '4 kw');
+    assert.equal(doc.getElementById('resGalleryViewHost').textContent.includes('EXIF Timeout'), false);
+    assert.equal(doc.getElementById('resGalleryViewHost').textContent.includes('EXIF Failed'), false);
+
+    doc.getElementById('resViewListBtn').click();
+    const listCards = () => doc.querySelectorAll('#resGalleryViewHost .rc-clip-card.is-list');
+    assert.equal(listCards().length, 3);
+    assert.ok(listCards()[0].querySelector('.gallery-card-keywords-text').textContent.includes('one, two, three, four'));
+    assert.equal(doc.getElementById('resGalleryViewHost').textContent.includes('EXIF Timeout'), false);
+
+    // 3. Workspace 1:1 plain-click selection toggle (off clears highlight cleanly)
+    listCards()[0].click();
+    assert.deepEqual(ctx.store.getState().results.selectedItemIds, [101]);
+    assert.equal(ctx.store.getState().results.focusItemId, null);
+    assert.equal(listCards()[0].classList.contains('is-selected'), true);
+    listCards()[0].click();
+    assert.deepEqual(ctx.store.getState().results.selectedItemIds, []);
+    assert.equal(listCards()[0].classList.contains('is-selected'), false);
+
+    // 4. RJ_Auto_Clipper-style Sort by, icon-only Media Filter, and Status popovers with single-open mutual exclusion
+    const mediaBtn = doc.getElementById('resMediaMenuBtn');
+    assert.equal(mediaBtn.textContent.trim(), '');
+    assert.equal(mediaBtn.classList.contains('btn--icon'), true);
+
+    doc.getElementById('resSortMenuBtn').click();
+    assert.equal(doc.getElementById('resSortPopover').hidden, false);
+    assert.equal(doc.getElementById('resMediaPopover').hidden, true);
+    assert.equal(doc.getElementById('resStatusPopover').hidden, true);
+
+    mediaBtn.click();
+    assert.equal(doc.getElementById('resMediaPopover').hidden, false);
+    assert.equal(doc.getElementById('resSortPopover').hidden, true);
+
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.equal(doc.getElementById('resMediaPopover').hidden, true);
+
+    // Sort by Size Descending -> beta.mp4 (12KB), zeta.jpg (5KB), alpha.svg (1KB)
+    doc.getElementById('resSortMenuBtn').click();
+    doc.querySelector('#resSortPopover [data-sort-field="size"]').click();
+    doc.getElementById('resSortMenuBtn').click();
+    doc.querySelector('#resSortPopover [data-sort-dir="desc"]').click();
+    assert.deepEqual(
+      listCards().map((c) => c.querySelector('.gallery-card-title').textContent.trim()),
+      ['beta.mp4', 'zeta.jpg', 'alpha.svg']
+    );
+
+    // Filter by Media = vector -> only alpha.svg
+    mediaBtn.click();
+    doc.querySelector('#resMediaPopover [data-media-filter="vector"]').click();
+    assert.equal(mediaBtn.classList.contains('is-active'), true);
+    assert.equal(listCards().length, 1);
+    assert.equal(listCards()[0].querySelector('.gallery-card-title').textContent.trim(), 'alpha.svg');
+
+    // Reset Media to All Media, then Filter by Status = completed -> beta.mp4, zeta.jpg
+    mediaBtn.click();
+    doc.querySelector('#resMediaPopover [data-media-filter=""]').click();
+    assert.equal(mediaBtn.classList.contains('is-active'), false);
+
+    doc.getElementById('resStatusMenuBtn').click();
+    doc.querySelector('#resStatusPopover [data-status-filter="completed"]').click();
+    assert.equal(doc.getElementById('resStatusBtnLabel').textContent, 'Completed');
+    assert.equal(listCards().length, 2);
 
     unmount();
     ctx.autosave.dispose();

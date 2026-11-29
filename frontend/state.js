@@ -45,6 +45,7 @@ function createInitialState() {
       activeTab: 'gallery',
       viewMode: 'grid',
       sortBy: 'order',
+      sortDir: 'asc',
       items: [],
       total: 0,
       filters: { search: '', status: '', media_type: '' },

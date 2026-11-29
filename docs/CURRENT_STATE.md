@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-30*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.18` Complete — Addendum 6 Workspace Controls, AI Engine Reveal/Verify Summary & Preview Modal Polish)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.19` Complete — Addendum 6 Results Gallery Popovers, Inline Delete Job & Card Redesign)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.18` `[COMPLETE]`, `5.19`-`5.22` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.19` `[COMPLETE]`, `5.20`-`5.22` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.18`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), and Addendum 6 (`5.17`-`5.18` `[COMPLETE]`, `5.19`-`5.22` `[PLANNED]`) |
+| `task/electron-vanilla-ui` | Active (`5.1`-`5.19`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), and Addendum 6 (`5.17`-`5.19` `[COMPLETE]`, `5.20`-`5.22` `[PLANNED]`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` synchronized through Sub-Phase `5.18` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6 Studio specs | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` synchronized through Sub-Phase `5.19` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6 Studio specs | `[COMPLETE]` |
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP rebuilt & verified via `scripts/build.ps1 -Clean` and CDP smoke test in `5.16` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4/5 (`5.6`/`5.11`/`5.12`) + Sub-Phase `5.17` (`POST /api/settings/reveal-keys` with `Cache-Control: no-store` & zero logging, `Custom` bounds override synchronization via `sync_custom_bounds_override()`, explicit `WARNING` log + `csv_export` WS skip event when `auto_export_csv=True` with 0 platforms, magic-byte `detect_format_mismatch()`, `-m` minor-error retry, and `classify_exif_error()` diagnostics) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF resilience + Addendum 5/6 API | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, plus Sub-Phase `5.13` `DEFAULT_MEDIA_EXTENSIONS` (21 extensions), expanded `ALLOWED_OPEN_FILE_EXTENSIONS` (`.tiff`/`.tif`/`.mpg`/`.m2ts`/`.asf`/`.dv`), and `buildFileDialogFilters(..., fallbackToMedia)` on `select-files` | Hardened Electron shell supporting multi-select dialogs & sandbox-safe drag-and-drop paths | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.10` RJ Suite UI + Addendum 5 (`5.13`-`5.15`) + Sub-Phase `5.18` Workspace/AI Engine/Preview Modal polish (neutral `#wsAddMenuBtn`, removed `#wsOpenOutputFooterBtn`, `1/x` active footer counter, auto-hiding subtle `.autosave-pill`, `POST /api/settings/reveal-keys` Eye reveal + `spellcheck="false"`, compact Verify summary bar + `Remove Invalid` + invalid-first scrollable `Details`, clean Provider dropdown + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner, `custom_*` `override` + 0-platform CSV warning hint, and `.modal-dialog--preview` + `.btn--teal` Preview Modal); `25` frontend tests passing | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6 refinements | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.10` RJ Suite UI + Addendum 5 (`5.13`-`5.15`) + Sub-Phase `5.18` Workspace/AI Engine/Preview Modal + Sub-Phase `5.19` (`CustomSelect` per-option hover `actionIcon`/`onAction` + `.is-viewport-overlay` positioning, inline `Delete Job` inside `#resJobSelectHost`, single-row `.res-studio-toolbar` + Workspace 1:1 selection parity, `RJ_Auto_Clipper`-style `Sort by` + icon-only Media Filter + Status `rc-explorer-menu` popovers, redesigned Gallery Grid/List cards showcasing Filename/Title/Keywords/count without EXIF badges, and clean `#resFooterBadges` without `Completed` pill); `27` frontend tests passing | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6 refinements | `[COMPLETE]` |
 
 ---
 
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `Sub-Phase 5.19`-`5.22`: Addendum 6 frontend Results Gallery popovers / inline Delete Job, compact Metadata Editor / fixed-width CSV dropdowns, Settings/Logs polish, and final test/doc/build verification (`[PLANNED]`).
+- `Sub-Phase 5.20`-`5.22`: Addendum 6 compact `Metadata Editor` modal & fixed-width CSV table with inline Category/Country dropdowns (`5.20`), Settings/Logs polish (`5.21`), and final test/doc/build verification (`5.22`) (`[PLANNED]`).
 - `Phase TBD`: `4.0.0` release manifest sync and `README`/`CHANGELOG`/`CONTRIBUTING` refresh (deferred until owner approval).
 
 ---
@@ -74,13 +74,14 @@
 - **Sub-Phase 5.15 (`4ab8f37`)**: `21` frontend `node --test`, `134` backend `pytest`, `.\scripts\check.ps1` (`[CHECK_OK]`), and CDP smoke check (`0` errors).
 - **Sub-Phase 5.16 (`bd426eb`)**: Expanded backend (`136` pytest) & frontend (`24` tests), synced `DESIGN.md`/`ARCHITECTURE.md`, `.\scripts\check.ps1` (`[CHECK_OK]`), `.\scripts\build.ps1 -Clean` exited `0`, and packaged CDP smoke test `[CDP_SMOKE_516_DIST_OK]`.
 - **Sub-Phase 5.17 (`7862986`)**: Added `POST /api/settings/reveal-keys`, synchronized `Custom` bounds override across prompt/pipeline/queue/API, added auto-CSV 0-platform warning/WS event, added EXIF magic-byte mismatch detection/`-m` retry/`classify_exif_error()`, and expanded backend suites (`151` pytest + `check.ps1` `[CHECK_OK]`).
-- **Sub-Phase 5.18 *(this commit)***:
-  - Added `ApiBridge.revealProviderKeys()`, `SettingsAutosave` `savedDisplayMs` auto-hide timer, `.btn--teal` / toned `.autosave-pill` / `.modal-dialog--preview` / `.key-verify-*` CSS, and tightened `WorkspacePreviewModal` (removed `#wsPreviewCancelBtn`, teal `Show in Gallery`, cleaned backdrop listener).
-  - Updated `frontend/pages/workspace.js` (neutral `#wsAddMenuBtn`, removed `#wsOpenOutputFooterBtn`, `1/x` active footer counter, hidden-on-idle `#wsAutosavePill`, live `POST /api/settings/reveal-keys` Eye reveal + re-mask on hide/provider switch + `spellcheck="false"`, compact Verify summary bar + `Remove Invalid` + invalid-first bounded `Details`, clean Provider dropdown + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss success banner, `custom_*` `override` on `Start`, and `#wsCsvZeroPlatformHint`).
-  - Expanded `tests/frontend/{state_and_bridge,ui_contracts_and_lint,pages_and_controls}.test.mjs` (`25` passing), ran `node --check` (`[NODE_CHECK_OK]`), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP checks (`[CDP_SMOKE_518_OK]`, `0` console/runtime/HTTP errors).
+- **Sub-Phase 5.18 (`e2dc224`)**: Workspace controls, AI Engine reveal/Verify summary, and Preview Modal polish (`25` frontend `node --test`, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_518_OK]`).
+- **Sub-Phase 5.19 *(this commit)***:
+  - Added `filter` and `arrowUpDown` Lucide icons (`frontend/components/icons.js`), `results.sortDir` (`frontend/state.js`), and upgraded `CustomSelect` (`frontend/components/custom_select.js`, `frontend/styles/components.css`) with per-option hover `actionIcon`/`onAction` (`stopPropagation()`) plus viewport-safe `position: fixed` `.is-viewport-overlay` positioning for scrollable CSV table cells.
+  - Upgraded `frontend/pages/results.js` and `frontend/styles/pages.css`: removed standalone `#resDeleteJobBtn` and embedded inline trash `Delete Job` inside `#resJobSelectHost`, enforced single-row `.res-studio-toolbar` with `#resSelectionBar` in `.toolbar-left` and Workspace 1:1 selection parity, replaced Status/Media/Sort selects with `RJ_Auto_Clipper`-style `rc-explorer-menu` popovers (single-open mutual exclusion, `Order`/`Name`/`Title length`/`Keywords`/`Size` + `Ascending`/`Descending`, icon-only Media Filter), redesigned Grid & List cards without EXIF badge clutter, and removed `Completed` pill from `#resFooterBadges`.
+  - Expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`27` passing), ran `node --check` (`[NODE_CHECK_OK]`), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP checks (`[CDP_SMOKE_519_OK]`, `0` console/runtime/HTTP errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 5.19** on `task/electron-vanilla-ui`: `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning, inline `Delete Job` inside Results Job dropdown, single-row Gallery toolbar & Curator selection parity, `RJ_Auto_Clipper`-style `Sort by`, icon-only Media Filter & Status `rc-explorer-menu` popovers, redesigned Gallery Grid/List cards without EXIF badge clutter, and clean Results footer without `Completed` pill.
+- Execute **Sub-Phase 5.20** on `task/electron-vanilla-ui`: rename modal header to `Metadata Editor — ...`, widen left preview column (~34%-36%), compact right-pane platform cards into paired 2-column grids, dirty-gate and style `Re-embed EXIF (Optional)`, auto-hide `#modalAutosavePill`, enforce fixed-width CSV preview table (`table-layout: fixed`) with inline Category/Country `CustomSelect` dropdowns, hide `123rf_filename` in UI preview, show uniform extensionless UI stems with hover tooltip, remove `Export Directory` block from right sidebar, and refresh exports reactively on `csv_export` / `job_finished` WS events.

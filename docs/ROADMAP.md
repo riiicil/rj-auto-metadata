@@ -177,9 +177,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Polish Workspace `#wsAddMenuBtn`, remove footer `Open Output`, fix active footer counter (`1/x`), auto-hide subtle `.autosave-pill`, wire AI Engine eye toggle to `POST /api/settings/reveal-keys` + compact Verify summary bar + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner + `custom_*` `override` + 0-platform CSV warning hint, and polish `WorkspacePreviewModal`.
 - [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.19 — `feat(ui): upgrade Results Gallery popovers, job delete, and cards` `[PLANNED]`
-- [ ] Add `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning; embed inline `Delete Job` inside Job dropdown; align Gallery single-row toolbar & Curator selection; add `Sort by`, icon-only Media Filter, and Status `rc-explorer-menu` popovers; remove EXIF badges from Gallery cards and remove footer `Completed` pill.
-- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.19 — `feat(ui): upgrade Results Gallery popovers, job delete, and cards` `[COMPLETE]`
+- [x] Add `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning; embed inline `Delete Job` inside Job dropdown; align Gallery single-row toolbar & Curator selection; add `Sort by`, icon-only Media Filter, and Status `rc-explorer-menu` popovers; remove EXIF badges from Gallery cards and remove footer `Completed` pill.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.20 — `feat(ui): compact Metadata Editor modal and refine Results CSV table` `[PLANNED]`
 - [ ] Rename modal header to `Metadata Editor — ...`, widen left preview column (~34%-36%), pair right-pane platform cards into compact 2-column grids, dirty-gate `Re-embed EXIF (Optional)`, auto-hide `#modalAutosavePill`, fix CSV table widths (`table-layout: fixed`) with inline Category/Country dropdowns, hide `123rf_filename` in UI, show uniform extensionless UI stems, remove `Export Directory` sidebar block, and refresh exports on `csv_export`/`job_finished` WS events.
