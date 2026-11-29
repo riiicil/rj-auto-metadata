@@ -33,92 +33,142 @@ export function mountSettingsPage(container, ctx) {
       </div>
 
       <div class="page-scroll">
-        <div class="settings-centered-container">
-          <div id="setVisionPane" style="display:flex;flex-direction:column;gap:14px;">
-            <section class="card" style="display:flex;flex-direction:column;gap:14px;">
-              <div>
-                <div class="card-title">Vision Media Prep &amp; Global Defaults</div>
-                <div class="card-subtitle">Changes autosave automatically to SQLite settings</div>
-              </div>
-
-              <div class="settings-two-col">
-                <div class="field-group">
-                  <span class="field-label">Vision Max Edge (px)</span>
-                  <div id="setMaxEdgeHost"></div>
-                  <span class="field-hint">Longest edge resize cap sent to AI vision models (512-2048 px)</span>
-                </div>
-
-                <div class="field-group">
-                  <span class="field-label">Vision JPEG Quality</span>
-                  <div id="setJpegQualityHost"></div>
-                  <span class="field-hint">Encoding quality for AI vision frame preparation (50-95)</span>
+        <div class="rc-settings-pane">
+          <div id="setVisionPane" style="display:flex;flex-direction:column;gap:20px;">
+            <section class="rc-settings-section">
+              <div class="rc-settings-section-head">
+                <div>
+                  <div class="rc-settings-section-title">Vision Media Prep &amp; Global Defaults</div>
+                  <div class="rc-settings-section-desc">Changes autosave automatically to SQLite settings</div>
                 </div>
               </div>
 
-              <div class="field-group" style="max-width:260px;">
-                <label class="field-label" for="setCountry123rfInput">123RF Country Code</label>
-                <input
-                  type="text"
-                  class="input-control mono"
-                  id="setCountry123rfInput"
-                  maxlength="4"
-                  placeholder="ID"
-                />
-                <span class="field-hint">ISO 3166-1 alpha-2 country column written in 123RF CSV exports</span>
-              </div>
+              <div class="rc-settings-panel">
+                <div class="rc-settings-row">
+                  <div class="rc-settings-row-info">
+                    <span class="rc-settings-row-label">Vision Max Edge (px)</span>
+                    <span class="rc-settings-row-desc">Longest edge resize cap sent to AI vision models (512-2048 px)</span>
+                  </div>
+                  <div class="rc-settings-row-control" style="width:140px;" id="setMaxEdgeHost"></div>
+                </div>
 
-              <div class="banner banner--info">
-                ${renderIcon('cpu')}
-                <span style="flex:1;">AI Engine providers, API keys, models, prompt bounds, output folder, and platform toggles live inside the Workspace Studio Inspector and autosave there as well.</span>
-                <button type="button" class="btn btn--sm" id="setGoWorkspaceBtn">Open Workspace</button>
+                <div class="rc-settings-row">
+                  <div class="rc-settings-row-info">
+                    <span class="rc-settings-row-label">Vision JPEG Quality</span>
+                    <span class="rc-settings-row-desc">Encoding quality for AI vision frame preparation (50-95)</span>
+                  </div>
+                  <div class="rc-settings-row-control" style="width:140px;" id="setJpegQualityHost"></div>
+                </div>
+
+                <div class="rc-settings-row">
+                  <div class="rc-settings-row-info">
+                    <label class="rc-settings-row-label" for="setCountry123rfInput">123RF Country Code</label>
+                    <span class="rc-settings-row-desc">ISO 3166-1 alpha-2 country column written in 123RF CSV exports</span>
+                  </div>
+                  <div class="rc-settings-row-control" style="width:140px;">
+                    <input
+                      type="text"
+                      class="input-control"
+                      id="setCountry123rfInput"
+                      maxlength="4"
+                      placeholder="ID"
+                      style="text-align:center;font-weight:600;"
+                    />
+                  </div>
+                </div>
               </div>
             </section>
 
-            <section class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-              <div>
-                <div class="card-title">Import Legacy v3 Config</div>
-                <div class="card-subtitle">Migrate settings from a legacy v3 rjmetadata_config.json without writing plaintext secrets back</div>
+            <section class="rc-settings-section">
+              <div class="rc-settings-section-head">
+                <div>
+                  <div class="rc-settings-section-title">Workspace Studio &amp; Migration</div>
+                  <div class="rc-settings-section-desc">AI Engine providers, keys, models, and prompt bounds autosave inside Workspace</div>
+                </div>
               </div>
-              <button type="button" class="btn" id="setImportLegacyBtn">
-                ${renderIcon('upload')}<span>Import Legacy Config</span>
-              </button>
+
+              <div class="rc-settings-panel">
+                <div class="rc-settings-row">
+                  <div class="rc-settings-row-info">
+                    <span class="rc-settings-row-label">AI Engine &amp; Pipeline Settings</span>
+                    <span class="rc-settings-row-desc">Configure API keys, models, output directory, and platform export toggles</span>
+                  </div>
+                  <div class="rc-settings-row-control">
+                    <button type="button" class="btn btn--sm" id="setGoWorkspaceBtn">Open Workspace</button>
+                  </div>
+                </div>
+
+                <div class="rc-settings-row">
+                  <div class="rc-settings-row-info">
+                    <span class="rc-settings-row-label">Import Legacy v3 Config</span>
+                    <span class="rc-settings-row-desc">Migrate settings from a legacy v3 rjmetadata_config.json without writing plaintext secrets back</span>
+                  </div>
+                  <div class="rc-settings-row-control">
+                    <button type="button" class="btn btn--sm" id="setImportLegacyBtn">
+                      ${renderIcon('upload')}<span>Import Legacy Config</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </section>
           </div>
 
-          <div id="setToolsPane" style="display:flex;flex-direction:column;gap:14px;" hidden>
-            <section class="card" style="display:flex;flex-direction:column;gap:12px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div id="setToolsPane" style="display:flex;flex-direction:column;gap:20px;" hidden>
+            <section class="rc-settings-section">
+              <div class="rc-settings-section-head">
                 <div>
-                  <div class="card-title">External CLI Dependencies</div>
-                  <div class="card-subtitle">On-demand local tools installed into %LOCALAPPDATA%\RJ Auto Metadata\tools\</div>
+                  <div class="rc-settings-section-title">External CLI Dependencies</div>
+                  <div class="rc-settings-section-desc">On-demand local tools installed into %LOCALAPPDATA%\\RJ Auto Metadata\\tools\\</div>
                 </div>
                 <button type="button" class="btn btn--sm" id="setRefreshDepsBtn">
                   ${renderIcon('refresh')}<span>Refresh Status</span>
                 </button>
               </div>
 
-              <table class="rc-dep-table">
-                <thead>
-                  <tr>
-                    <th>Tool</th>
-                    <th>Status</th>
-                    <th>Version / Source</th>
-                    <th>Resolved Path</th>
-                    <th style="width:120px;">Action</th>
-                  </tr>
-                </thead>
-                <tbody id="setDepsTbody"></tbody>
-              </table>
+              <div class="rc-dep-table-wrap">
+                <table class="rc-dep-table">
+                  <colgroup>
+                    <col style="width:29%;" />
+                    <col style="width:14%;" />
+                    <col style="width:17%;" />
+                    <col style="width:24%;" />
+                    <col style="width:16%;" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Tool</th>
+                      <th>Status</th>
+                      <th>Version / Source</th>
+                      <th>Resolved Path</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="setDepsTbody"></tbody>
+                </table>
+              </div>
             </section>
 
-            <section class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-              <div>
-                <div class="card-title">App Data &amp; Diagnostic Logs</div>
-                <div class="card-subtitle">Open the rotating diagnostic log directory in Explorer (%LOCALAPPDATA%\.rjautometadata\logs)</div>
+            <section class="rc-settings-section">
+              <div class="rc-settings-section-head">
+                <div>
+                  <div class="rc-settings-section-title">App Data &amp; Diagnostic Logs</div>
+                  <div class="rc-settings-section-desc">Open the rotating diagnostic log directory in Explorer (%LOCALAPPDATA%\\.rjautometadata\\logs)</div>
+                </div>
               </div>
-              <button type="button" class="btn" id="setOpenLogsBtn">
-                ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
-              </button>
+
+              <div class="rc-settings-panel">
+                <div class="rc-settings-row">
+                  <div class="rc-settings-row-info">
+                    <span class="rc-settings-row-label">Diagnostic Logs Directory</span>
+                    <span class="rc-settings-row-desc">Inspect local session logs and backend diagnostics</span>
+                  </div>
+                  <div class="rc-settings-row-control">
+                    <button type="button" class="btn btn--sm" id="setOpenLogsBtn">
+                      ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </section>
           </div>
         </div>
@@ -126,8 +176,11 @@ export function mountSettingsPage(container, ctx) {
 
       <footer class="hud-footer">
         <div class="hud-footer-meta">
+          <span class="hud-stats-badge is-ready" id="setFooterBadge">
+            <span class="hud-status-dot" aria-hidden="true"></span>
+            <span id="setFooterStatus">0 / 3 external tools ready</span>
+          </span>
           <span class="autosave-pill" id="setAutosavePill" data-state="idle">Autosave ready</span>
-          <span class="mono tabular-nums" id="setFooterStatus">0 / 3 external tools ready</span>
         </div>
         <div class="hud-footer-actions">
           <button type="button" class="btn btn--sm" id="setViewLiveLogsBtn">
@@ -164,6 +217,7 @@ export function mountSettingsPage(container, ctx) {
   function renderDepsTable(state) {
     const tbody = container.querySelector('#setDepsTbody');
     const footerStatus = container.querySelector('#setFooterStatus');
+    const footerBadge = container.querySelector('#setFooterBadge');
     const deps = state.dependencies || {};
     const dlMap = state.downloadStatus || {};
 
@@ -176,6 +230,9 @@ export function mountSettingsPage(container, ctx) {
     }
     if (footerStatus) {
       footerStatus.textContent = `${readyCount} / ${TOOL_METADATA.length} external tools ready`;
+    }
+    if (footerBadge) {
+      footerBadge.className = `hud-stats-badge ${readyCount === TOOL_METADATA.length ? 'is-ready' : 'is-warn'}`;
     }
 
     if (!tbody) {
@@ -217,14 +274,15 @@ export function mountSettingsPage(container, ctx) {
             ${errorMsg ? `<div style="font-size:11px;color:var(--status-red);margin-top:2px;">${escapeHtml(errorMsg)}</div>` : ''}
           </td>
           <td>${statusBadge}</td>
-          <td class="mono" style="font-size:11px;">${escapeHtml(verSrc)}</td>
-          <td class="mono" style="font-size:11px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(resolvedPath)}">${escapeHtml(resolvedPath)}</td>
+          <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(verSrc)}">${escapeHtml(verSrc)}</td>
+          <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(resolvedPath)}">${escapeHtml(resolvedPath)}</td>
           <td>
             <button
               type="button"
               class="btn btn--sm ${installed ? '' : 'btn--primary'}"
               data-download-tool="${tool.id}"
               data-force-download="${installed ? '1' : '0'}"
+              style="white-space:nowrap;"
               ${isDownloading ? 'disabled' : ''}
             >
               ${renderIcon('download')}<span>${isDownloading ? 'Working...' : installed ? 'Reinstall' : 'Download'}</span>

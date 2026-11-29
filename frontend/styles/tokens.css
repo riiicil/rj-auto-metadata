@@ -1,57 +1,26 @@
-@layer tokens, reset, layout, components, pages;
+@layer reset, tokens, layout, components, pages, utilities;
 
+/* Bundled offline variable fonts (zero external requests; CSP font-src 'self' app: data:) */
 @font-face {
   font-family: 'Inter';
-  font-weight: 400;
   font-style: normal;
-  font-display: swap;
-  src: url('../assets/fonts/inter-400.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'Inter';
-  font-weight: 500;
-  font-style: normal;
+  font-weight: 100 900;
   font-display: swap;
   src: url('../assets/fonts/inter-500.woff2') format('woff2');
 }
 
 @font-face {
-  font-family: 'Inter';
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-  src: url('../assets/fonts/inter-600.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'Inter';
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-  src: url('../assets/fonts/inter-700.woff2') format('woff2');
-}
-
-@font-face {
   font-family: 'JetBrains Mono';
-  font-weight: 400;
   font-style: normal;
-  font-display: swap;
-  src: url('../assets/fonts/jetbrains-mono-400.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-weight: 600;
-  font-style: normal;
+  font-weight: 100 900;
   font-display: swap;
   src: url('../assets/fonts/jetbrains-mono-600.woff2') format('woff2');
 }
 
 @font-face {
   font-family: 'Plus Jakarta Sans';
-  font-weight: 700;
   font-style: normal;
+  font-weight: 200 800;
   font-display: swap;
   src: url('../assets/fonts/plus-jakarta-sans-700.woff2') format('woff2');
 }
@@ -62,35 +31,37 @@
     --bg-surface: #0d0d0d;
     --bg-elevated: #101111;
     --bg-card: #121212;
-    --bg-input: #0a0b0c;
-    --bg-hover: rgba(255, 255, 255, 0.045);
-    --bg-active: rgba(255, 255, 255, 0.085);
+    --bg-input: #0a0b0d;
+    --bg-hover: #171819;
+    --bg-active: rgba(255, 255, 255, 0.08);
     --bg-overlay: rgba(4, 5, 7, 0.78);
 
     --rc-border-subtle: rgba(255, 255, 255, 0.06);
     --rc-control-border: #242728;
+    --rc-border-card: #2c2d2e;
     --rc-focus-halo: 0 0 0 3px rgba(7, 145, 131, 0.22);
 
     --border-hairline: #242728;
     --border-subtle: rgba(255, 255, 255, 0.06);
-    --border-strong: rgba(255, 255, 255, 0.14);
+    --border-strong: #3a3d40;
 
     --text-primary: #ffffff;
     --text-ink: #f4f4f6;
-    --text-secondary: #a1a7aa;
-    --text-muted: #6c7377;
+    --text-secondary: rgba(255, 255, 255, 0.72);
+    --text-muted: #9c9c9d;
+    --text-disabled: #6a6b6c;
     --text-inverse: #07080a;
 
     --accent-primary: #079183;
     --accent-bright: #14b8a6;
-    --accent-hover: #0ea596;
-    --accent-soft: rgba(20, 184, 166, 0.14);
-    --accent-border: rgba(20, 184, 166, 0.42);
+    --accent-hover: #08a394;
+    --accent-soft: rgba(7, 145, 131, 0.16);
+    --accent-border: rgba(7, 145, 131, 0.55);
     --accent-text: #2dd4bf;
 
     --accent-emerald: #10b981;
-    --accent-emerald-soft: rgba(16, 185, 129, 0.14);
-    --accent-emerald-border: rgba(16, 185, 129, 0.45);
+    --accent-emerald-soft: rgba(16, 185, 129, 0.12);
+    --accent-emerald-border: rgba(16, 185, 129, 0.55);
 
     --status-green: #59d499;
     --status-green-soft: rgba(89, 212, 153, 0.14);
@@ -98,21 +69,22 @@
 
     --status-red: #ff6161;
     --status-red-soft: rgba(255, 97, 97, 0.14);
-    --status-red-border: rgba(255, 97, 97, 0.35);
+    --status-red-border: rgba(255, 97, 97, 0.38);
+    --win-close-hover: #d94141;
 
     --status-amber: #ffc533;
     --status-amber-soft: rgba(255, 197, 51, 0.14);
     --status-amber-border: rgba(255, 197, 51, 0.35);
 
-    --status-neutral: #8e969a;
-    --status-neutral-soft: rgba(142, 150, 154, 0.14);
-    --status-neutral-border: rgba(142, 150, 154, 0.28);
+    --status-neutral: #9c9c9d;
+    --status-neutral-soft: rgba(255, 255, 255, 0.04);
+    --status-neutral-border: rgba(255, 255, 255, 0.12);
 
     --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --font-display: 'Plus Jakarta Sans', 'Inter', sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-    --titlebar-height: 40px;
+    --titlebar-height: 36px;
     --sidebar-width: 48px;
     --hud-footer-height: 46px;
 
@@ -122,9 +94,9 @@
     --radius-lg: 10px;
     --radius-pill: 999px;
 
-    --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
-    --shadow-dropdown: 0 16px 40px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --shadow-elevated: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 0 1px var(--rc-control-border);
+    --shadow-dropdown: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--rc-control-border);
 
-    --transition-fast: 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    --transition-fast: 140ms ease;
   }
 }

@@ -92,7 +92,7 @@ export function mountWorkspacePage(container, ctx) {
       <div class="workspace-layout">
         <div class="workspace-left" id="wsLeftDropArea">
           <div class="studio-toolbar">
-            <div class="studio-toolbar-group">
+            <div class="studio-toolbar-group" style="flex-wrap:wrap;">
               <button type="button" class="btn btn--sm" id="wsAddFilesBtn">
                 ${renderIcon('filePlus')}<span>Add Files</span>
               </button>
@@ -100,38 +100,36 @@ export function mountWorkspacePage(container, ctx) {
                 ${renderIcon('folderPlus')}<span>Add Folder</span>
               </button>
               <div id="wsRecursiveHost"></div>
-            </div>
-
-            <div class="studio-toolbar-group">
-              <input
-                type="text"
-                class="input-control"
-                id="wsSearchInput"
-                style="width:170px;height:26px;font-size:11.5px;"
-                placeholder="Filter queue..."
-                value="${escapeHtml(wsInit.search || '')}"
-              />
-              <div class="topbar-tabs" style="padding:2px;">
-                <button type="button" class="topbar-tab" id="wsViewListBtn" style="height:22px;padding:0 8px;" title="List View">
-                  ${renderIcon('list')}
-                </button>
-                <button type="button" class="topbar-tab" id="wsViewGridBtn" style="height:22px;padding:0 8px;" title="Grid View">
-                  ${renderIcon('grid')}
+              <div class="rc-studio-selection-bar" id="wsSelectionBar" hidden>
+                <span class="toolbar-sep" aria-hidden="true"></span>
+                <span class="badge badge--teal tabular-nums" id="wsSelectedCountBadge">0 selected</span>
+                <button type="button" class="btn btn--sm btn--ghost" id="wsSelectAllBtn">All</button>
+                <button type="button" class="btn btn--sm btn--ghost" id="wsClearSelectionBtn">Clear</button>
+                <button type="button" class="btn btn--sm btn--danger" id="wsRemoveSelectedBtn">
+                  ${renderIcon('trash')}<span>Remove</span>
                 </button>
               </div>
             </div>
-          </div>
 
-          <div class="studio-toolbar" id="wsSelectionBar" style="height:36px;min-height:36px;background:var(--bg-elevated);" hidden>
             <div class="studio-toolbar-group">
-              <span class="badge badge--teal tabular-nums" id="wsSelectedCountBadge">0 selected</span>
-              <button type="button" class="btn btn--sm btn--ghost" id="wsSelectAllBtn">Select All</button>
-              <button type="button" class="btn btn--sm btn--ghost" id="wsClearSelectionBtn">Clear</button>
-            </div>
-            <div class="studio-toolbar-group">
-              <button type="button" class="btn btn--sm btn--danger" id="wsRemoveSelectedBtn">
-                ${renderIcon('trash')}<span>Remove</span>
-              </button>
+              <div class="rc-search-wrap" style="width:175px;">
+                ${renderIcon('search')}
+                <input
+                  type="text"
+                  class="input-control"
+                  id="wsSearchInput"
+                  placeholder="Filter queue..."
+                  value="${escapeHtml(wsInit.search || '')}"
+                />
+              </div>
+              <div class="topbar-tabs" style="padding:2px;">
+                <button type="button" class="topbar-tab" id="wsViewListBtn" style="height:24px;padding:0 8px;" title="List View">
+                  ${renderIcon('list')}
+                </button>
+                <button type="button" class="topbar-tab" id="wsViewGridBtn" style="height:24px;padding:0 8px;" title="Grid View">
+                  ${renderIcon('grid')}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -143,6 +141,7 @@ export function mountWorkspacePage(container, ctx) {
         </div>
 
         <aside class="workspace-inspector" id="wsInspector">
+          <div class="hud-sidebar-scroll">
           <div class="hud-section-box ${openSections.ai ? 'is-open' : ''}" data-section="ai">
             <button type="button" class="hud-section-header" data-toggle-section="ai">
               <div class="hud-section-title-wrap">
@@ -166,7 +165,7 @@ export function mountWorkspacePage(container, ctx) {
                 </label>
                 <input
                   type="text"
-                  class="input-control mono"
+                  class="input-control"
                   id="wsCustomUrlInput"
                   placeholder="https://api.example.com/v1"
                 />
@@ -220,9 +219,9 @@ export function mountWorkspacePage(container, ctx) {
                   <span class="field-hint">Required</span>
                 </label>
                 <div class="path-row">
-                  <input type="text" class="input-control mono" id="wsOutputDirInput" placeholder="Select output directory..." />
-                  <button type="button" class="btn btn--sm" id="wsBrowseOutputBtn">${renderIcon('folder')}</button>
-                  <button type="button" class="btn btn--sm" id="wsOpenOutputBtn">${renderIcon('folderOpen')}</button>
+                  <input type="text" class="input-control" id="wsOutputDirInput" placeholder="Select output directory..." />
+                  <button type="button" class="btn btn--sm btn--icon" id="wsBrowseOutputBtn" title="Browse output folder">${renderIcon('folder')}</button>
+                  <button type="button" class="btn btn--sm btn--icon" id="wsOpenOutputBtn" title="Open output folder">${renderIcon('folderOpen')}</button>
                 </div>
               </div>
 
@@ -231,7 +230,7 @@ export function mountWorkspacePage(container, ctx) {
               <div class="field-group" id="wsQuickPlatformsWrap">
                 <div class="field-label">
                   <span>Synced CSV Platforms</span>
-                  <span class="mono" id="wsQuickPlatformsCount">6/6</span>
+                  <span class="tabular-nums" id="wsQuickPlatformsCount">6/6</span>
                 </div>
                 <div class="platform-quick-grid" id="wsQuickPlatformsHost"></div>
               </div>
@@ -314,12 +313,16 @@ export function mountWorkspacePage(container, ctx) {
               </div>
             </div>
           </div>
+          </div>
         </aside>
       </div>
 
       <footer class="hud-footer">
         <div class="hud-footer-meta">
-          <span class="mono tabular-nums" id="wsFooterSummary">0 items staged</span>
+          <span class="hud-stats-badge is-ready" id="wsFooterBadge">
+            <span class="hud-status-dot" aria-hidden="true"></span>
+            <span id="wsFooterSummary">0 item(s) ready</span>
+          </span>
           <span class="autosave-pill" id="wsAutosavePill" data-state="idle">Ready</span>
           <button type="button" class="btn btn--sm" id="wsOpenOutputFooterBtn">
             ${renderIcon('folderOpen')}<span>Open Output</span>
@@ -792,8 +795,9 @@ export function mountWorkspacePage(container, ctx) {
           class="platform-toggle-card ${active ? 'is-active' : ''}"
           data-ws-platform="${plat.id}"
           aria-pressed="${active ? 'true' : 'false'}"
-          style="padding:6px 8px;"
+          style="padding:0 9px;height:31px;justify-content:flex-start;gap:7px;"
         >
+          <span style="width:6px;height:6px;border-radius:50%;flex-shrink:0;background:${active ? 'var(--accent-emerald)' : 'var(--text-disabled)'};"></span>
           <span style="font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plat.label)}</span>
         </button>
       `;
@@ -1074,17 +1078,19 @@ export function mountWorkspacePage(container, ctx) {
 
     if (allRecords.length === 0) {
       queueHost.innerHTML = `
-        <div class="studio-dropzone" id="wsDropzone">
-          <div style="width:42px;height:42px;border-radius:var(--radius-md);background:var(--bg-elevated);border:1px solid var(--rc-border-subtle);display:flex;align-items:center;justify-content:center;color:var(--accent-bright);">
-            ${renderIcon('upload')}
-          </div>
-          <div style="display:flex;flex-direction:column;gap:4px;">
-            <strong style="font-size:13.5px;color:var(--text-primary);">Drop files or folders here</strong>
-            <span class="field-hint">Mix individual assets or multiple folders from any path, or click Add Files / Add Folder above.</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
-            <button type="button" class="btn btn--sm btn--primary" id="wsDropAddFilesBtn">${renderIcon('filePlus')}<span>Choose Files</span></button>
-            <button type="button" class="btn btn--sm" id="wsDropAddFolderBtn">${renderIcon('folderPlus')}<span>Choose Folder</span></button>
+        <div class="hud-empty-state">
+          <div class="studio-dropzone" id="wsDropzone">
+            <div class="empty-icon">
+              ${renderIcon('upload')}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <strong style="font-size:13.5px;color:var(--text-primary);">Drop files or folders here</strong>
+              <span class="field-hint">Mix individual assets or multiple folders from any path, or click Add Files / Add Folder above.</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+              <button type="button" class="btn btn--sm btn--primary" id="wsDropAddFilesBtn">${renderIcon('filePlus')}<span>Choose Files</span></button>
+              <button type="button" class="btn btn--sm" id="wsDropAddFolderBtn">${renderIcon('folderPlus')}<span>Choose Folder</span></button>
+            </div>
           </div>
         </div>
       `;
@@ -1109,6 +1115,15 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
 
+    const buildGlowHtml = () => `
+      <div class="row-border-glow" aria-hidden="true">
+        <svg class="border-glow-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <rect class="glow-outline glow-blur" x="1" y="1" width="98" height="98" rx="4" pathLength="100"></rect>
+          <rect class="glow-outline glow-sharp" x="1" y="1" width="98" height="98" rx="4" pathLength="100"></rect>
+        </svg>
+      </div>
+    `;
+
     if (viewMode === 'grid') {
       queueHost.innerHTML = `<div class="studio-grid">${filtered
         .map((item, idx) => {
@@ -1119,9 +1134,7 @@ export function mountWorkspacePage(container, ctx) {
           const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
           const selectedCls = selectedSet.has(itemKey) ? 'is-selected' : '';
           const runningCls = isRunning ? 'is-running' : '';
-          const glowSvg = isRunning
-            ? '<svg class="row-border-glow" aria-hidden="true"><rect x="1" y="1" rx="8" ry="8" style="width:calc(100% - 2px);height:calc(100% - 2px);"></rect></svg>'
-            : '';
+          const glowSvg = isRunning ? buildGlowHtml() : '';
           return `
             <div class="studio-grid-card ${selectedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
               ${glowSvg}
@@ -1129,7 +1142,7 @@ export function mountWorkspacePage(container, ctx) {
                 ${getMediaFallbackIcon(item.media_type)}
               </div>
               <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
-                <span class="mono" style="font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.filename || '')}">
+                <span style="font-size:12px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.filename || '')}">
                   ${escapeHtml(item.filename || '')}
                 </span>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
@@ -1155,9 +1168,7 @@ export function mountWorkspacePage(container, ctx) {
           const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
           const selectedCls = selectedSet.has(itemKey) ? 'is-selected' : '';
           const runningCls = isRunning ? 'is-running' : '';
-          const glowSvg = isRunning
-            ? '<svg class="row-border-glow" aria-hidden="true"><rect x="1" y="1" rx="8" ry="8" style="width:calc(100% - 2px);height:calc(100% - 2px);"></rect></svg>'
-            : '';
+          const glowSvg = isRunning ? buildGlowHtml() : '';
           const subLine =
             item.error_message || item.title || item.source_path || item.path || '';
           const sizeStr = Number(item.size_bytes) > 0 ? formatByteSize(item.size_bytes) : item.extension || '';
@@ -1170,11 +1181,11 @@ export function mountWorkspacePage(container, ctx) {
               </div>
               <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
                 <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  <span class="mono" style="font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  <span style="font-size:12.5px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                     ${escapeHtml(item.filename || '')}
                   </span>
                   <span class="badge badge--neutral" style="font-size:10px;padding:1px 6px;">${escapeHtml(item.media_type || '-')}</span>
-                  ${sizeStr ? `<span class="mono field-hint tabular-nums">${escapeHtml(sizeStr)}</span>` : ''}
+                  ${sizeStr ? `<span class="field-hint tabular-nums">${escapeHtml(sizeStr)}</span>` : ''}
                 </div>
                 <span class="field-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subLine)}</span>
               </div>
@@ -1254,6 +1265,7 @@ export function mountWorkspacePage(container, ctx) {
 
   function renderFooter(state) {
     const summaryEl = container.querySelector('#wsFooterSummary');
+    const footerBadgeEl = container.querySelector('#wsFooterBadge');
     const autosavePill = container.querySelector('#wsAutosavePill');
     const openOutBtn = container.querySelector('#wsOpenOutputFooterBtn');
     const actionsHost = container.querySelector('#wsFooterActions');
@@ -1264,6 +1276,9 @@ export function mountWorkspacePage(container, ctx) {
     const modelSelected = Boolean(
       (draft.model || draft.selected_model_by_provider?.[activeProvider] || '').trim()
     );
+    const jobStatus = String(job?.status || '').toLowerCase();
+    const isStopping = jobStatus === 'stopping';
+    const isRunning = job && isActiveJobStatus(jobStatus) && !isStopping;
 
     if (summaryEl) {
       if (job) {
@@ -1276,6 +1291,19 @@ export function mountWorkspacePage(container, ctx) {
       } else {
         summaryEl.textContent = `${stagedFiles.length} item(s) ready`;
       }
+    }
+
+    if (footerBadgeEl) {
+      const stateCls =
+        state.bridgeStatus === 'offline' || state.bridgeStatus === 'error'
+          ? 'is-error'
+          : isRunning
+            ? 'is-running'
+            : isStopping || state.bridgeStatus !== 'connected'
+              ? 'is-warn'
+              : 'is-ready';
+      footerBadgeEl.className = `hud-stats-badge ${stateCls}`;
+      footerBadgeEl.title = state.bridgeMessage || 'Local FastAPI bridge';
     }
 
     if (autosavePill) {
@@ -1299,9 +1327,6 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
 
-    const jobStatus = String(job?.status || '').toLowerCase();
-    const isStopping = jobStatus === 'stopping';
-    const isRunning = job && isActiveJobStatus(jobStatus) && !isStopping;
     const isPostRun = job && isTerminalJobStatus(jobStatus);
     const canStart =
       stagedFiles.length > 0 &&

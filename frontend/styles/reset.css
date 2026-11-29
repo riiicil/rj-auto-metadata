@@ -19,7 +19,7 @@
     font-size: 13px;
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+    -moz-osx-font-smoothing: grayscale;
     user-select: none;
   }
 
@@ -47,7 +47,7 @@
 
   button:disabled {
     cursor: not-allowed;
-    opacity: 0.45;
+    opacity: 0.48;
   }
 
   input,
@@ -58,8 +58,19 @@
     outline: none;
   }
 
+  input[type='number'] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
   a {
-    color: var(--accent-text);
+    color: var(--accent-bright);
     text-decoration: none;
   }
 
@@ -68,9 +79,19 @@
     flex-shrink: 0;
   }
 
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
   ::-webkit-scrollbar {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
   }
 
   ::-webkit-scrollbar-track {
@@ -78,11 +99,11 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--rc-control-border);
     border-radius: var(--radius-pill);
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.22);
+    background: var(--border-strong);
   }
 }

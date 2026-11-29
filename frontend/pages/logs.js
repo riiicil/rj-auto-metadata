@@ -20,14 +20,16 @@ export function mountLogsPage(container, ctx) {
       <div class="studio-toolbar studio-toolbar--wrap">
         <div class="studio-toolbar-group" style="flex-wrap:wrap;">
           <div id="logsLevelHost" style="width:280px;"></div>
-          <input
-            type="text"
-            class="input-control"
-            id="logsSearchInput"
-            style="width:260px;"
-            placeholder="Filter session log messages..."
-            value="${escapeHtml(searchFilter)}"
-          />
+          <div class="rc-search-wrap" style="width:260px;">
+            ${renderIcon('search')}
+            <input
+              type="text"
+              class="input-control"
+              id="logsSearchInput"
+              placeholder="Filter session log messages..."
+              value="${escapeHtml(searchFilter)}"
+            />
+          </div>
         </div>
         <div class="studio-toolbar-group">
           <div id="logsAutoScrollHost"></div>
@@ -42,8 +44,11 @@ export function mountLogsPage(container, ctx) {
 
       <footer class="hud-footer">
         <div class="hud-footer-meta">
-          <span class="mono tabular-nums" id="logsCountLabel">0 / 0 entries</span>
-          <span class="badge badge--neutral" id="logsWsBadge">WS: disconnected</span>
+          <span class="hud-stats-badge is-ready" id="logsFooterBadge">
+            <span class="hud-status-dot" aria-hidden="true"></span>
+            <span id="logsCountLabel">0 / 0 entries</span>
+          </span>
+          <span class="badge" id="logsWsBadge">WS: disconnected</span>
         </div>
         <div class="hud-footer-actions">
           <button type="button" class="btn btn--sm" id="logsOpenFolderBtn">

@@ -84,13 +84,15 @@ export function mountResultsPage(container, ctx) {
       <div class="studio-toolbar studio-toolbar--wrap" id="resToolbar">
         <div class="studio-toolbar-group" style="flex:1;flex-wrap:wrap;">
           <div id="resJobSelectHost" style="width:240px;"></div>
-          <input
-            type="text"
-            class="input-control"
-            id="resSearchInput"
-            style="width:190px;"
-            placeholder="Filter filename, title, keyword..."
-          />
+          <div class="rc-search-wrap" style="width:205px;">
+            ${renderIcon('search')}
+            <input
+              type="text"
+              class="input-control"
+              id="resSearchInput"
+              placeholder="Filter filename, title, keyword..."
+            />
+          </div>
           <div id="resStatusHost" style="width:130px;"></div>
           <div id="resMediaHost" style="width:110px;"></div>
           <div id="resSortHost" style="width:130px;"></div>
@@ -117,7 +119,7 @@ export function mountResultsPage(container, ctx) {
             <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
               <span class="eyebrow-label" style="margin:0;">Platform Preview</span>
               <div id="resCsvPlatformHost" style="width:185px;"></div>
-              <span class="badge badge--neutral tabular-nums" id="resCsvItemCount">0 items</span>
+              <span class="badge tabular-nums" id="resCsvItemCount">0 items</span>
             </div>
             <span class="field-hint">Inline edits save to SQLite and mark existing CSVs as Needs Re-export</span>
           </div>
@@ -130,7 +132,7 @@ export function mountResultsPage(container, ctx) {
         </div>
 
         <aside class="card" style="display:flex;flex-direction:column;gap:12px;overflow-y:auto;min-height:0;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
             <div>
               <div class="card-title">Export Platforms</div>
               <div class="card-subtitle">Synced with Workspace Auto-Export</div>
@@ -141,25 +143,26 @@ export function mountResultsPage(container, ctx) {
           <div class="field-group">
             <span class="field-label">Export Directory</span>
             <div style="display:flex;gap:6px;align-items:center;">
-              <input type="text" class="input-control mono" id="resCsvOutInput" readonly placeholder="Default job output folder" style="flex:1;font-size:11px;" />
+              <input type="text" class="input-control" id="resCsvOutInput" readonly placeholder="Default job output folder" style="flex:1;" />
               <button type="button" class="btn btn--sm" id="resBrowseCsvOutBtn">Browse</button>
-              <button type="button" class="btn btn--sm" id="resOpenCsvOutBtn" aria-label="Open export folder">${renderIcon('folderOpen')}</button>
+              <button type="button" class="btn btn--sm btn--icon" id="resOpenCsvOutBtn" aria-label="Open export folder">${renderIcon('folderOpen')}</button>
             </div>
           </div>
 
           <div class="csv-platform-list" id="resPlatformList"></div>
 
-          <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--rc-border-subtle);display:flex;flex-direction:column;gap:8px;">
-            <button type="button" class="btn rj-btn-glow" id="resExportCsvBtn" style="width:100%;">
-              ${renderIcon('upload')}<span>Export / Re-export CSVs</span>
-            </button>
+          <div class="field-hint tabular-nums" id="resSelectedPlatSummary" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--rc-border-subtle);">
+            Selected: 0 / 6 platforms
           </div>
         </aside>
       </div>
 
       <footer class="hud-footer">
         <div class="hud-footer-meta">
-          <span class="mono tabular-nums" id="resFooterSummary">No job selected</span>
+          <span class="hud-stats-badge is-ready" id="resFooterBadge">
+            <span class="hud-status-dot" aria-hidden="true"></span>
+            <span id="resFooterSummary">No persisted job selected</span>
+          </span>
           <span id="resFooterBadges" style="display:inline-flex;align-items:center;gap:6px;"></span>
         </div>
         <div class="hud-footer-actions" id="resFooterActions"></div>
@@ -524,6 +527,9 @@ export function mountResultsPage(container, ctx) {
               const focusedClass = focusId === item.id ? 'is-focused' : '';
               return `
                 <div class="gallery-card ${selectedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}" tabindex="0">
+                  <div class="rc-clip-select-wrap" aria-hidden="true">
+                    <input type="checkbox" class="rj-checkbox" tabindex="-1" ${selectedSet.has(item.id) ? 'checked' : ''} />
+                  </div>
                   <div class="gallery-thumb" data-res-thumb-id="${item.id}">
                     ${getMediaPlaceholderIcon(item.media_type)}
                   </div>
@@ -532,7 +538,7 @@ export function mountResultsPage(container, ctx) {
                   <div class="gallery-card-footer">
                     <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
                     <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
-                    <span class="badge badge--neutral tabular-nums">${kwCount} kw</span>
+                    <span class="badge tabular-nums">${kwCount} kw</span>
                     <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}" style="margin-left:auto;">Edit</button>
                   </div>
                 </div>
@@ -719,6 +725,10 @@ export function mountResultsPage(container, ctx) {
 
     const selectedPlatforms = new Set(state.results?.selectedPlatforms || state.settings?.csv_export_platforms || []);
     const exportsMap = new Map((state.results?.exports || []).map((f) => [f.platform, f]));
+    const summaryPlat = container.querySelector('#resSelectedPlatSummary');
+    if (summaryPlat) {
+      summaryPlat.textContent = `Selected: ${selectedPlatforms.size} / ${EXPORT_PLATFORMS.length} platforms synced`;
+    }
 
     if (listHost) {
       listHost.innerHTML = EXPORT_PLATFORMS.map((plat) => {
@@ -736,7 +746,7 @@ export function mountResultsPage(container, ctx) {
             <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
               <input type="checkbox" class="rj-checkbox" data-platform-check="${plat.id}" ${active ? 'checked' : ''} />
               <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
-                <span style="font-size:12px;font-weight:600;color:var(--text-primary);">${escapeHtml(plat.label)}</span>
+                <span style="font-size:12px;font-weight:600;color:inherit;">${escapeHtml(plat.label)}</span>
                 <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(plat.filename)}</span>
               </div>
             </div>
@@ -841,6 +851,7 @@ export function mountResultsPage(container, ctx) {
     }
 
     const summaryEl = container.querySelector('#resFooterSummary');
+    const footerBadge = container.querySelector('#resFooterBadge');
     const badgesEl = container.querySelector('#resFooterBadges');
     const actionsEl = container.querySelector('#resFooterActions');
 
@@ -854,6 +865,18 @@ export function mountResultsPage(container, ctx) {
       } else {
         summaryEl.textContent = `Job #${job.id} · Showing ${filtered.length} / ${totalItems} items · ${exifEmbeddedCount} EXIF embedded${selectedCount > 0 ? ` · ${selectedCount} selected` : ''}`;
       }
+    }
+
+    if (footerBadge) {
+      footerBadge.className = `hud-stats-badge ${
+        state.bridgeStatus === 'offline' || state.bridgeStatus === 'error'
+          ? 'is-error'
+          : isJobExecuting(job)
+            ? 'is-running'
+            : dirtyCount > 0
+              ? 'is-warn'
+              : 'is-ready'
+      }`;
     }
 
     if (badgesEl) {
@@ -891,12 +914,14 @@ export function mountResultsPage(container, ctx) {
           store.patchResults({ activeTab: 'csv' });
         });
       } else {
+        const selectedPlats = new Set(state.results?.selectedPlatforms || state.settings?.csv_export_platforms || []);
+        const disabledAttr = isExporting || !job || selectedPlats.size === 0 || isJobExecuting(job) ? 'disabled' : '';
         actionsEl.innerHTML = `
-          <button type="button" class="btn rj-btn-primary btn--sm" id="resFooterExportBtn" ${!job || isExporting || isJobExecuting(job) ? 'disabled' : ''}>
+          <button type="button" class="btn rj-btn-glow btn--sm" id="resExportCsvBtn" ${disabledAttr}>
             ${renderIcon('upload')}<span>Export / Re-export CSVs</span>
           </button>
         `;
-        actionsEl.querySelector('#resFooterExportBtn')?.addEventListener('click', () => {
+        actionsEl.querySelector('#resExportCsvBtn')?.addEventListener('click', () => {
           void runCsvExport();
         });
       }
@@ -1078,10 +1103,6 @@ export function mountResultsPage(container, ctx) {
     if (autosave) {
       void autosave.queuePatch({ csv_export_platforms: nextList }, { immediate: true });
     }
-  });
-
-  container.querySelector('#resExportCsvBtn')?.addEventListener('click', () => {
-    void runCsvExport();
   });
 
   function renderAll(state) {

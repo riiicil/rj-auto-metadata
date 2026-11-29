@@ -33,8 +33,10 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   ];
 
   const tokensCss = fs.readFileSync(path.join(stylesDir, 'tokens.css'), 'utf-8');
-  assert.match(tokensCss, /--titlebar-height:\s*40px/);
+  assert.match(tokensCss, /--titlebar-height:\s*36px/);
+  assert.match(tokensCss, /font-weight:\s*100 900/);
   assert.match(tokensCss, /--rc-border-subtle:/);
+  assert.match(tokensCss, /--rc-border-card:/);
   assert.match(tokensCss, /--accent-emerald:/);
   assert.match(tokensCss, /--text-primary:\s*#ffffff/i);
 
@@ -59,13 +61,20 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
 
   const layoutCss = fs.readFileSync(path.join(stylesDir, 'layout.css'), 'utf-8');
   const compCss = fs.readFileSync(path.join(stylesDir, 'components.css'), 'utf-8');
+  const pagesCss = fs.readFileSync(path.join(stylesDir, 'pages.css'), 'utf-8');
   assert.match(layoutCss, /\.hud-footer\s*\{/);
-  assert.match(compCss, /\.hud-section-box\s*\{/);
+  assert.match(layoutCss, /\.hud-stats-badge\s*\{/);
+  assert.match(compCss, /\.hud-section-box\s*\{[^}]*overflow:\s*visible;[^}]*flex-shrink:\s*0;/s);
+  assert.match(compCss, /\.card-title\s*\{/);
+  assert.match(compCss, /\.rc-settings-panel\s*\{/);
+  assert.match(compCss, /\.rc-settings-row\s*\{/);
   assert.match(compCss, /\.hud-queue-row\s*\{/);
   assert.match(compCss, /\.row-border-glow\s*\{/);
   assert.match(compCss, /\.rc-dep-table\s*\{/);
   assert.match(compCss, /\.platform-toggle-card\.is-active\s*\{/);
   assert.match(compCss, /\.kw-chips-wrap\s*\{/);
+  assert.match(pagesCss, /\.hud-sidebar-scroll\s*\{/);
+  assert.match(pagesCss, /\.hud-empty-state\s*\{/);
 });
 
 test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {

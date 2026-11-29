@@ -124,7 +124,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`122 passed`), Ruff clean, Electron `typecheck` & `build` exit 0 + inline docs updated & committed.
 
 #### Sub-Phase 5.7 — `feat(ui): upgrade RJ Suite shell, design tokens, autosave, and nav` `[COMPLETE]`
-- [x] Upgrade `@layer` CSS tokens/chrome (`--rc-border-subtle`, `#242728` controls + teal focus halo, `#ffffff` primary ink, `40px` titlebar + full-height controls, `48px` 4-route activity bar `Workspace`/`Results`/`Logs`/`Settings` with `Ctrl+1`..`Ctrl+4` tooltips, consistent `46px` `.hud-footer`), and add `settings_autosave.js`, `thumbnail_loader.js`, and `dialog_modal.js`.
+- [x] Upgrade `@layer` CSS tokens/chrome (`--rc-border-subtle`, `#242728` controls + teal focus halo, `#ffffff` primary ink, `36px` titlebar + full-height `40px` controls, `48px` 4-route activity bar with centered `36x36px` rounded buttons across `Workspace`/`Results`/`Logs`/`Settings` with `Ctrl+1`..`Ctrl+4` tooltips, consistent `46px` `.hud-footer`), and add `settings_autosave.js`, `thumbnail_loader.js`, and `dialog_modal.js`.
 - [x] Gate: `node --check` passes on all frontend ESM modules; Electron dev launch renders 4-route shell with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.8 — `feat(ui): rebuild Workspace studio, AI inspector, and footer state` `[COMPLETE]`

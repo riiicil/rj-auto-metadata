@@ -216,6 +216,7 @@ export function mountStepper(container, options = {}) {
   const sync = () => {
     input.value = String(value);
     input.disabled = disabled;
+    wrap.classList.toggle('is-disabled', disabled);
     decBtn.disabled = disabled || value <= min;
     incBtn.disabled = disabled || value >= max;
   };

@@ -23,6 +23,7 @@ function updateBridgePill(status, text) {
   if (label) {
     label.textContent = text;
   }
+  appStore.patch({ bridgeStatus: status, bridgeMessage: text });
 }
 
 function bindWindowChrome() {
