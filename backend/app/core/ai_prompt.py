@@ -37,6 +37,13 @@ _PRIORITY_ALIASES: dict[str, str] = {
     "custom": "Custom",
 }
 
+CUSTOM_BOUNDS_FIELD_PAIRS: tuple[tuple[str, str], ...] = (
+    ("title_min_words", "custom_title_min"),
+    ("title_max_chars", "custom_title_max"),
+    ("desc_min_words", "custom_desc_min"),
+    ("desc_max_chars", "custom_desc_max"),
+)
+
 # Authoritative Adobe Stock CSV category IDs (1..21; never 10001..10988 web DOM IDs).
 ADOBE_STOCK_CATEGORIES: dict[str, str] = {
     "1": "Animals",
@@ -176,28 +183,67 @@ def _to_positive_int(val: Any) -> int:
         return 0
 
 
+def sync_custom_bounds_override(
+    target: dict[str, Any],
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Synchronize ``title_*``/``desc_*`` and ``custom_*`` bounds when priority is ``Custom``."""
+    if normalize_priority(str(target.get("priority") or "Detailed")) != "Custom":
+        return target
+    if not overrides:
+        return target
+
+    for base_key, custom_key in CUSTOM_BOUNDS_FIELD_PAIRS:
+        has_base = overrides.get(base_key) is not None
+        has_custom = overrides.get(custom_key) is not None
+        if has_base and not has_custom:
+            target[custom_key] = overrides[base_key]
+        elif has_custom and not has_base:
+            target[base_key] = overrides[custom_key]
+    return target
+
+
 def build_prompt_config_from_settings(
     settings: dict[str, Any],
     *,
+    overrides: dict[str, Any] | None = None,
     is_png: bool = False,
     is_video: bool = False,
     is_vector: bool = False,
 ) -> PromptConfig:
     """Construct an immutable ``PromptConfig`` from persisted application settings."""
-    priority = normalize_priority(str(settings.get("priority") or "Detailed"))
+    merged = dict(settings or {})
+    if overrides:
+        for key, val in overrides.items():
+            if val is not None:
+                merged[key] = val
+        sync_custom_bounds_override(merged, overrides)
+
+    priority = normalize_priority(str(merged.get("priority") or "Detailed"))
 
     if priority == "Custom":
-        t_min = _to_positive_int(settings.get("custom_title_min")) or _to_positive_int(
-            settings.get("title_min_words")
+        detailed_defaults = PRIORITY_PRESETS["Detailed"]
+
+        def _pick_custom_bound(base_key: str, custom_key: str, detailed_default: int) -> int:
+            custom_val = _to_positive_int(merged.get(custom_key))
+            base_val = _to_positive_int(merged.get(base_key))
+            if custom_val > 0 and base_val > 0 and custom_val != base_val:
+                if custom_val == detailed_default and base_val != detailed_default:
+                    return base_val
+                return custom_val
+            return custom_val or base_val
+
+        t_min = _pick_custom_bound(
+            "title_min_words", "custom_title_min", detailed_defaults["title_min_words"]
         )
-        t_max = _to_positive_int(settings.get("custom_title_max")) or _to_positive_int(
-            settings.get("title_max_chars")
+        t_max = _pick_custom_bound(
+            "title_max_chars", "custom_title_max", detailed_defaults["title_max_chars"]
         )
-        d_min = _to_positive_int(settings.get("custom_desc_min")) or _to_positive_int(
-            settings.get("desc_min_words")
+        d_min = _pick_custom_bound(
+            "desc_min_words", "custom_desc_min", detailed_defaults["desc_min_words"]
         )
-        d_max = _to_positive_int(settings.get("custom_desc_max")) or _to_positive_int(
-            settings.get("desc_max_chars")
+        d_max = _pick_custom_bound(
+            "desc_max_chars", "custom_desc_max", detailed_defaults["desc_max_chars"]
         )
     else:
         t_min = 0
@@ -205,10 +251,10 @@ def build_prompt_config_from_settings(
         d_min = 0
         d_max = 0
 
-    kw_count = _to_positive_int(settings.get("keyword_count")) or 49
-    auto_cat = settings.get("auto_kategori")
+    kw_count = _to_positive_int(merged.get("keyword_count")) or 49
+    auto_cat = merged.get("auto_kategori")
     if auto_cat is None:
-        auto_cat = settings.get("auto_category", True)
+        auto_cat = merged.get("auto_category", True)
 
     return PromptConfig(
         priority=priority,
@@ -217,14 +263,14 @@ def build_prompt_config_from_settings(
         desc_min_words=d_min,
         desc_max_chars=d_max,
         keyword_count=max(5, min(50, kw_count)),
-        hint=str(settings.get("hint") or "").strip(),
-        custom_instruction=str(settings.get("custom_instruction") or "").strip(),
-        inject_keywords=str(settings.get("inject_keywords") or "").strip(),
+        hint=str(merged.get("hint") or "").strip(),
+        custom_instruction=str(merged.get("custom_instruction") or "").strip(),
+        inject_keywords=str(merged.get("inject_keywords") or "").strip(),
         is_png=is_png,
         is_video=is_video,
         is_vector=is_vector,
         auto_category=bool(auto_cat),
-        language=str(settings.get("language") or "en").strip() or "en",
+        language=str(merged.get("language") or "en").strip() or "en",
     )
 
 

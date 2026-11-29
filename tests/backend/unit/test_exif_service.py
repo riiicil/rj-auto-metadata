@@ -20,6 +20,10 @@ from app.services.exif_service import (
     ExifToolWorker,
     ExifWriteResult,
     build_exiftool_args,
+    build_minor_error_retry_args,
+    classify_exif_error,
+    detect_format_mismatch,
+    detect_magic_format,
     embed_metadata,
     get_embed_profile,
 )
@@ -438,3 +442,153 @@ async def test_live_stay_open_exiftool_embeds_jpg_and_tiff_without_timeout(
             tags = [tags]
         assert "alpha tag" in tags
         assert "beta tag" in tags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filename", "magic_bytes", "expected_detected", "expected_label"),
+    [
+        ("disguised_webp.jpg", b"RIFF\x24\x00\x00\x00WEBPVP8 ", "webp", "WebP"),
+        ("disguised_png.jpg", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "png", "PNG"),
+        ("disguised_heic.jpeg", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00", "heic", "HEIC/HEIF"),
+        ("disguised_html.png", b"<!DOCTYPE html><html><body>404</body></html>", "html", "HTML"),
+        ("disguised_jpg.tiff", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01", "jpeg", "JPEG"),
+    ],
+)
+async def test_magic_byte_format_mismatch_blocks_exiftool_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filename: str,
+    magic_bytes: bytes,
+    expected_detected: str,
+    expected_label: str,
+) -> None:
+    asset_path = tmp_path / filename
+    asset_path.write_bytes(magic_bytes)
+
+    assert detect_magic_format(magic_bytes) == expected_detected
+    mismatch = detect_format_mismatch(asset_path)
+    assert mismatch is not None
+    assert mismatch[0] == expected_detected
+    assert expected_label in mismatch[1]
+
+    async def fail_spawn(*_args, **_kwargs):
+        raise AssertionError("ExifTool must not be spawned on magic-byte format mismatch")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
+
+    meta = ExifMetadata(title="Mismatch Check", description="Desc", keywords=["tag1"])
+    res = await embed_metadata(
+        asset_path,
+        meta,
+        embed_png_xmp=True,
+        exiftool_path="C:/tools/exiftool.exe",
+    )
+    assert res.ok is False
+    assert res.status == ExifStatus.FAILED
+    assert res.error_category == "format_mismatch"
+    assert expected_label in (res.error or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ext", [".jpg", ".tiff", ".eps", ".ai"])
+async def test_minor_error_m_flag_retry_succeeds_for_supported_extensions(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ext: str,
+) -> None:
+    invoked_args: list[list[str]] = []
+
+    class FakeProc:
+        def __init__(self, rc: int, err_text: str = "") -> None:
+            self.pid = 5555
+            self.returncode = rc
+            self._err = err_text.encode("utf-8")
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", self._err
+
+        async def wait(self) -> int:
+            return int(self.returncode or 0)
+
+        def kill(self) -> None:
+            self.returncode = -1
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        arg_idx = cmd_list.index("-@") + 1
+        lines = Path(cmd_list[arg_idx]).read_text(encoding="utf-8").splitlines()
+        invoked_args.append(lines)
+        if "-m" in lines:
+            return FakeProc(0)
+        return FakeProc(1, "Error: Bad MakerNotes directory - minor IFD offset")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    assert build_minor_error_retry_args(["-overwrite_original", "-charset", "UTF8"]) == [
+        "-overwrite_original",
+        "-m",
+        "-charset",
+        "UTF8",
+    ]
+
+    target = tmp_path / f"minor_fix{ext}"
+    meta = ExifMetadata(title="Minor Fix", description="Desc", keywords=["tag1"])
+    res = await embed_metadata(target, meta, exiftool_path="C:/tools/exiftool.exe")
+
+    assert res.ok is True
+    assert res.status == ExifStatus.OK
+    assert len(invoked_args) == 2
+    assert "-m" not in invoked_args[0]
+    assert invoked_args[1][1] == "-m"
+
+
+@pytest.mark.asyncio
+async def test_exif_error_classification_for_locked_and_corrupted_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert classify_exif_error("Error: Error renaming temporary file - Permission denied")[0] == "read_only_or_locked"
+    assert classify_exif_error("Error: Corrupt JPEG data: premature end of data segment")[0] == "corrupted_container"
+    assert classify_exif_error("Error: Not a valid JPEG (looks more like a PNG)")[0] == "format_mismatch"
+
+    call_count = {"n": 0}
+    err_to_emit = {"msg": "Error: Error renaming temporary file - Permission denied"}
+
+    class FailProc:
+        pid = 6666
+        returncode = 1
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", err_to_emit["msg"].encode("utf-8")
+
+        async def wait(self) -> int:
+            return 1
+
+        def kill(self) -> None:
+            return None
+
+    async def fake_exec(*_cmd: str, **_kwargs):
+        call_count["n"] += 1
+        return FailProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    meta = ExifMetadata(title="Locked File", description="Desc", keywords=["tag1"])
+
+    # Read-only / locked target fails fast without wasting a -m retry
+    locked_res = await embed_metadata(tmp_path / "locked.jpg", meta, exiftool_path="C:/tools/exiftool.exe")
+    assert locked_res.ok is False
+    assert locked_res.status == ExifStatus.FAILED
+    assert locked_res.error_category == "read_only_or_locked"
+    assert "read-only or locked" in (locked_res.error or "").lower()
+    assert call_count["n"] == 1
+
+    # Persistent corrupted container tries primary + -m retry, then classifies cleanly
+    call_count["n"] = 0
+    err_to_emit["msg"] = "Error: Corrupt JPEG data: premature end of data segment"
+    corrupt_res = await embed_metadata(tmp_path / "corrupt.jpg", meta, exiftool_path="C:/tools/exiftool.exe")
+    assert corrupt_res.ok is False
+    assert corrupt_res.status == ExifStatus.FAILED
+    assert corrupt_res.error_category == "corrupted_container"
+    assert "corrupted or unreadable" in (corrupt_res.error or "").lower()
+    assert call_count["n"] == 2

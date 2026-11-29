@@ -8,10 +8,16 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
+from app.core.ai_client import parse_api_keys
+from app.core.ai_prompt import (
+    CUSTOM_BOUNDS_FIELD_PAIRS,
+    normalize_priority,
+    sync_custom_bounds_override,
+)
 from app.core.errors import AiClientError
 from app.core.logger import emit_system_log
 from app.core.provider_presets import get_provider_preset
@@ -31,6 +37,8 @@ from app.schemas.schemas import (
     AppSettingsSchema,
     LegacyImportRequest,
     LegacyImportResponse,
+    RevealKeysRequest,
+    RevealKeysResponse,
     SettingsSaveResponse,
 )
 
@@ -185,6 +193,27 @@ def _persist_validated_settings(
     candidate = dict(current_decrypted)
     candidate.update(prepared)
 
+    if normalize_priority(str(candidate.get("priority") or "Detailed")) == "Custom":
+        if "priority" in prepared:
+            for base_key, custom_key in CUSTOM_BOUNDS_FIELD_PAIRS:
+                if (
+                    base_key not in prepared
+                    and custom_key not in prepared
+                    and candidate.get(base_key) != candidate.get(custom_key)
+                ):
+                    candidate[base_key] = candidate.get(custom_key)
+                    prepared[base_key] = candidate[base_key]
+        before_sync = {
+            k: candidate.get(k)
+            for pair in CUSTOM_BOUNDS_FIELD_PAIRS
+            for k in pair
+        }
+        sync_custom_bounds_override(candidate, prepared)
+        for base_key, custom_key in CUSTOM_BOUNDS_FIELD_PAIRS:
+            for key in (base_key, custom_key):
+                if candidate.get(key) != before_sync.get(key) and key not in prepared:
+                    prepared[key] = candidate.get(key)
+
     try:
         validated = AppSettingsSchema.model_validate(candidate).model_dump()
     except ValidationError as exc:
@@ -221,10 +250,60 @@ def _persist_validated_settings(
     return list(saved_payload.keys()), mask_settings_secrets(merged_after)
 
 
+def _resolve_provider_keys_for_reveal(
+    provider: str,
+    decrypted_settings: dict[str, Any],
+) -> tuple[str, list[str]]:
+    try:
+        preset = get_provider_preset(provider)
+    except AiClientError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+            headers={"X-Error-Code": exc.code},
+        ) from exc
+
+    keys_map = decrypted_settings.get("api_keys_by_provider")
+    raw_pool: Any = []
+    if isinstance(keys_map, dict):
+        candidates = [provider.strip(), preset.name, preset.id]
+        for cand in candidates:
+            if cand and cand in keys_map and keys_map[cand]:
+                raw_pool = keys_map[cand]
+                break
+        if not raw_pool:
+            lower_cands = {c.lower() for c in candidates if c}
+            for key, val in keys_map.items():
+                if str(key or "").strip().lower() in lower_cands and val:
+                    raw_pool = val
+                    break
+
+    parsed = parse_api_keys(raw_pool)
+    revealed = [k for k in parsed if k and not k.startswith("enc:v1:")]
+    return preset.name, revealed
+
+
 @router.get("")
 def get_settings_endpoint(db: Annotated[Session, Depends(get_session)]) -> dict[str, Any]:
     """Return all application settings with all API keys masked."""
     return mask_settings_secrets(load_merged_settings(db, decrypt=True))
+
+
+@router.post("/reveal-keys", response_model=RevealKeysResponse)
+def reveal_provider_keys_endpoint(
+    payload: RevealKeysRequest,
+    response: Response,
+    db: Annotated[Session, Depends(get_session)],
+) -> RevealKeysResponse:
+    """Return decrypted API keys on demand for a single requested provider."""
+    decrypted = load_merged_settings(db, decrypt=True)
+    canonical_provider, revealed = _resolve_provider_keys_for_reveal(payload.provider, decrypted)
+    response.headers["Cache-Control"] = "no-store"
+    return RevealKeysResponse(
+        provider=canonical_provider,
+        api_keys=revealed,
+        count=len(revealed),
+    )
 
 
 @router.put("", response_model=SettingsSaveResponse)

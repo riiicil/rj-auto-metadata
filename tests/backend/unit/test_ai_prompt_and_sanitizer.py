@@ -12,6 +12,7 @@ from app.core.ai_prompt import (
     build_metadata_prompt,
     build_prompt_config_from_settings,
     resolve_prompt_bounds,
+    sync_custom_bounds_override,
 )
 from app.core.sanitizer import (
     MalformedJsonError,
@@ -254,3 +255,114 @@ def test_sanitize_metadata_facade_end_to_end() -> None:
 
     with pytest.raises(MalformedJsonError):
         sanitize_metadata('{"title": "", "description": "", "keywords": ["a"]}')
+
+
+def test_prompt_presets_custom_bounds_override_sync_and_sanitizer_end_to_end() -> None:
+    # 1. Presets Detailed / Balanced / Less ignore stale custom_* and title_*/desc_* fields
+    stale_base = {
+        "title_min_words": 12,
+        "title_max_chars": 99,
+        "desc_min_words": 15,
+        "desc_max_chars": 120,
+        "custom_title_min": 14,
+        "custom_title_max": 110,
+        "custom_desc_min": 16,
+        "custom_desc_max": 130,
+        "keyword_count": 32,
+        "hint": "wooden cabin",
+        "inject_keywords": "forest cabin, pine trees",
+        "custom_instruction": "Focus on warm autumn mood",
+    }
+    for prio, expected in (
+        ("Detailed", {"title_min_words": 6, "title_max_chars": 180, "desc_min_words": 6, "desc_max_chars": 180}),
+        ("Balanced", {"title_min_words": 5, "title_max_chars": 165, "desc_min_words": 5, "desc_max_chars": 165}),
+        ("Less", {"title_min_words": 4, "title_max_chars": 150, "desc_min_words": 4, "desc_max_chars": 150}),
+    ):
+        cfg = build_prompt_config_from_settings({**stale_base, "priority": prio})
+        assert resolve_prompt_bounds(cfg) == expected
+
+    # 2. Custom override race: stored SQLite has stale custom_* defaults while UI sends only title_*/desc_*
+    stored_custom = {
+        "priority": "Custom",
+        "title_min_words": 6,
+        "title_max_chars": 180,
+        "desc_min_words": 6,
+        "desc_max_chars": 180,
+        "custom_title_min": 6,
+        "custom_title_max": 180,
+        "custom_desc_min": 6,
+        "custom_desc_max": 180,
+        "keyword_count": 12,
+        "hint": "alpine sunrise",
+        "inject_keywords": "sunrise, ridge trail",
+        "custom_instruction": "Avoid generic adjectives",
+    }
+    ui_override = {
+        "priority": "Custom",
+        "title_min_words": 9,
+        "title_max_chars": 95,
+        "desc_min_words": 10,
+        "desc_max_chars": 135,
+    }
+    cfg_override = build_prompt_config_from_settings(stored_custom, overrides=ui_override)
+    assert resolve_prompt_bounds(cfg_override) == {
+        "title_min_words": 9,
+        "title_max_chars": 95,
+        "desc_min_words": 10,
+        "desc_max_chars": 135,
+    }
+
+    # Even when stored_custom had non-default custom_* values, explicit base overrides win via sync_custom_bounds_override
+    stored_non_default = {**stored_custom, "custom_title_min": 4, "custom_title_max": 140}
+    synced_dict = sync_custom_bounds_override(
+        {**stored_non_default, **ui_override},
+        ui_override,
+    )
+    assert synced_dict["custom_title_min"] == 9
+    assert synced_dict["custom_title_max"] == 95
+    assert synced_dict["custom_desc_min"] == 10
+    assert synced_dict["custom_desc_max"] == 135
+
+    # Also handles direct flat dict mutations where custom_* stayed at Detailed defaults (6/180)
+    flat_mutated = {
+        **stored_custom,
+        "title_min_words": 8,
+        "title_max_chars": 88,
+        "desc_min_words": 9,
+        "desc_max_chars": 122,
+    }
+    assert resolve_prompt_bounds(build_prompt_config_from_settings(flat_mutated)) == {
+        "title_min_words": 8,
+        "title_max_chars": 88,
+        "desc_min_words": 9,
+        "desc_max_chars": 122,
+    }
+
+    # 3. Verify prompt generation + sanitizer honor resolved Custom bounds, keyword_count, hint, inject_keywords, custom_instruction
+    sys_p, user_p = build_metadata_prompt(cfg_override)
+    assert "17 unique tags" in sys_p
+    assert "minimum 9 words, maximum 95 characters" in user_p
+    assert "minimum 10 words, maximum 135 characters" in user_p
+    assert "alpine sunrise" in user_p
+    assert "sunrise, ridge trail" in user_p
+    assert "Avoid generic adjectives" in user_p
+
+    bounds = resolve_prompt_bounds(cfg_override)
+    long_title = "Golden Alpine Mountain Ridge Panorama Glowing Above Quiet Misty Pine Forest Valley During Early Dawn"
+    long_desc = "Detailed commercial landscape photograph capturing glowing golden morning sunlight illuminating alpine mountain peaks above pine forest valley and winding hiking trail."
+    san = sanitize_metadata(
+        {
+            "title": long_title,
+            "description": long_desc,
+            "keywords": ["mountain", "Ridge Trail", "valley", "mist", "pine", "peak", "dawn", "nature", "scenic", "outdoor", "hiking", "horizon", "wilderness"],
+        },
+        title_max_chars=bounds["title_max_chars"],
+        desc_max_chars=bounds["desc_max_chars"],
+        keyword_count=cfg_override.keyword_count,
+        inject_keywords=cfg_override.inject_keywords,
+    )
+    assert len(san["title"]) <= 95
+    assert len(san["description"]) <= 135
+    assert len(san["keywords"]) == 12
+    assert san["keywords"][:2] == ["sunrise", "ridge trail"]
+    assert [k.lower() for k in san["keywords"]].count("ridge trail") == 1

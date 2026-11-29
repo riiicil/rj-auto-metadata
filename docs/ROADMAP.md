@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.16` `[COMPLETE]`) | `[COMPLETE]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16` `[COMPLETE]`), and Addendum 6 (`5.17` `[COMPLETE]`, `5.18`-`5.22` `[PLANNED]`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -165,6 +165,33 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 #### Sub-Phase 5.16 — `test(ui): expand Addendum 5 suites and verify dev and dist builds` `[COMPLETE]`
 - [x] Expand `tests/frontend/*.test.mjs` & `tests/backend/`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
 - [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.17 — `fix(backend): add key reveal API, prompt/CSV fixes, and EXIF checks` `[COMPLETE]`
+- [x] Keep `GET/PUT /api/settings` masked and add authenticated on-demand `POST /api/settings/reveal-keys` (`X-Bridge-Token`, `Cache-Control: no-store`, scoped to `provider`, zero secret logging).
+- [x] Fix `Custom` priority stale bounds override race across `ai_prompt.py`, `pipeline_service.py`, `queue_service.py`, `api/jobs.py`, and `api/settings.py` via `sync_custom_bounds_override()` so explicit `title_*`/`desc_*` overrides synchronize with `custom_*`.
+- [x] Fix silent auto-export CSV skip in `queue_service.py` when `auto_export_csv=True` and `csv_export_platforms=[]` (emit `WARNING` log and `csv_export` WS event with `reason="NO_PLATFORMS_SELECTED"`).
+- [x] Add magic-byte format mismatch detection (`detect_magic_format` / `detect_format_mismatch`), automatic ExifTool `-m` retry for `.jpg`/`.jpeg`/`.tiff`/`.tif`/`.eps`/`.ai`, and diagnostic `classify_exif_error()` categories in `exif_service.py` + `jobs.py`/`queue_service.py`.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes (`151 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 5.18 — `feat(ui): polish Workspace controls, AI Engine, and preview modal` `[PLANNED]`
+- [ ] Polish Workspace `#wsAddMenuBtn`, remove footer `Open Output`, fix active footer counter (`1/x`), auto-hide subtle `.autosave-pill`, wire AI Engine eye toggle to `POST /api/settings/reveal-keys` + compact Verify summary bar + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner + `custom_*` `override` + 0-platform CSV warning hint, and polish `WorkspacePreviewModal`.
+- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.19 — `feat(ui): upgrade Results Gallery popovers, job delete, and cards` `[PLANNED]`
+- [ ] Add `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning; embed inline `Delete Job` inside Job dropdown; align Gallery single-row toolbar & Curator selection; add `Sort by`, icon-only Media Filter, and Status `rc-explorer-menu` popovers; remove EXIF badges from Gallery cards and remove footer `Completed` pill.
+- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.20 — `feat(ui): compact Metadata Editor modal and refine Results CSV table` `[PLANNED]`
+- [ ] Rename modal header to `Metadata Editor — ...`, widen left preview column (~34%-36%), pair right-pane platform cards into compact 2-column grids, dirty-gate `Re-embed EXIF (Optional)`, auto-hide `#modalAutosavePill`, fix CSV table widths (`table-layout: fixed`) with inline Category/Country dropdowns, hide `123rf_filename` in UI, show uniform extensionless UI stems, remove `Export Directory` sidebar block, and refresh exports on `csv_export`/`job_finished` WS events.
+- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.21 — `feat(ui): polish Settings dependency states and Logs viewer layout` `[PLANNED]`
+- [ ] Reorder Settings External Tools table (`Tool | Path | Version | Status | Action`), implement 4-state download/disabled `Installed` button lock, auto-hide `#setAutosavePill`, remove `#setViewLiveLogsBtn`, clean Logs footer (`#logsWsBadge`, `#logsOpenSettingsToolsBtn`), center Logs empty state, and sharpen level color hierarchy.
+- [ ] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.22 — `test(ui): expand Addendum 6 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Expand `tests/frontend/*.test.mjs` and `tests/backend/` covering all Addendum 6 behaviors; sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`; run `scripts/check.ps1` and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [ ] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
 
 ---
 

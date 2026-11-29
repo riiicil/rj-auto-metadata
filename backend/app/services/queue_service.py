@@ -20,6 +20,7 @@ from sqlmodel import Session, select
 
 from app.api.settings import load_merged_settings
 from app.core.ai_client import AsyncAiClient, is_allowed_local_llm_url
+from app.core.ai_prompt import sync_custom_bounds_override
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, emit_system_log
 from app.core.provider_presets import resolve_provider_base_url
@@ -450,6 +451,7 @@ class QueueService:
                 for key, val in settings_override.items():
                     if val is not None and key in AppSettingsSchema.model_fields:
                         merged_settings[key] = val
+                sync_custom_bounds_override(merged_settings, settings_override)
 
             validated_settings = AppSettingsSchema.model_validate(
                 {**merged_settings, "input_dir": effective_in_dir, "output_dir": out_str}
@@ -582,6 +584,7 @@ class QueueService:
                     merged[key] = val
             if provider_changed and settings_override.get("model") is None:
                 merged["model"] = ""
+            sync_custom_bounds_override(merged, settings_override)
 
         return build_pipeline_config(
             merged,
@@ -1038,12 +1041,20 @@ class QueueService:
                                 self._emit_job_progress(job_row)
 
                     if result.status == ItemStatus.COMPLETED:
-                        emit_log(
-                            job_uid,
-                            f"Completed '{filename}' (exif={result.exif_status})",
-                            level="INFO",
-                            label=job_label,
-                        )
+                        if result.error_message:
+                            emit_log(
+                                job_uid,
+                                f"Completed '{filename}' with EXIF warning (exif={result.exif_status}): {result.error_message}",
+                                level="WARNING",
+                                label=job_label,
+                            )
+                        else:
+                            emit_log(
+                                job_uid,
+                                f"Completed '{filename}' (exif={result.exif_status})",
+                                level="INFO",
+                                label=job_label,
+                            )
                     elif result.status == ItemStatus.FAILED:
                         emit_log(
                             job_uid,
@@ -1169,6 +1180,30 @@ class QueueService:
                             )
                             session.add(job_for_csv)
                             session.commit()
+                elif completed_count > 0 and config.auto_export_csv and not config.csv_export_platforms:
+                    csv_output_dir = resolve_csv_output_dir(config.output_dir)
+                    emit_log(
+                        job_uid,
+                        "Auto-export CSV is enabled but 0 platforms are selected; skipped automatic CSV generation.",
+                        level="WARNING",
+                        label=job_label,
+                    )
+                    emit_job_event(
+                        "jobs",
+                        {
+                            "type": "csv_export",
+                            "job_id": job_id,
+                            "job_uid": job_uid,
+                            "ok": True,
+                            "skipped": True,
+                            "reason": "NO_PLATFORMS_SELECTED",
+                            "output_dir": str(csv_output_dir),
+                            "failed_platforms": [],
+                            "exported_files": {},
+                            "errors": {},
+                            "timestamp": format_utc_iso(utc_now()),
+                        },
+                    )
                 elif completed_count > 0 and not config.auto_export_csv:
                     emit_log(
                         job_uid,

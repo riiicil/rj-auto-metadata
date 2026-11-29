@@ -20,6 +20,7 @@ from app.core.ai_prompt import (
     build_prompt_config_from_settings,
     normalize_priority,
     resolve_prompt_bounds,
+    sync_custom_bounds_override,
 )
 from app.core.errors import AiClientError, is_fatal_ai_error
 from app.core.provider_presets import get_provider_preset
@@ -206,6 +207,7 @@ def build_pipeline_config(
         for k, v in overrides.items():
             if v is not None:
                 merged[k] = v
+        sync_custom_bounds_override(merged, overrides)
 
     raw_provider = str(merged.get("provider") or "Gemini").strip()
     try:

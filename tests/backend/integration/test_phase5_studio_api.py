@@ -962,3 +962,109 @@ def test_ws_streams_granular_pipeline_steps_and_size_bytes(
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_api_custom_bounds_override_and_reembed_format_mismatch_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        src_dir = tmp_path / "api_517_src"
+        out_dir = tmp_path / "api_517_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # Disguised WebP file renamed to .jpg triggers magic-byte mismatch detection on real embed_metadata
+        fake_jpg = src_dir / "disguised.jpg"
+        fake_jpg.parent.mkdir(parents=True, exist_ok=True)
+        fake_jpg.write_bytes(b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00")
+        real_jpg = _make_jpg(src_dir / "valid.jpg", color=(15, 130, 120))
+
+        seen_prompts: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/chat/completions"):
+                body = json.loads(request.content.decode("utf-8"))
+                user_msg = body["messages"][1]["content"]
+                text = " ".join(p.get("text", "") for p in user_msg if isinstance(p, dict))
+                seen_prompts.append(text)
+                return httpx.Response(200, json=_chat_ok("Studio Custom Bounds Verification"), request=request)
+            return httpx.Response(404, json={"error": "unexpected"}, request=request)
+
+        queue = get_queue_service()
+        queue._transport = httpx.MockTransport(handler)
+
+        async def fake_pipeline_embed(file_path: Path, metadata: Any, **kwargs: Any) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=4)
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_pipeline_embed)
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "api_keys_by_provider": {"OpenAI": ["sk-studio-517-api"]},
+                    "priority": "Custom",
+                    "custom_title_min": 6,
+                    "custom_title_max": 180,
+                    "custom_desc_min": 6,
+                    "custom_desc_max": 180,
+                    "auto_export_csv": False,
+                },
+            )
+
+            created = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(real_jpg)],
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                    "settings_override": {
+                        "priority": "Custom",
+                        "title_min_words": 7,
+                        "title_max_chars": 92,
+                        "desc_min_words": 10,
+                        "desc_max_chars": 144,
+                    },
+                },
+            )
+            assert created.status_code == 201
+            job_id = created.json()["job"]["id"]
+            done_job = _wait_terminal(tc, job_id)
+            assert done_job["status"] == "completed"
+            assert any("minimum 7 words, maximum 92 characters" in p for p in seen_prompts)
+            assert any("minimum 10 words, maximum 144 characters" in p for p in seen_prompts)
+
+            with Session(get_engine()) as session:
+                job_row = session.get(Job, job_id)
+                assert job_row is not None
+                snapshot = json.loads(job_row.settings_snapshot_json)
+                assert snapshot["custom_title_min"] == 7
+                assert snapshot["custom_title_max"] == 92
+                assert snapshot["custom_desc_min"] == 10
+                assert snapshot["custom_desc_max"] == 144
+
+            # Point item output_path to disguised WebP .jpg and call real POST /api/assets/{id}/re-embed
+            items = tc.get(f"/api/jobs/{job_id}/items").json()["items"]
+            item_id = items[0]["id"]
+            with Session(get_engine()) as session:
+                db_item = session.get(JobItem, item_id)
+                assert db_item is not None
+                db_item.output_path = str(fake_jpg)
+                session.add(db_item)
+                session.commit()
+
+            reembed_resp = tc.post(f"/api/assets/{item_id}/re-embed")
+            assert reembed_resp.status_code == 200
+            reembed_body = reembed_resp.json()
+            assert reembed_body["exif_ok"] is False
+            assert reembed_body["exif_status"] == "exif_failed"
+            assert "Format mismatch" in (reembed_body["error"] or "")
+            assert "WebP" in (reembed_body["error"] or "")
+            assert reembed_body["item"]["error_code"] == "exif_failed"
+            assert "Format mismatch" in (reembed_body["item"]["error_message"] or "")
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

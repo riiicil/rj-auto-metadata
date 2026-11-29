@@ -14,6 +14,11 @@ from sqlmodel import Session, func, or_, select
 
 from app.api.settings import load_merged_settings
 from app.core.ai_client import is_allowed_local_llm_url
+from app.core.ai_prompt import (
+    CUSTOM_BOUNDS_FIELD_PAIRS,
+    normalize_priority,
+    sync_custom_bounds_override,
+)
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log
 from app.core.provider_presets import resolve_provider_base_url
@@ -315,6 +320,13 @@ async def _re_embed_item_exif(
         embed_png_xmp=embed_png_xmp,
     )
     item.exif_status = exif_res.status.value
+    if exif_res.ok:
+        if item.error_code in ("exif_failed", "exif_timeout", "exiftool_not_found"):
+            item.error_code = None
+            item.error_message = None
+    else:
+        item.error_code = exif_res.status.value
+        item.error_message = exif_res.error
     item.updated_at = utc_now()
     db.add(item)
     db.commit()
@@ -335,6 +347,8 @@ async def _re_embed_item_exif(
                 "status": item.status.value,
                 "exif_status": item.exif_status,
                 "retry_count": item.retry_count,
+                "error_code": item.error_code,
+                "error_message": item.error_message,
                 "title": item.title,
                 "description": item.description,
                 "keywords": _decode_keywords(item.keywords_json),
@@ -344,9 +358,12 @@ async def _re_embed_item_exif(
                 "timestamp": format_utc_iso(utc_now()),
             },
         )
+        log_msg = f"Re-embedded EXIF for '{item.filename}' (status={item.exif_status})"
+        if not exif_res.ok and exif_res.error:
+            log_msg = f"{log_msg}: {exif_res.error}"
         emit_log(
             parent_job.job_uid,
-            f"Re-embedded EXIF for '{item.filename}' (status={item.exif_status})",
+            log_msg,
             level="INFO" if exif_res.ok else "WARNING",
             label=parent_job.label,
         )
@@ -374,6 +391,17 @@ def _merge_runtime_override(
                 resolved_val = val
             merged[key] = resolved_val
             clean_override[key] = resolved_val
+        before_sync = {
+            k: merged.get(k)
+            for pair in CUSTOM_BOUNDS_FIELD_PAIRS
+            for k in pair
+        }
+        sync_custom_bounds_override(merged, clean_override)
+        if normalize_priority(str(merged.get("priority") or "Detailed")) == "Custom":
+            for base_key, custom_key in CUSTOM_BOUNDS_FIELD_PAIRS:
+                for key in (base_key, custom_key):
+                    if merged.get(key) != before_sync.get(key) and key not in clean_override:
+                        clean_override[key] = merged.get(key)
 
     try:
         validated = AppSettingsSchema.model_validate(merged).model_dump()

@@ -15,7 +15,12 @@ from PIL import Image
 from sqlmodel import Session, select
 
 from app.core.config import reset_settings_cache
-from app.core.logger import clear_event_history, clear_job_log_cache, get_recent_events
+from app.core.logger import (
+    clear_event_history,
+    clear_job_log_cache,
+    get_job_log_path,
+    get_recent_events,
+)
 from app.core.security import encrypt_secret_for_storage
 from app.db.database import get_engine, init_db, reset_engine
 from app.db.models import AppSetting, ItemStatus, JobItem, JobStatus, compute_job_rollup
@@ -686,6 +691,169 @@ async def test_queue_emits_granular_pipeline_steps_and_clears_on_terminal(
         assert item_updates[0]["pipeline_step"] is None
         assert item_updates[-1]["status"] == ItemStatus.COMPLETED.value
         assert item_updates[-1]["pipeline_step"] is None
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_custom_priority_bounds_override_race_and_prompt_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "priority": "Custom",
+                "title_min_words": 6,
+                "title_max_chars": 180,
+                "desc_min_words": 6,
+                "desc_max_chars": 180,
+                "custom_title_min": 6,
+                "custom_title_max": 180,
+                "custom_desc_min": 6,
+                "custom_desc_max": 180,
+                "keyword_count": 49,
+                "auto_export_csv": False,
+            }
+        )
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_custom_race"
+        out_dir = tmp_path / "out_custom_race"
+        _create_sample_jpg(in_dir / "beacon.jpg")
+
+        captured_messages: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content.decode("utf-8"))
+            captured_messages.extend(payload.get("messages") or [])
+            ai_json = {
+                "title": "Dramatic Coastal Lighthouse Beam Shining Through Heavy Ocean Storm Clouds Over Crashing Waves And Rocky Harbor",
+                "description": "Moody commercial seascape photograph of a historic coastal lighthouse illuminating stormy ocean waves, harbor jetty, and dark dramatic storm sky at twilight.",
+                "keywords": [f"tag{i}" for i in range(25)] + ["Harbor"],
+                "adobe_stock_category": "11",
+                "shutterstock_category": "Nature",
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-custom",
+                    "model": "test-vision-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": json.dumps(ai_json)},
+                        }
+                    ],
+                },
+                request=request,
+            )
+
+        queue = QueueService(transport=httpx.MockTransport(handler), max_auto_retries=0)
+        ui_override = {
+            "priority": "Custom",
+            "title_min_words": 9,
+            "title_max_chars": 95,
+            "desc_min_words": 11,
+            "desc_max_chars": 140,
+            "keyword_count": 18,
+            "hint": "coastal lighthouse",
+            "inject_keywords": "beacon, harbor",
+            "custom_instruction": "Emphasize dramatic storm light",
+        }
+        job = queue.create_job(str(in_dir), str(out_dir), settings_override=ui_override)
+        assert job.id is not None
+
+        done_job = await queue.run_job(job.id, settings_override=ui_override)
+        assert done_job.status == JobStatus.COMPLETED
+
+        sys_text = str(captured_messages[0]["content"])
+        user_content = captured_messages[1]["content"]
+        user_text = " ".join(
+            part.get("text", "") for part in user_content if isinstance(part, dict)
+        )
+        assert "23 unique tags" in sys_text
+        assert "minimum 9 words, maximum 95 characters" in user_text
+        assert "minimum 11 words, maximum 140 characters" in user_text
+        assert "coastal lighthouse" in user_text
+        assert "beacon, harbor" in user_text
+        assert "Emphasize dramatic storm light" in user_text
+
+        with Session(get_engine()) as session:
+            item = session.exec(select(JobItem).where(JobItem.job_id == job.id)).one()
+            assert len(item.title) <= 95
+            assert len(item.description) <= 140
+            kws = json.loads(item.keywords_json)
+            assert len(kws) == 18
+            assert kws[:2] == ["beacon", "harbor"]
+            assert [k.lower() for k in kws].count("harbor") == 1
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_auto_export_csv_with_zero_platforms_emits_warning_and_ws_event(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "auto_export_csv": True,
+                "csv_export_platforms": [],
+            }
+        )
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_zero_csv"
+        out_dir = tmp_path / "out_zero_csv"
+        _create_sample_jpg(in_dir / "scene.jpg")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Quiet Desert Dunes"),
+                request=request,
+            )
+
+        queue = QueueService(transport=httpx.MockTransport(handler), max_auto_retries=0)
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job.id)
+        assert done_job.status == JobStatus.COMPLETED
+        assert not (out_dir / DEFAULT_CSV_SUBDIR).exists()
+
+        csv_events = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "csv_export" and evt.get("job_id") == job.id
+        ]
+        assert len(csv_events) == 1
+        assert csv_events[0]["ok"] is True
+        assert csv_events[0]["skipped"] is True
+        assert csv_events[0]["reason"] == "NO_PLATFORMS_SELECTED"
+        assert csv_events[0]["exported_files"] == {}
+
+        log_path = get_job_log_path(done_job.job_uid, done_job.label)
+        assert log_path.is_file()
+        log_text = log_path.read_text(encoding="utf-8")
+        assert "[WARNING]" in log_text
+        assert "0 platforms are selected" in log_text
     finally:
         reset_engine()
         reset_settings_cache()

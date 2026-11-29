@@ -197,6 +197,25 @@ class SettingsSaveResponse(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
+class RevealKeysRequest(BaseModel):
+    """Request payload for authenticated on-demand key reveal for one provider."""
+
+    provider: str = Field(..., min_length=1, max_length=100)
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _clean_provider(cls, value: Any) -> str:
+        return str(value or "").strip()
+
+
+class RevealKeysResponse(BaseModel):
+    """Response payload for POST /api/settings/reveal-keys (never logged)."""
+
+    provider: str
+    api_keys: list[str] = Field(default_factory=list)
+    count: int = 0
+
+
 class LegacyImportRequest(BaseModel):
     """Optional path/overwrite controls for opt-in legacy config.json import."""
 

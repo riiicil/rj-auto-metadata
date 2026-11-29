@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 from sqlmodel import Session, select
 
+from app.core.config import reset_settings_cache
+from app.core.logger import get_debug_log_path, get_system_log_path
 from app.core.security import get_bridge_token
 from app.db.database import (
     check_db_health,
@@ -557,6 +559,103 @@ def test_job_cancelled_items_migration_and_lifespan_temp_cleanup(
             session.commit()
             session.refresh(job)
             assert job.cancelled_items == 1
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_reveal_keys_endpoint_auth_scoping_no_logging_and_masked_settings(
+    client: TestClient,
+    unauth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+        reset_settings_cache()
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "reveal-test-safe-key-999")
+
+        assert unauth_client.post("/api/settings/reveal-keys", json={"provider": "OpenAI"}).status_code == 401
+        assert (
+            unauth_client.post(
+                "/api/settings/reveal-keys",
+                headers={"X-Bridge-Token": "wrong-token"},
+                json={"provider": "OpenAI"},
+            ).status_code
+            == 403
+        )
+        assert client.post("/api/settings/reveal-keys", json={"provider": "   "}).status_code == 422
+
+        bad_provider = client.post("/api/settings/reveal-keys", json={"provider": "NonExistent"})
+        assert bad_provider.status_code == 400
+        assert bad_provider.headers.get("X-Error-Code") == "PROVIDER_NOT_CONFIGURED"
+
+        openai_key_1 = "sk-openai-reveal-alpha-111111"
+        openai_key_2 = "sk-openai-reveal-beta-222222"
+        groq_key = "gsk-groq-reveal-gamma-333333"
+
+        saved = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "api_keys_by_provider": {
+                    "OpenAI": [openai_key_1, openai_key_2],
+                    "Groq": [groq_key],
+                },
+            },
+        )
+        assert saved.status_code == 200
+        assert openai_key_1 not in saved.text
+        assert groq_key not in saved.text
+
+        # GET /api/settings remains strictly masked
+        masked_get = client.get("/api/settings")
+        assert masked_get.status_code == 200
+        assert openai_key_1 not in masked_get.text
+        assert masked_get.json()["api_keys_by_provider"]["OpenAI"] == ["sk-o...1111", "sk-o...2222"]
+
+        # Reveal returns decrypted keys strictly for requested provider with Cache-Control: no-store
+        revealed = client.post("/api/settings/reveal-keys", json={"provider": "OpenAI"})
+        assert revealed.status_code == 200
+        assert revealed.headers.get("Cache-Control") == "no-store"
+        body = revealed.json()
+        assert body["provider"] == "OpenAI"
+        assert body["api_keys"] == [openai_key_1, openai_key_2]
+        assert body["count"] == 2
+        assert groq_key not in revealed.text
+
+        # Case-insensitive provider id lookup resolves canonical preset name
+        revealed_id = client.post("/api/settings/reveal-keys", json={"provider": "openai"})
+        assert revealed_id.status_code == 200
+        assert revealed_id.json()["provider"] == "OpenAI"
+        assert revealed_id.json()["api_keys"] == [openai_key_1, openai_key_2]
+
+        # Provider with no keys returns empty list cleanly
+        empty_rev = client.post("/api/settings/reveal-keys", json={"provider": "Mistral"})
+        assert empty_rev.status_code == 200
+        assert empty_rev.json() == {"provider": "Mistral", "api_keys": [], "count": 0}
+
+        # GET /api/settings and PUT /api/settings still mask after reveal
+        after_get = client.get("/api/settings")
+        assert after_get.status_code == 200
+        assert openai_key_1 not in after_get.text
+
+        # Plaintext revealed secrets must never be written to disk logs
+        for log_path in (get_system_log_path(), get_debug_log_path()):
+            if log_path.is_file():
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                assert openai_key_1 not in log_text
+                assert openai_key_2 not in log_text
+                assert groq_key not in log_text
+
+        # Undecryptable enc:v1:... blobs (when RJ_SAFE_STORAGE_KEY is absent) are never exposed
+        monkeypatch.delenv("RJ_SAFE_STORAGE_KEY")
+        opaque_cipher = "enc:v1:ElectronSafeStorageOnlyBlobXYZ=="
+        client.put("/api/settings", json={"api_keys_by_provider": {"Custom": [opaque_cipher]}})
+        opaque_rev = client.post("/api/settings/reveal-keys", json={"provider": "Custom"})
+        assert opaque_rev.status_code == 200
+        assert opaque_rev.json() == {"provider": "Custom", "api_keys": [], "count": 0}
+        assert opaque_cipher not in opaque_rev.text
     finally:
         reset_engine()
         reset_settings_cache()
