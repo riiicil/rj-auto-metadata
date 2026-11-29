@@ -604,7 +604,8 @@
   .studio-toolbar:has(.custom-select.is-open),
   .studio-toolbar:has(.rc-add-popover:not([hidden])),
   .modal-body:has(.custom-select.is-open),
-  .item-modal-editor-pane:has(.custom-select.is-open) {
+  .item-modal-editor-pane:has(.custom-select.is-open),
+  .platform-meta-group:has(.custom-select.is-open) {
     position: relative;
     z-index: 500;
   }

@@ -225,6 +225,16 @@ export class ApiBridge {
     return this.request('GET', `/api/assets/${encodeURIComponent(itemId)}`);
   }
 
+  deleteAsset(itemId) {
+    return this.request('DELETE', `/api/assets/${encodeURIComponent(itemId)}`);
+  }
+
+  bulkDeleteAssets(itemIds) {
+    return this.request('POST', '/api/assets/bulk-delete', {
+      body: { item_ids: Array.isArray(itemIds) ? itemIds : [] }
+    });
+  }
+
   patchAsset(itemId, body) {
     return this.request('PATCH', `/api/assets/${encodeURIComponent(itemId)}`, { body });
   }

@@ -4,12 +4,21 @@ import { escapeHtml, formatByteSize, mountSegmentedControl } from './custom_cont
 import { showToast } from './toast.js';
 import {
   ADOBE_CATEGORIES,
+  ISO_3166_COUNTRIES,
+  MIRICANVAS_CONTENT_TYPES,
+  MIRICANVAS_TIERS,
   SHUTTERSTOCK_IMAGE_CATEGORIES,
   SHUTTERSTOCK_VIDEO_CATEGORIES,
-  countWords,
+  VECTEEZY_LICENSES,
   normalizeStatusBadge,
-  parseKeywordsText
+  parseKeywordsText,
+  resolveItemPlatformMeta
 } from '../services/validators.js';
+
+const YES_NO_OPTIONS = [
+  { value: 'no', label: 'no' },
+  { value: 'yes', label: 'yes' }
+];
 
 function getMediaPlaceholderIcon(mediaType) {
   if (mediaType === 'video') {
@@ -24,6 +33,7 @@ function getMediaPlaceholderIcon(mediaType) {
 function addUniqueKeywords(existing, additions) {
   const seen = new Set(existing.map((kw) => kw.toLowerCase()));
   const next = [...existing];
+  let added = false;
   for (const raw of additions) {
     const trimmed = String(raw || '').trim();
     if (!trimmed) {
@@ -35,12 +45,14 @@ function addUniqueKeywords(existing, additions) {
     }
     seen.add(lower);
     next.push(trimmed);
+    added = true;
   }
-  return next;
+  return { list: next, added };
 }
 
 /**
- * Open the Metadata Studio modal for editing a JobItem with keyword chips and optional EXIF re-embed.
+ * Open the split two-pane Metadata Studio modal with debounced SQLite autosave,
+ * 6-platform metadata controls, keyword chips, and optional EXIF re-embedding.
  */
 export function openItemDetailModal({
   item,
@@ -56,77 +68,49 @@ export function openItemDetailModal({
   }
 
   const cleanupFns = [];
+  let currentItem = { ...item };
   let closed = false;
-  let saving = false;
+  let closing = false;
+  let reEmbedding = false;
+  let dirty = false;
+  let saveTimer = null;
+  let inflightSave = null;
   let kwMode = 'chips';
-  let keywordsList = Array.isArray(item.keywords)
-    ? addUniqueKeywords([], item.keywords)
-    : parseKeywordsText(item.keywords_text || '');
 
-  const isVideo = String(item.media_type || '').toLowerCase() === 'video';
+  const initialKeywords = Array.isArray(currentItem.keywords)
+    ? addUniqueKeywords([], currentItem.keywords).list
+    : parseKeywordsText(currentItem.keywords_text || '');
+  let keywordsList = [...initialKeywords];
+
+  const platformMeta = resolveItemPlatformMeta(currentItem, settings);
+  const isVideo = String(currentItem.media_type || '').toLowerCase() === 'video';
   const ssCategories = isVideo ? SHUTTERSTOCK_VIDEO_CATEGORIES : SHUTTERSTOCK_IMAGE_CATEGORIES;
-  const statusBadge = normalizeStatusBadge(item.status);
-  const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
-  const hasOutputFile = Boolean(item.output_path);
+  const statusBadge = normalizeStatusBadge(currentItem.status);
+  const exifBadge = normalizeStatusBadge(currentItem.exif_status || 'pending');
+  const hasOutputFile = Boolean(currentItem.output_path);
   const canEmbedExif = !jobLocked && hasOutputFile;
 
-  const titleMinWords = Number(settings.title_min_words) || 6;
   const titleMaxChars = Number(settings.title_max_chars) || 180;
-  const descMinWords = Number(settings.desc_min_words) || 6;
   const descMaxChars = Number(settings.desc_max_chars) || 180;
 
-  const close = () => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    document.removeEventListener('keydown', onKeyDown);
-    cleanupFns.forEach((fn) => fn());
-    modalRoot.innerHTML = '';
-    modalRoot.hidden = true;
-  };
-
-  const onKeyDown = (evt) => {
-    if (evt.key === 'Escape' && !saving) {
-      close();
-    }
-  };
+  const countryItems = ISO_3166_COUNTRIES.some((c) => c.value === platformMeta.country_123rf)
+    ? [...ISO_3166_COUNTRIES]
+    : [{ value: platformMeta.country_123rf, label: platformMeta.country_123rf }, ...ISO_3166_COUNTRIES];
 
   modalRoot.innerHTML = `
-    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalItemTitle">
+    <div class="modal-dialog modal-dialog--studio" role="dialog" aria-modal="true" aria-labelledby="modalItemTitle">
       <div class="modal-header">
-        <div class="modal-title" id="modalItemTitle">Metadata Studio — ${escapeHtml(item.filename || 'Asset')}</div>
+        <div class="modal-title" id="modalItemTitle">Metadata Studio — ${escapeHtml(currentItem.filename || 'Asset')}</div>
         <button type="button" class="btn--ghost btn--sm" id="modalCloseBtn" aria-label="Close modal">
           ${renderIcon('x')}
         </button>
       </div>
 
-      <div class="modal-body">
-        ${
-          jobLocked
-            ? `
-          <div class="banner banner--warning" style="margin-bottom:12px;">
-            ${renderIcon('alertTriangle')}
-            <span>This job is currently running. Stop the job before saving edits or re-embedding EXIF.</span>
-          </div>
-        `
-            : ''
-        }
-        ${
-          item.error_message
-            ? `
-          <div class="banner banner--danger" style="margin-bottom:12px;">
-            ${renderIcon('xCircle')}
-            <span>${escapeHtml(item.error_message)}</span>
-          </div>
-        `
-            : ''
-        }
-
-        <div class="item-modal-grid">
-          <div style="display:flex;flex-direction:column;gap:10px;">
+      <div class="modal-body modal-body--split">
+        <div class="item-modal-grid--split">
+          <div class="item-modal-preview-pane">
             <div class="item-preview-box" id="modalPreviewBox">
-              ${getMediaPlaceholderIcon(item.media_type)}
+              ${getMediaPlaceholderIcon(currentItem.media_type)}
             </div>
             <div class="card" style="padding:10px;display:flex;flex-direction:column;gap:6px;">
               <div class="field-label">
@@ -139,35 +123,55 @@ export function openItemDetailModal({
               </div>
               <div class="field-label">
                 <span>Media</span>
-                <span class="mono">${escapeHtml(item.extension || item.media_type || '-')}</span>
+                <span class="mono">${escapeHtml(currentItem.extension || currentItem.media_type || '-')}</span>
               </div>
               <div class="field-label">
                 <span>Size</span>
-                <span class="mono tabular-nums">${escapeHtml(formatByteSize(item.size_bytes))}</span>
+                <span class="mono tabular-nums">${escapeHtml(formatByteSize(currentItem.size_bytes))}</span>
               </div>
               <div style="display:flex;gap:6px;margin-top:4px;">
-                <button type="button" class="btn btn--sm" id="modalOpenFileBtn" style="flex:1;" ${item.output_path || item.source_path ? '' : 'disabled'}>
+                <button type="button" class="btn btn--sm" id="modalOpenFileBtn" style="flex:1;" ${currentItem.output_path || currentItem.source_path ? '' : 'disabled'}>
                   ${renderIcon('externalLink')}<span>Open</span>
                 </button>
-                <button type="button" class="btn btn--sm" id="modalRevealFileBtn" style="flex:1;" ${item.output_path || item.source_path ? '' : 'disabled'}>
+                <button type="button" class="btn btn--sm" id="modalRevealFileBtn" style="flex:1;" ${currentItem.output_path || currentItem.source_path ? '' : 'disabled'}>
                   ${renderIcon('folderOpen')}<span>Reveal</span>
                 </button>
               </div>
             </div>
-            <div class="field-hint mono" style="word-break:break-all;">${escapeHtml(item.output_path || item.source_path || '')}</div>
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:12px;min-width:0;">
+          <div class="item-modal-editor-pane">
+            ${
+              jobLocked
+                ? `
+              <div class="banner banner--warning">
+                ${renderIcon('alertTriangle')}
+                <span>This job is currently running. Stop the job before editing metadata or re-embedding EXIF.</span>
+              </div>
+            `
+                : ''
+            }
+            ${
+              currentItem.error_message
+                ? `
+              <div class="banner banner--danger">
+                ${renderIcon('xCircle')}
+                <span>${escapeHtml(currentItem.error_message)}</span>
+              </div>
+            `
+                : ''
+            }
+
             <div class="field-group">
               <label class="field-label" for="modalTitleInput">
                 <span>Title</span>
-                <span class="mono tabular-nums" id="modalTitleCounter">0 words / 0 chars</span>
+                <span class="mono tabular-nums" id="modalTitleCounter">0/${titleMaxChars} chars</span>
               </label>
               <input
                 type="text"
                 class="input-control"
                 id="modalTitleInput"
-                value="${escapeHtml(item.title || '')}"
+                value="${escapeHtml(currentItem.title || '')}"
                 ${jobLocked ? 'disabled' : ''}
               />
             </div>
@@ -175,14 +179,14 @@ export function openItemDetailModal({
             <div class="field-group">
               <label class="field-label" for="modalDescInput">
                 <span>Description</span>
-                <span class="mono tabular-nums" id="modalDescCounter">0 words / 0 chars</span>
+                <span class="mono tabular-nums" id="modalDescCounter">0/${descMaxChars} chars</span>
               </label>
               <textarea
                 class="textarea-control"
                 id="modalDescInput"
                 rows="3"
                 ${jobLocked ? 'disabled' : ''}
-              >${escapeHtml(item.description || '')}</textarea>
+              >${escapeHtml(currentItem.description || '')}</textarea>
             </div>
 
             <div class="field-group">
@@ -214,46 +218,120 @@ export function openItemDetailModal({
               </div>
             </div>
 
-            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">
-              <div class="field-group">
-                <span class="field-label">Adobe Category</span>
-                <div id="modalAdobeCatHost"></div>
+            <div class="platform-meta-section">
+              <div class="platform-meta-group">
+                <span class="platform-meta-group-title">Adobe Stock</span>
+                <div class="settings-two-col">
+                  <div class="field-group">
+                    <span class="field-label">Category</span>
+                    <div id="modalAdobeCatHost"></div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="modalAdobeReleasesInput">Releases</label>
+                    <input
+                      type="text"
+                      class="input-control"
+                      id="modalAdobeReleasesInput"
+                      placeholder="Optional release name(s)..."
+                      value="${escapeHtml(platformMeta.adobe_releases)}"
+                      ${jobLocked ? 'disabled' : ''}
+                    />
+                  </div>
+                </div>
               </div>
-              <div class="field-group">
-                <span class="field-label">Shutterstock Category</span>
-                <div id="modalSsCatHost"></div>
+
+              <div class="platform-meta-group">
+                <span class="platform-meta-group-title">Shutterstock</span>
+                <div class="field-group">
+                  <span class="field-label">Category</span>
+                  <div id="modalSsCatHost"></div>
+                </div>
+                <div class="platform-meta-three-col">
+                  <div class="field-group">
+                    <span class="field-label">Editorial</span>
+                    <div id="modalSsEditorialHost"></div>
+                  </div>
+                  <div class="field-group">
+                    <span class="field-label">Mature content</span>
+                    <div id="modalSsMatureHost"></div>
+                  </div>
+                  <div class="field-group">
+                    <span class="field-label">Illustration</span>
+                    <div id="modalSsIllustrationHost"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="platform-meta-group">
+                <span class="platform-meta-group-title">123RF</span>
+                <div class="field-group">
+                  <span class="field-label">Country</span>
+                  <div id="modalCountry123rfHost"></div>
+                </div>
+              </div>
+
+              <div class="platform-meta-group">
+                <span class="platform-meta-group-title">Vecteezy</span>
+                <div class="field-group">
+                  <span class="field-label">License</span>
+                  <div id="modalVecteezyLicenseHost"></div>
+                </div>
+              </div>
+
+              <div class="platform-meta-group">
+                <span class="platform-meta-group-title">Depositphotos</span>
+                <div class="settings-two-col">
+                  <div class="field-group">
+                    <span class="field-label">Nudity</span>
+                    <div id="modalDpNudityHost"></div>
+                  </div>
+                  <div class="field-group">
+                    <span class="field-label">Editorial</span>
+                    <div id="modalDpEditorialHost"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="platform-meta-group">
+                <span class="platform-meta-group-title">MiriCanvas</span>
+                <div class="settings-two-col">
+                  <div class="field-group">
+                    <span class="field-label">Tier</span>
+                    <div id="modalMiriTierHost"></div>
+                  </div>
+                  <div class="field-group">
+                    <span class="field-label">Content Type</span>
+                    <div id="modalMiriContentTypeHost"></div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="modal-footer">
-        <button type="button" class="btn" id="modalCancelBtn">Cancel</button>
-        <button type="button" class="btn" id="modalSaveBtn" ${jobLocked ? 'disabled' : ''}>
-          ${renderIcon('check')}<span>Save</span>
-        </button>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <span class="autosave-pill" id="modalAutosavePill" data-state="${jobLocked ? 'idle' : 'saved'}">${jobLocked ? 'Read-only' : 'Saved'}</span>
         <button
           type="button"
           class="btn btn--primary"
-          id="modalSaveEmbedBtn"
+          id="modalReEmbedBtn"
           ${canEmbedExif ? '' : 'disabled'}
-          title="${canEmbedExif ? 'Save to SQLite and re-embed IPTC/XMP metadata into the output file' : !hasOutputFile ? 'Output file is not available for EXIF embedding' : 'Job must not be active'}"
+          title="${canEmbedExif ? 'Re-embed persisted IPTC/XMP metadata into the output file on disk' : !hasOutputFile ? 'Output file is not available for EXIF embedding' : 'Job must not be active'}"
         >
-          ${renderIcon('sparkles')}<span>Save &amp; Re-embed EXIF</span>
+          ${renderIcon('sparkles')}<span>Re-embed EXIF (Optional)</span>
         </button>
       </div>
     </div>
   `;
 
   modalRoot.hidden = false;
-  document.addEventListener('keydown', onKeyDown);
 
   const previewBox = modalRoot.querySelector('#modalPreviewBox');
-  if (previewBox && item.id && typeof thumbnailLoader?.loadAsset === 'function') {
-    void thumbnailLoader.loadAsset(item.id, 560).then((url) => {
+  if (previewBox && currentItem.id && typeof thumbnailLoader?.loadAsset === 'function') {
+    void thumbnailLoader.loadAsset(currentItem.id, 560).then((url) => {
       if (!closed && url && previewBox.isConnected) {
-        previewBox.innerHTML = `<img src="${url}" alt="${escapeHtml(item.filename || '')}" />`;
+        previewBox.innerHTML = `<img src="${url}" alt="${escapeHtml(currentItem.filename || '')}" />`;
       }
     });
   }
@@ -268,13 +346,138 @@ export function openItemDetailModal({
   const kwChipsWrap = modalRoot.querySelector('#modalKwChipsWrap');
   const kwChipInput = modalRoot.querySelector('#modalKwChipInput');
   const kwRawInput = modalRoot.querySelector('#modalKwRawInput');
+  const adobeReleasesInput = modalRoot.querySelector('#modalAdobeReleasesInput');
+  const autosavePill = modalRoot.querySelector('#modalAutosavePill');
+  const exifStatusBadgeEl = modalRoot.querySelector('#modalExifStatusBadge');
+  const reEmbedBtn = modalRoot.querySelector('#modalReEmbedBtn');
+
+  function setAutosavePillState(stateName, label) {
+    if (!autosavePill || closed) {
+      return;
+    }
+    autosavePill.dataset.state = stateName;
+    autosavePill.textContent = label;
+  }
 
   function updateCounters() {
     const tVal = titleInput.value;
     const dVal = descInput.value;
-    titleCounter.textContent = `${countWords(tVal)}/${titleMinWords}+ words · ${tVal.length}/${titleMaxChars} chars`;
-    descCounter.textContent = `${countWords(dVal)}/${descMinWords}+ words · ${dVal.length}/${descMaxChars} chars`;
+    titleCounter.textContent = `${tVal.length}/${titleMaxChars} chars`;
+    descCounter.textContent = `${dVal.length}/${descMaxChars} chars`;
     kwCountBadge.textContent = String(keywordsList.length);
+  }
+
+  function syncKeywordsFromActiveMode() {
+    if (kwMode === 'chips') {
+      return commitPendingChipInput(false);
+    }
+    keywordsList = parseKeywordsText(kwRawInput.value);
+    updateCounters();
+    return false;
+  }
+
+  function clearSaveTimer() {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+  }
+
+  async function runPatchRequest(reEmbedExif) {
+    if (jobLocked) {
+      return currentItem;
+    }
+    if (kwMode === 'chips') {
+      commitPendingChipInput(false);
+    } else {
+      keywordsList = parseKeywordsText(kwRawInput.value);
+    }
+
+    platformMeta.adobe_releases = adobeReleasesInput ? adobeReleasesInput.value.trim() : platformMeta.adobe_releases;
+    dirty = false;
+    setAutosavePillState('saving', reEmbedExif ? 'Embedding EXIF...' : 'Saving...');
+
+    const payload = {
+      title: titleInput.value.trim(),
+      description: descInput.value.trim(),
+      keywords: [...keywordsList],
+      adobe_category_id: adobeSelect.getValue(),
+      shutterstock_category: ssSelect.getValue(),
+      platform_meta: { ...platformMeta },
+      re_embed_exif: Boolean(reEmbedExif)
+    };
+
+    const updated = await api.patchAsset(currentItem.id, payload);
+    if (updated && typeof updated === 'object') {
+      currentItem = { ...currentItem, ...updated };
+    }
+    if (exifStatusBadgeEl && currentItem.exif_status) {
+      const nextExifBadge = normalizeStatusBadge(currentItem.exif_status);
+      exifStatusBadgeEl.className = `status-dot-badge status-dot-badge--${nextExifBadge.tone}`;
+      exifStatusBadgeEl.textContent = nextExifBadge.label;
+    }
+    if (typeof onSaved === 'function') {
+      await onSaved(currentItem);
+    }
+    return currentItem;
+  }
+
+  async function flushAutosave({ reEmbedExif = false } = {}) {
+    clearSaveTimer();
+    if (inflightSave) {
+      try {
+        await inflightSave;
+      } catch {
+        // Handled below or by caller
+      }
+    }
+    if (jobLocked || (!dirty && !reEmbedExif)) {
+      if (!dirty && !jobLocked) {
+        setAutosavePillState('saved', 'Saved');
+      }
+      return currentItem;
+    }
+
+    let result = currentItem;
+    let firstPass = Boolean(reEmbedExif);
+    while ((dirty || firstPass) && !jobLocked) {
+      const doEmbed = firstPass;
+      firstPass = false;
+      const runPromise = runPatchRequest(doEmbed);
+      inflightSave = runPromise;
+      try {
+        result = await runPromise;
+        if (!dirty) {
+          setAutosavePillState('saved', 'Saved');
+        }
+      } catch (err) {
+        setAutosavePillState('error', 'Save Error');
+        showToast(err?.detail || err?.message || 'Failed to save metadata', 'error');
+        throw err;
+      } finally {
+        if (inflightSave === runPromise) {
+          inflightSave = null;
+        }
+      }
+    }
+    return result;
+  }
+
+  function scheduleAutosave(immediate = false) {
+    if (jobLocked || closed) {
+      return;
+    }
+    dirty = true;
+    setAutosavePillState('saving', 'Saving...');
+    clearSaveTimer();
+    if (immediate) {
+      void flushAutosave().catch(() => {});
+      return;
+    }
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void flushAutosave().catch(() => {});
+    }, 300);
   }
 
   function renderKeywordChips() {
@@ -298,6 +501,7 @@ export function openItemDetailModal({
           kwRawInput.value = keywordsList.join(', ');
           renderKeywordChips();
           updateCounters();
+          scheduleAutosave(false);
         });
         chip.appendChild(removeBtn);
       }
@@ -309,21 +513,28 @@ export function openItemDetailModal({
     updateCounters();
   }
 
-  function commitPendingChipInput() {
+  function commitPendingChipInput(triggerAutosave = false) {
     if (!kwChipInput) {
-      return;
+      return false;
     }
     const raw = kwChipInput.value;
     if (!raw || !raw.trim()) {
       kwChipInput.value = '';
-      return;
+      return false;
     }
     const parsed = parseKeywordsText(raw);
+    let added = false;
     if (parsed.length > 0) {
-      keywordsList = addUniqueKeywords(keywordsList, parsed);
+      const res = addUniqueKeywords(keywordsList, parsed);
+      keywordsList = res.list;
+      added = res.added;
     }
     kwChipInput.value = '';
     renderKeywordChips();
+    if (added && triggerAutosave) {
+      scheduleAutosave(false);
+    }
+    return added;
   }
 
   kwChipsWrap?.addEventListener('click', (evt) => {
@@ -335,11 +546,12 @@ export function openItemDetailModal({
   kwChipInput?.addEventListener('keydown', (evt) => {
     if (evt.key === 'Enter' || evt.key === ',') {
       evt.preventDefault();
-      commitPendingChipInput();
+      commitPendingChipInput(true);
     } else if (evt.key === 'Backspace' && !kwChipInput.value && keywordsList.length > 0) {
       evt.preventDefault();
       keywordsList = keywordsList.slice(0, -1);
       renderKeywordChips();
+      scheduleAutosave(false);
     }
   });
 
@@ -347,22 +559,24 @@ export function openItemDetailModal({
     if (kwChipInput.value.includes(',')) {
       const parts = kwChipInput.value.split(',');
       const trailing = parts.pop() || '';
-      const parsed = addUniqueKeywords([], parts);
-      if (parsed.length > 0) {
-        keywordsList = addUniqueKeywords(keywordsList, parsed);
-      }
+      const res = addUniqueKeywords(keywordsList, parts);
+      keywordsList = res.list;
       kwChipInput.value = trailing.trimStart();
       renderKeywordChips();
+      if (res.added) {
+        scheduleAutosave(false);
+      }
     }
   });
 
   kwChipInput?.addEventListener('blur', () => {
-    commitPendingChipInput();
+    commitPendingChipInput(true);
   });
 
   kwRawInput?.addEventListener('input', () => {
     keywordsList = parseKeywordsText(kwRawInput.value);
     updateCounters();
+    scheduleAutosave(false);
   });
 
   const kwModeSeg = mountSegmentedControl(modalRoot.querySelector('#modalKwModeHost'), {
@@ -373,8 +587,9 @@ export function openItemDetailModal({
     ],
     value: kwMode,
     onChange: (nextMode) => {
+      let pendingAdded = false;
       if (kwMode === 'chips') {
-        commitPendingChipInput();
+        pendingAdded = commitPendingChipInput(false);
       } else {
         keywordsList = parseKeywordsText(kwRawInput.value);
       }
@@ -389,6 +604,9 @@ export function openItemDetailModal({
         kwRawInput.value = keywordsList.join(', ');
         updateCounters();
       }
+      if (pendingAdded) {
+        scheduleAutosave(false);
+      }
     }
   });
   cleanupFns.push(() => kwModeSeg.destroy());
@@ -396,115 +614,256 @@ export function openItemDetailModal({
   const adobeSelect = new CustomSelect(modalRoot.querySelector('#modalAdobeCatHost'), {
     id: 'modalAdobeCatSelect',
     items: [{ value: '', label: 'None' }, ...ADOBE_CATEGORIES],
-    value: String(item.adobe_category_id || ''),
+    value: String(currentItem.adobe_category_id || ''),
     placeholder: 'Select category',
     searchable: true,
-    disabled: jobLocked
+    disabled: jobLocked,
+    onChange: () => scheduleAutosave(true)
   });
   cleanupFns.push(() => adobeSelect.destroy());
 
   const ssSelect = new CustomSelect(modalRoot.querySelector('#modalSsCatHost'), {
     id: 'modalSsCatSelect',
     items: [{ value: '', label: 'None' }, ...ssCategories.map((c) => ({ value: c, label: c }))],
-    value: String(item.shutterstock_category || ''),
+    value: String(currentItem.shutterstock_category || ''),
     placeholder: 'Select category',
     searchable: true,
-    disabled: jobLocked
+    disabled: jobLocked,
+    onChange: () => scheduleAutosave(true)
   });
   cleanupFns.push(() => ssSelect.destroy());
 
-  titleInput.addEventListener('input', updateCounters);
-  descInput.addEventListener('input', updateCounters);
+  const ssEditorialSelect = new CustomSelect(modalRoot.querySelector('#modalSsEditorialHost'), {
+    id: 'modalSsEditorialSelect',
+    items: YES_NO_OPTIONS,
+    value: platformMeta.shutterstock_editorial,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.shutterstock_editorial = val || 'no';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => ssEditorialSelect.destroy());
+
+  const ssMatureSelect = new CustomSelect(modalRoot.querySelector('#modalSsMatureHost'), {
+    id: 'modalSsMatureSelect',
+    items: YES_NO_OPTIONS,
+    value: platformMeta.shutterstock_mature,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.shutterstock_mature = val || 'no';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => ssMatureSelect.destroy());
+
+  const ssIllustrationSelect = new CustomSelect(modalRoot.querySelector('#modalSsIllustrationHost'), {
+    id: 'modalSsIllustrationSelect',
+    items: YES_NO_OPTIONS,
+    value: platformMeta.shutterstock_illustration,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.shutterstock_illustration = val || 'no';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => ssIllustrationSelect.destroy());
+
+  const country123rfSelect = new CustomSelect(modalRoot.querySelector('#modalCountry123rfHost'), {
+    id: 'modalCountry123rfSelect',
+    items: countryItems,
+    value: platformMeta.country_123rf,
+    placeholder: 'Select country',
+    searchPlaceholder: 'Search country or code...',
+    searchable: true,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.country_123rf = (val || 'ID').toUpperCase();
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => country123rfSelect.destroy());
+
+  const vecteezyLicenseSelect = new CustomSelect(modalRoot.querySelector('#modalVecteezyLicenseHost'), {
+    id: 'modalVecteezyLicenseSelect',
+    items: VECTEEZY_LICENSES.map((val) => ({ value: val, label: val })),
+    value: platformMeta.vecteezy_license,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.vecteezy_license = val || 'pro';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => vecteezyLicenseSelect.destroy());
+
+  const dpNuditySelect = new CustomSelect(modalRoot.querySelector('#modalDpNudityHost'), {
+    id: 'modalDpNuditySelect',
+    items: YES_NO_OPTIONS,
+    value: platformMeta.depositphotos_nudity,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.depositphotos_nudity = val || 'no';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => dpNuditySelect.destroy());
+
+  const dpEditorialSelect = new CustomSelect(modalRoot.querySelector('#modalDpEditorialHost'), {
+    id: 'modalDpEditorialSelect',
+    items: YES_NO_OPTIONS,
+    value: platformMeta.depositphotos_editorial,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.depositphotos_editorial = val || 'no';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => dpEditorialSelect.destroy());
+
+  const miriTierSelect = new CustomSelect(modalRoot.querySelector('#modalMiriTierHost'), {
+    id: 'modalMiriTierSelect',
+    items: MIRICANVAS_TIERS.map((val) => ({ value: val, label: val })),
+    value: platformMeta.miricanvas_tier,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.miricanvas_tier = val || 'Premium';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => miriTierSelect.destroy());
+
+  const miriContentTypeSelect = new CustomSelect(modalRoot.querySelector('#modalMiriContentTypeHost'), {
+    id: 'modalMiriContentTypeSelect',
+    items: MIRICANVAS_CONTENT_TYPES.map((val) => ({ value: val, label: val })),
+    value: platformMeta.miricanvas_content_type,
+    disabled: jobLocked,
+    onChange: (val) => {
+      platformMeta.miricanvas_content_type = val || 'None';
+      scheduleAutosave(true);
+    }
+  });
+  cleanupFns.push(() => miriContentTypeSelect.destroy());
+
+  titleInput.addEventListener('input', () => {
+    updateCounters();
+    scheduleAutosave(false);
+  });
+  descInput.addEventListener('input', () => {
+    updateCounters();
+    scheduleAutosave(false);
+  });
+  adobeReleasesInput?.addEventListener('input', () => {
+    platformMeta.adobe_releases = adobeReleasesInput.value.trim();
+    scheduleAutosave(false);
+  });
+
   renderKeywordChips();
 
   modalRoot.querySelector('#modalOpenFileBtn')?.addEventListener('click', () => {
-    const targetPath = item.output_path || item.source_path;
+    const targetPath = currentItem.output_path || currentItem.source_path;
     if (targetPath && window.rjMeta?.openPath) {
       void window.rjMeta.openPath(targetPath);
     }
   });
 
   modalRoot.querySelector('#modalRevealFileBtn')?.addEventListener('click', () => {
-    const targetPath = item.output_path || item.source_path;
+    const targetPath = currentItem.output_path || currentItem.source_path;
     if (targetPath && window.rjMeta?.showItemInFolder) {
       void window.rjMeta.showItemInFolder(targetPath);
     }
   });
 
-  modalRoot.querySelector('#modalCloseBtn')?.addEventListener('click', () => {
-    if (!saving) {
-      close();
-    }
-  });
-  modalRoot.querySelector('#modalCancelBtn')?.addEventListener('click', () => {
-    if (!saving) {
-      close();
-    }
-  });
-  modalRoot.addEventListener('click', (evt) => {
-    if (evt.target === modalRoot && !saving) {
-      close();
-    }
-  });
-
-  async function saveChanges(reEmbedExif) {
-    if (saving || jobLocked) {
+  function finalizeClose() {
+    if (closed) {
       return;
     }
-    if (kwMode === 'chips') {
-      commitPendingChipInput();
-    } else {
-      keywordsList = parseKeywordsText(kwRawInput.value);
+    closed = true;
+    clearSaveTimer();
+    document.removeEventListener('keydown', onKeyDown);
+    modalRoot.removeEventListener('click', onBackdropClick);
+    cleanupFns.forEach((fn) => fn());
+    modalRoot.innerHTML = '';
+    modalRoot.hidden = true;
+  }
+
+  async function requestClose() {
+    if (closed || closing || reEmbedding) {
+      return;
     }
-
-    const saveBtn = modalRoot.querySelector('#modalSaveBtn');
-    const saveEmbedBtn = modalRoot.querySelector('#modalSaveEmbedBtn');
-    saving = true;
-    saveBtn.disabled = true;
-    saveEmbedBtn.disabled = true;
-
+    closing = true;
+    CustomSelect.closeAll();
+    const pendingAdded = syncKeywordsFromActiveMode();
+    if (pendingAdded) {
+      dirty = true;
+    }
     try {
-      const updated = await api.patchAsset(item.id, {
-        title: titleInput.value.trim(),
-        description: descInput.value.trim(),
-        keywords: keywordsList,
-        adobe_category_id: adobeSelect.getValue(),
-        shutterstock_category: ssSelect.getValue(),
-        re_embed_exif: Boolean(reEmbedExif)
-      });
-
-      if (reEmbedExif) {
-        const nextExif = String(updated?.exif_status || '').toLowerCase();
-        if (nextExif === 'exif_ok') {
-          showToast('Saved metadata and re-embedded EXIF tags', 'success');
-        } else if (nextExif.startsWith('skipped')) {
-          showToast(`Saved metadata (EXIF skipped: ${updated?.exif_status || 'unsupported'})`, 'info');
-        } else {
-          showToast(updated?.error_message || `Saved metadata (EXIF status: ${updated?.exif_status || 'failed'})`, 'warning');
-        }
-      } else {
-        showToast('Asset metadata saved to SQLite', 'success');
-      }
-
-      if (typeof onSaved === 'function') {
-        await onSaved(updated);
-      }
-      close();
-    } catch (err) {
-      showToast(err?.detail || err?.message || 'Failed to save metadata', 'error');
-      saveBtn.disabled = false;
-      saveEmbedBtn.disabled = !canEmbedExif;
+      await flushAutosave({ reEmbedExif: false });
+    } catch {
+      // Error surfaced via toast & pill; still release modal cleanly
     } finally {
-      saving = false;
+      finalizeClose();
     }
   }
 
-  modalRoot.querySelector('#modalSaveBtn')?.addEventListener('click', () => {
-    void saveChanges(false);
-  });
-  modalRoot.querySelector('#modalSaveEmbedBtn')?.addEventListener('click', () => {
-    void saveChanges(true);
+  const onKeyDown = (evt) => {
+    if (evt.key !== 'Escape') {
+      return;
+    }
+    if (evt.defaultPrevented) {
+      return;
+    }
+    const hasOpenSelect = [...CustomSelect.instances].some((inst) => inst.isOpen);
+    if (hasOpenSelect) {
+      CustomSelect.closeAll();
+      return;
+    }
+    void requestClose();
+  };
+
+  const onBackdropClick = (evt) => {
+    if (evt.target === modalRoot) {
+      void requestClose();
+    }
+  };
+
+  document.addEventListener('keydown', onKeyDown);
+  modalRoot.addEventListener('click', onBackdropClick);
+  modalRoot.querySelector('#modalCloseBtn')?.addEventListener('click', () => {
+    void requestClose();
   });
 
-  return { close };
+  reEmbedBtn?.addEventListener('click', async () => {
+    if (reEmbedding || jobLocked || closed) {
+      return;
+    }
+    const pendingAdded = syncKeywordsFromActiveMode();
+    if (pendingAdded) {
+      dirty = true;
+    }
+    reEmbedding = true;
+    reEmbedBtn.disabled = true;
+    try {
+      const updated = await flushAutosave({ reEmbedExif: true });
+      const nextExif = String(updated?.exif_status || '').toLowerCase();
+      if (nextExif === 'exif_ok') {
+        showToast('Metadata saved and EXIF tags re-embedded', 'success');
+      } else if (nextExif.startsWith('skipped')) {
+        showToast(`Metadata saved (EXIF skipped: ${updated?.exif_status || 'unsupported'})`, 'info');
+      } else {
+        showToast(updated?.error_message || `Metadata saved (EXIF status: ${updated?.exif_status || 'failed'})`, 'warning');
+      }
+    } catch {
+      // Error surfaced via flushAutosave
+    } finally {
+      reEmbedding = false;
+      if (!closed && reEmbedBtn.isConnected) {
+        reEmbedBtn.disabled = !canEmbedExif;
+      }
+    }
+  });
+
+  return {
+    close: () => requestClose(),
+    flush: () => flushAutosave({ reEmbedExif: false })
+  };
 }

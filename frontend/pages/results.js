@@ -1,13 +1,18 @@
 import { renderIcon } from '../components/icons.js';
 import { CustomSelect } from '../components/custom_select.js';
-import { escapeHtml, formatByteSize, mountSegmentedControl } from '../components/custom_controls.js';
+import { escapeHtml, formatByteSize } from '../components/custom_controls.js';
 import { openItemDetailModal } from '../components/item_detail_modal.js';
 import { openConfirmDialog, openCsvLockModal } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
 import {
   EXPORT_PLATFORMS,
+  VECTEEZY_LICENSES,
+  isExtensionSupportedForPlatform,
   normalizeStatusBadge,
-  parseKeywordsText
+  parseKeywordsText,
+  resolveDefaultCsvOutputDir,
+  resolveItemPlatformMeta,
+  stripFileExtension
 } from '../services/validators.js';
 
 function isJobExecuting(job) {
@@ -34,21 +39,25 @@ function getSelectedJob(state) {
   return jobs.find((j) => j.id === targetId) || (state.activeJob?.id === targetId ? state.activeJob : null);
 }
 
-function getPlatformColumns(platformId) {
+function getItemExtSource(item) {
+  return item?.extension || item?.filename || item?.output_path || item?.source_path || '';
+}
+
+function getPlatformTableHeaders(platformId) {
   switch (platformId) {
     case 'shutterstock':
-      return { showTitle: false, showDesc: true, showKeywords: true, catField: 'shutterstock_category', catLabel: 'Categories' };
+      return ['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature content', 'illustration', 'Action'];
     case '123rf':
-      return { showTitle: true, showDesc: true, showKeywords: true, catField: 'country_123rf', catLabel: 'Country' };
+      return ['oldfilename', '123rf_filename', 'description', 'keywords', 'country', 'Action'];
     case 'vecteezy':
-      return { showTitle: true, showDesc: true, showKeywords: true, catField: 'license_vecteezy', catLabel: 'License' };
+      return ['Filename', 'Title', 'Description', 'Keywords', 'License', 'Action'];
     case 'depositphotos':
-      return { showTitle: true, showDesc: true, showKeywords: true, catField: 'shutterstock_category', catLabel: 'Categories' };
+      return ['Filename', 'description', 'Keywords', 'Nudity', 'Editorial', 'Action'];
     case 'miricanvas':
-      return { showTitle: true, showDesc: false, showKeywords: true, catField: 'miri_prompt', catLabel: 'Style' };
+      return ['fileName', 'elementName', 'keywords', 'tier', 'contentType', 'Action'];
     case 'adobe_stock':
     default:
-      return { showTitle: true, showDesc: false, showKeywords: true, catField: 'adobe_category_id', catLabel: 'Category' };
+      return ['Filename', 'Title', 'Keywords', 'Category', 'Releases', 'Action'];
   }
 }
 
@@ -56,10 +65,11 @@ function getPlatformColumns(platformId) {
  * Mount the Results & CSV Export workspace with live bidirectional SQLite synchronization.
  */
 export function mountResultsPage(container, ctx) {
-  const { store, api, autosave, thumbnailLoader, refreshAll } = ctx;
+  const { store, api, autosave, thumbnailLoader } = ctx;
   const cleanupFns = [];
 
   let customExportDir = '';
+  let serverExportDir = '';
   let lastLoadedJobId = null;
   let lastGridRenderKey = '';
   let lastCsvTableKey = '';
@@ -83,8 +93,8 @@ export function mountResultsPage(container, ctx) {
 
       <div class="studio-toolbar studio-toolbar--wrap" id="resToolbar">
         <div class="studio-toolbar-group" style="flex:1;flex-wrap:wrap;">
-          <div id="resJobSelectHost" style="width:240px;"></div>
-          <div class="rc-search-wrap" style="width:205px;">
+          <div id="resJobSelectHost" style="width:230px;"></div>
+          <div class="rc-search-wrap" style="width:195px;">
             ${renderIcon('search')}
             <input
               type="text"
@@ -93,20 +103,34 @@ export function mountResultsPage(container, ctx) {
               placeholder="Filter filename, title, keyword..."
             />
           </div>
-          <div id="resStatusHost" style="width:130px;"></div>
-          <div id="resMediaHost" style="width:110px;"></div>
-          <div id="resSortHost" style="width:130px;"></div>
+          <div id="resStatusHost" style="width:125px;"></div>
+          <div id="resMediaHost" style="width:108px;"></div>
+          <div id="resSortHost" style="width:128px;"></div>
+          <div class="rc-studio-selection-bar" id="resSelectionBar" hidden>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <button type="button" class="btn btn--sm btn--ghost" id="resSelectAllBtn">Select All</button>
+            <button type="button" class="btn btn--sm btn--danger" id="resDeleteCheckedBtn">
+              ${renderIcon('trash')}<span>Delete (0)</span>
+            </button>
+            <button type="button" class="btn btn--sm btn--ghost" id="resClearSelectionBtn">Clear</button>
+          </div>
         </div>
-        <div class="studio-toolbar-group">
-          <div id="resViewModeHost"></div>
-          <button type="button" class="btn btn--sm" id="resRefreshBtn" title="Reload jobs and exports">
-            ${renderIcon('refresh')}<span>Refresh</span>
-          </button>
+        <div class="studio-toolbar-group toolbar-right">
+          <div id="resViewModeHost">
+            <div class="topbar-tabs" id="resViewModeSeg" style="padding:2px;">
+              <button type="button" class="topbar-tab" id="resViewGridBtn" data-view-mode="grid" style="height:24px;padding:0 8px;" title="Grid View" aria-label="Grid View">
+                ${renderIcon('grid')}
+              </button>
+              <button type="button" class="topbar-tab" id="resViewListBtn" data-view-mode="list" style="height:24px;padding:0 8px;" title="List View" aria-label="List View">
+                ${renderIcon('list')}
+              </button>
+            </div>
+          </div>
           <button type="button" class="btn btn--sm" id="resOpenOutBtn" title="Open job output folder">
             ${renderIcon('folderOpen')}<span>Output</span>
           </button>
           <button type="button" class="btn btn--sm btn--danger" id="resDeleteJobBtn" title="Delete selected job from history">
-            ${renderIcon('trash')}<span>Delete</span>
+            ${renderIcon('trash')}<span>Delete Job</span>
           </button>
         </div>
       </div>
@@ -119,7 +143,7 @@ export function mountResultsPage(container, ctx) {
             <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
               <span class="eyebrow-label" style="margin:0;">Platform Preview</span>
               <div id="resCsvPlatformHost" style="width:185px;"></div>
-              <span class="badge tabular-nums" id="resCsvItemCount">0 items</span>
+              <span class="badge tabular-nums" id="resCsvItemCount">0 / 0 compatible</span>
             </div>
             <span class="field-hint">Inline edits save to SQLite and mark existing CSVs as Needs Re-export</span>
           </div>
@@ -143,7 +167,7 @@ export function mountResultsPage(container, ctx) {
           <div class="field-group">
             <span class="field-label">Export Directory</span>
             <div style="display:flex;gap:6px;align-items:center;">
-              <input type="text" class="input-control" id="resCsvOutInput" readonly placeholder="Default job output folder" style="flex:1;" />
+              <input type="text" class="input-control" id="resCsvOutInput" readonly placeholder="<Output Folder>/output_csv" style="flex:1;" />
               <button type="button" class="btn btn--sm" id="resBrowseCsvOutBtn">Browse</button>
               <button type="button" class="btn btn--sm btn--icon" id="resOpenCsvOutBtn" aria-label="Open export folder">${renderIcon('folderOpen')}</button>
             </div>
@@ -170,8 +194,18 @@ export function mountResultsPage(container, ctx) {
     </div>
   `;
 
-  function getExportDir(state, job) {
-    return customExportDir || job?.output_dir || state.settings?.output_dir || '';
+  function getBaseOutputDir(state, job) {
+    return (job?.output_dir || state.settings?.output_dir || '').trim();
+  }
+
+  function getDisplayExportDir(state, job) {
+    if (customExportDir) {
+      return customExportDir;
+    }
+    if (serverExportDir) {
+      return serverExportDir;
+    }
+    return resolveDefaultCsvOutputDir(getBaseOutputDir(state, job));
   }
 
   function getFilteredAndSortedItems(state) {
@@ -211,15 +245,14 @@ export function mountResultsPage(container, ctx) {
 
   async function refreshExportsOnly(jobId) {
     if (!jobId) {
+      serverExportDir = '';
       store.patchResults({ exports: [] });
       return;
     }
-    const state = store.getState();
-    const job = (state.jobs || []).find((j) => j.id === jobId) || state.activeJob;
-    const outputDir = getExportDir(state, job);
     try {
-      const expRes = await api.getJobExports(jobId, outputDir);
+      const expRes = await api.getJobExports(jobId, customExportDir);
       if (store.getState().results.selectedJobId === jobId || getSelectedJob(store.getState())?.id === jobId) {
+        serverExportDir = expRes?.output_dir || '';
         store.patchResults({ exports: expRes?.files || [] });
       }
     } catch {
@@ -229,24 +262,26 @@ export function mountResultsPage(container, ctx) {
 
   async function loadJobData(jobId) {
     if (!jobId) {
-      store.patchResults({ items: [], total: 0, exports: [] });
+      serverExportDir = '';
+      lastAnchorIndex = -1;
+      store.patchResults({ items: [], total: 0, exports: [], selectedItemIds: [], checkedItemIds: [] });
       return;
     }
-    const state = store.getState();
-    const job = (state.jobs || []).find((j) => j.id === jobId) || state.activeJob;
-    const outputDir = getExportDir(state, job);
     try {
       const [itemsRes, expRes] = await Promise.all([
         api.listJobItems(jobId, { limit: 200, offset: 0 }),
-        api.getJobExports(jobId, outputDir).catch(() => ({ files: [] }))
+        api.getJobExports(jobId, customExportDir).catch(() => ({ files: [], output_dir: '' }))
       ]);
       const items = itemsRes?.items || [];
+      serverExportDir = expRes?.output_dir || '';
+      lastAnchorIndex = -1;
       store.patchResults({
         selectedJobId: jobId,
         items,
         total: itemsRes?.total ?? items.length,
         exports: expRes?.files || [],
-        selectedItemIds: []
+        selectedItemIds: [],
+        checkedItemIds: []
       });
       lastGridRenderKey = '';
       lastCsvTableKey = '';
@@ -294,36 +329,40 @@ export function mountResultsPage(container, ctx) {
     });
   }
 
-  function syncSelectionUi() {
-    const selectedSet = new Set(store.getState().results?.selectedItemIds || []);
+  function syncSelectionUi(state, filtered = getFilteredAndSortedItems(state)) {
+    const activeTab = state.results?.activeTab || 'gallery';
+    const job = getSelectedJob(state);
+    const selectedSet = new Set(state.results?.selectedItemIds || []);
+    const checkedSet = new Set(state.results?.checkedItemIds || []);
+    const filteredIds = filtered.map((it) => it.id);
+    const allFilteredChecked =
+      filteredIds.length > 0 && filteredIds.every((id) => checkedSet.has(id));
+
+    const bar = container.querySelector('#resSelectionBar');
+    const selectAllBtn = container.querySelector('#resSelectAllBtn');
+    const deleteCheckedBtn = container.querySelector('#resDeleteCheckedBtn');
+
+    if (bar) {
+      bar.hidden = activeTab !== 'gallery' || checkedSet.size === 0;
+    }
+    if (selectAllBtn) {
+      selectAllBtn.textContent = allFilteredChecked ? 'Deselect All' : 'Select All';
+    }
+    if (deleteCheckedBtn) {
+      deleteCheckedBtn.disabled = !job || isJobExecuting(job) || checkedSet.size === 0;
+      deleteCheckedBtn.innerHTML = `${renderIcon('trash')}<span>Delete (${checkedSet.size})</span>`;
+    }
+
     container.querySelectorAll('#resGalleryViewHost [data-item-id]').forEach((el) => {
       const id = Number(el.dataset.itemId);
+      const isChecked = checkedSet.has(id);
       el.classList.toggle('is-selected', selectedSet.has(id));
-    });
-  }
-
-  function handleGallerySelection(itemId, idx, filtered, evt) {
-    const current = [...(store.getState().results?.selectedItemIds || [])];
-    if (evt.shiftKey && lastAnchorIndex >= 0 && lastAnchorIndex < filtered.length) {
-      const start = Math.min(lastAnchorIndex, idx);
-      const end = Math.max(lastAnchorIndex, idx);
-      const rangeIds = filtered.slice(start, end + 1).map((it) => it.id);
-      const nextSet = evt.ctrlKey || evt.metaKey ? new Set([...current, ...rangeIds]) : new Set(rangeIds);
-      store.patchResults({ selectedItemIds: [...nextSet], focusItemId: itemId });
-    } else if (evt.ctrlKey || evt.metaKey) {
-      const nextSet = new Set(current);
-      if (nextSet.has(itemId)) {
-        nextSet.delete(itemId);
-      } else {
-        nextSet.add(itemId);
+      el.classList.toggle('is-checked', isChecked);
+      const cb = el.querySelector('[data-row-select]');
+      if (cb) {
+        cb.checked = isChecked;
       }
-      store.patchResults({ selectedItemIds: [...nextSet], focusItemId: itemId });
-      lastAnchorIndex = idx;
-    } else {
-      store.patchResults({ selectedItemIds: [itemId], focusItemId: itemId });
-      lastAnchorIndex = idx;
-    }
-    syncSelectionUi();
+    });
   }
 
   async function saveInlineField(item, fieldName, rawValue) {
@@ -349,6 +388,26 @@ export function mountResultsPage(container, ctx) {
     }
   }
 
+  async function saveInlinePlatformMeta(item, metaKey, nextValue) {
+    const job = getSelectedJob(store.getState());
+    if (isJobExecuting(job)) {
+      showToast('Stop the active job before editing metadata', 'warning');
+      return;
+    }
+    try {
+      const updated = await api.patchAsset(item.id, {
+        platform_meta: { [metaKey]: String(nextValue ?? '').trim() },
+        re_embed_exif: false
+      });
+      applyUpdatedItemToStore(updated);
+      showToast(`Saved ${item.filename || 'item'} to SQLite`, 'success');
+    } catch (err) {
+      showToast(err?.detail || err?.message || 'Failed to update metadata', 'error');
+      lastCsvTableKey = '';
+      renderAll(store.getState());
+    }
+  }
+
   async function runCsvExport() {
     const state = store.getState();
     const job = getSelectedJob(state);
@@ -364,19 +423,28 @@ export function mountResultsPage(container, ctx) {
       showToast('Wait for active job to finish before exporting CSVs', 'warning');
       return;
     }
-    const outputDir = getExportDir(state, job);
+
+    const requestBody = { platforms: selectedPlatforms };
+    if (customExportDir) {
+      requestBody.output_dir = customExportDir;
+    } else if (!(job.output_dir || '').trim() && state.settings?.output_dir) {
+      requestBody.output_dir = resolveDefaultCsvOutputDir(state.settings.output_dir);
+    }
+
     isExporting = true;
     renderCsvPanel(store.getState());
     try {
-      const res = await api.exportJobCsvs(job.id, {
-        output_dir: outputDir,
-        platforms: selectedPlatforms
-      });
+      const res = await api.exportJobCsvs(job.id, requestBody);
       const exportedCount = Object.keys(res?.exported_files || {}).length;
+      if (res?.output_dir) {
+        serverExportDir = res.output_dir;
+      }
       store.patch({ lastCsvExport: res });
       await refreshExportsOnly(job.id);
       if (Array.isArray(res?.failed_platforms) && res.failed_platforms.length > 0) {
         showToast(`Exported ${exportedCount} CSV(s); failed: ${res.failed_platforms.join(', ')}`, 'warning');
+      } else if (exportedCount === 0) {
+        showToast('Skipped CSV export: 0 compatible completed assets for selected platform(s)', 'info');
       } else {
         showToast(`Exported ${exportedCount} platform CSV file(s)`, 'success');
       }
@@ -434,85 +502,78 @@ export function mountResultsPage(container, ctx) {
     }
     host.hidden = false;
 
-    const viewMode = state.results?.viewMode || 'grid';
+    const viewMode = state.results?.viewMode === 'list' ? 'list' : 'grid';
     const focusId = state.results?.focusItemId;
     const renderKey = [
       job?.id || 'none',
       viewMode,
       focusId || 'nofocus',
-      filtered.map((it) => `${it.id}:${it.status}:${it.exif_status}:${it.title || ''}:${(it.keywords || []).length}`).join('|')
+      filtered.map((it) => `${it.id}:${it.status}:${it.exif_status}:${it.size_bytes || 0}:${it.title || ''}:${(it.keywords || []).length}`).join('|')
     ].join('::');
 
     if (renderKey === lastGridRenderKey) {
-      syncSelectionUi();
+      syncSelectionUi(state, filtered);
       return;
     }
     lastGridRenderKey = renderKey;
 
     if (!job) {
       host.innerHTML = `<div class="empty-state" style="margin-top:48px;">No processed jobs yet. Stage media in Workspace to generate metadata.</div>`;
+      syncSelectionUi(state, filtered);
       return;
     }
     if (filtered.length === 0) {
       host.innerHTML = `<div class="empty-state" style="margin-top:48px;">No assets match the current job filters.</div>`;
+      syncSelectionUi(state, filtered);
       return;
     }
 
     const selectedSet = new Set(state.results?.selectedItemIds || []);
+    const checkedSet = new Set(state.results?.checkedItemIds || []);
 
     if (viewMode === 'list') {
       host.innerHTML = `
-        <div style="padding:14px 16px;">
-          <div class="card items-table-card" style="min-height:0;">
-            <div class="items-table-scroll">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th style="width:58px;">Preview</th>
-                    <th>Filename</th>
-                    <th>Title</th>
-                    <th style="width:90px;">Keywords</th>
-                    <th style="width:150px;">Status</th>
-                    <th style="width:90px;">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${filtered
-                    .map((item, idx) => {
-                      const stBadge = normalizeStatusBadge(item.status);
-                      const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
-                      const selectedClass = selectedSet.has(item.id) ? 'is-selected' : '';
-                      const focusedClass = focusId === item.id ? 'is-focused' : '';
-                      return `
-                        <tr class="${selectedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}">
-                          <td>
-                            <div class="studio-thumb" data-res-thumb-id="${item.id}">
-                              ${getMediaPlaceholderIcon(item.media_type)}
-                            </div>
-                          </td>
-                          <td>
-                            <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(item.filename || '')}</div>
-                            <div class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(item.media_type || '')} · ${escapeHtml(formatByteSize(item.size_bytes))}</div>
-                          </td>
-                          <td class="truncate-cell">${escapeHtml(item.title || '-')}</td>
-                          <td class="mono tabular-nums">${Array.isArray(item.keywords) ? item.keywords.length : 0}</td>
-                          <td>
-                            <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                              <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
-                              <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
-                            </div>
-                          </td>
-                          <td>
-                            <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}">Edit</button>
-                          </td>
-                        </tr>
-                      `;
-                    })
-                    .join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        <div class="gallery-grid view-list">
+          ${filtered
+            .map((item, idx) => {
+              const stBadge = normalizeStatusBadge(item.status);
+              const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
+              const kwCount = Array.isArray(item.keywords) ? item.keywords.length : 0;
+              const isSelected = selectedSet.has(item.id);
+              const isChecked = checkedSet.has(item.id);
+              const selectedClass = isSelected ? 'is-selected' : '';
+              const checkedClass = isChecked ? 'is-checked' : '';
+              const focusedClass = focusId === item.id ? 'is-focused' : '';
+              return `
+                <div class="gallery-card rc-clip-card is-list ${selectedClass} ${checkedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}" tabindex="0">
+                  <div class="rc-clip-select-wrap">
+                    <input type="checkbox" class="rj-checkbox" data-row-select="1" data-item-id="${item.id}" aria-label="Select ${escapeHtml(item.filename || 'item')}" ${isChecked ? 'checked' : ''} />
+                  </div>
+                  <div class="gallery-thumb" data-res-thumb-id="${item.id}">
+                    ${getMediaPlaceholderIcon(item.media_type)}
+                  </div>
+                  <div class="rc-clip-card-body">
+                    <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
+                    <div class="rc-clip-card-meta">
+                      <span class="truncate-cell" style="max-width:440px;">${escapeHtml(item.title || item.description || 'No generated title')}</span>
+                    </div>
+                    <div class="rc-clip-card-meta mono">
+                      <span>${escapeHtml(item.media_type || '-')}</span>
+                      <span>·</span>
+                      <span class="tabular-nums">${escapeHtml(formatByteSize(item.size_bytes))}</span>
+                      <span>·</span>
+                      <span class="tabular-nums">${kwCount} kw</span>
+                    </div>
+                  </div>
+                  <div class="rc-clip-card-actions">
+                    <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
+                    <span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>
+                    <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}">Edit</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
         </div>
       `;
     } else {
@@ -523,12 +584,15 @@ export function mountResultsPage(container, ctx) {
               const stBadge = normalizeStatusBadge(item.status);
               const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
               const kwCount = Array.isArray(item.keywords) ? item.keywords.length : 0;
-              const selectedClass = selectedSet.has(item.id) ? 'is-selected' : '';
+              const isSelected = selectedSet.has(item.id);
+              const isChecked = checkedSet.has(item.id);
+              const selectedClass = isSelected ? 'is-selected' : '';
+              const checkedClass = isChecked ? 'is-checked' : '';
               const focusedClass = focusId === item.id ? 'is-focused' : '';
               return `
-                <div class="gallery-card ${selectedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}" tabindex="0">
-                  <div class="rc-clip-select-wrap" aria-hidden="true">
-                    <input type="checkbox" class="rj-checkbox" tabindex="-1" ${selectedSet.has(item.id) ? 'checked' : ''} />
+                <div class="gallery-card rc-clip-card ${selectedClass} ${checkedClass} ${focusedClass}" data-item-id="${item.id}" data-idx="${idx}" tabindex="0">
+                  <div class="rc-clip-select-wrap">
+                    <input type="checkbox" class="rj-checkbox" data-row-select="1" data-item-id="${item.id}" aria-label="Select ${escapeHtml(item.filename || 'item')}" ${isChecked ? 'checked' : ''} />
                   </div>
                   <div class="gallery-thumb" data-res-thumb-id="${item.id}">
                     ${getMediaPlaceholderIcon(item.media_type)}
@@ -550,17 +614,127 @@ export function mountResultsPage(container, ctx) {
     }
 
     host.querySelectorAll('[data-item-id]').forEach((el) => {
+      if (el.tagName === 'INPUT') {
+        return;
+      }
       const itemId = Number(el.dataset.itemId);
       const idx = Number(el.dataset.idx);
       const item = filtered[idx];
+      const checkbox = el.querySelector('[data-row-select]');
+      const selectWrap = el.querySelector('.rc-clip-select-wrap');
+
+      selectWrap?.addEventListener('click', (evt) => {
+        if (evt.target !== checkbox) {
+          evt.stopPropagation();
+          checkbox?.click();
+        }
+      });
+
+      checkbox?.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        const currentChecked = new Set(store.getState().results?.checkedItemIds || []);
+        if (evt.shiftKey && lastAnchorIndex >= 0 && lastAnchorIndex < filtered.length) {
+          const start = Math.min(lastAnchorIndex, idx);
+          const end = Math.max(lastAnchorIndex, idx);
+          for (let i = start; i <= end; i += 1) {
+            const target = filtered[i];
+            if (target?.id !== undefined) {
+              currentChecked.add(target.id);
+            }
+          }
+        } else if (currentChecked.has(itemId)) {
+          currentChecked.delete(itemId);
+        } else {
+          currentChecked.add(itemId);
+        }
+        lastAnchorIndex = idx;
+        store.patchResults({
+          checkedItemIds: Array.from(currentChecked),
+          selectedItemIds: []
+        });
+      });
+
       el.addEventListener('click', (evt) => {
-        if (evt.target.closest('[data-edit-item-id]')) {
+        if (evt.target?.closest?.('[data-edit-item-id], [data-row-select], .rc-clip-select-wrap')) {
           return;
         }
-        handleGallerySelection(itemId, idx, filtered, evt);
+        const resState = store.getState().results || {};
+        const currentSelected = new Set(resState.selectedItemIds || []);
+        const currentChecked = new Set(resState.checkedItemIds || []);
+
+        if (evt.shiftKey) {
+          let anchor = lastAnchorIndex;
+          if (anchor < 0) {
+            const activeId = resState.selectedItemIds?.[0];
+            anchor = activeId !== undefined ? filtered.findIndex((it) => it.id === activeId) : -1;
+          }
+          if (anchor < 0) {
+            anchor = idx;
+          }
+          const start = Math.min(anchor, idx);
+          const end = Math.max(anchor, idx);
+          for (let i = start; i <= end; i += 1) {
+            const target = filtered[i];
+            if (target?.id !== undefined) {
+              currentChecked.add(target.id);
+            }
+          }
+          lastAnchorIndex = idx;
+          store.patchResults({
+            checkedItemIds: Array.from(currentChecked),
+            selectedItemIds: [],
+            focusItemId: itemId
+          });
+          return;
+        }
+
+        if (evt.ctrlKey || evt.metaKey) {
+          const nextChecked = new Set(currentChecked);
+          for (const prevId of currentSelected) {
+            if (prevId !== itemId) {
+              nextChecked.add(prevId);
+            }
+          }
+          if (nextChecked.has(itemId)) {
+            nextChecked.delete(itemId);
+          } else {
+            nextChecked.add(itemId);
+          }
+          lastAnchorIndex = idx;
+          store.patchResults({
+            checkedItemIds: Array.from(nextChecked),
+            selectedItemIds: [],
+            focusItemId: itemId
+          });
+          return;
+        }
+
+        if (currentChecked.size > 0) {
+          if (currentChecked.has(itemId)) {
+            currentChecked.delete(itemId);
+          } else {
+            currentChecked.add(itemId);
+          }
+          lastAnchorIndex = idx;
+          store.patchResults({
+            checkedItemIds: Array.from(currentChecked),
+            selectedItemIds: [],
+            focusItemId: itemId
+          });
+          return;
+        }
+
+        if (currentSelected.size === 1 && currentSelected.has(itemId)) {
+          lastAnchorIndex = -1;
+          store.patchResults({ selectedItemIds: [], checkedItemIds: [] });
+        } else {
+          lastAnchorIndex = idx;
+          store.patchResults({ selectedItemIds: [itemId], checkedItemIds: [], focusItemId: itemId });
+        }
       });
+
       el.addEventListener('dblclick', (evt) => {
-        if (evt.target.closest('button')) {
+        if (evt.target?.closest?.('button, [data-row-select], .rc-clip-select-wrap')) {
           return;
         }
         openEditorModalForItem(item);
@@ -577,13 +751,14 @@ export function mountResultsPage(container, ctx) {
     });
 
     if (focusId && scrolledFocusId !== focusId) {
-      const focusedEl = host.querySelector(`[data-item-id="${focusId}"]`);
+      const focusedEl = host.querySelector(`.rc-clip-card[data-item-id="${focusId}"]`);
       if (focusedEl && typeof focusedEl.scrollIntoView === 'function') {
         scrolledFocusId = focusId;
         focusedEl.scrollIntoView({ block: 'nearest' });
       }
     }
 
+    syncSelectionUi(state, filtered);
     hydrateGalleryThumbnails(filtered, viewMode === 'grid' ? 320 : 120);
   }
 
@@ -599,17 +774,29 @@ export function mountResultsPage(container, ctx) {
     csvHost.hidden = false;
 
     const platformId = state.results?.csvPlatform || 'adobe_stock';
-    const cols = getPlatformColumns(platformId);
+    const headers = getPlatformTableHeaders(platformId);
+    const compatibleRows = filtered.filter((it) =>
+      isExtensionSupportedForPlatform(platformId, getItemExtSource(it))
+    );
+
     const countPill = container.querySelector('#resCsvItemCount');
     if (countPill) {
-      countPill.textContent = `${filtered.length} items`;
+      countPill.textContent = `${compatibleRows.length} / ${filtered.length} compatible`;
+      countPill.className = `badge tabular-nums ${
+        filtered.length > 0 && compatibleRows.length === 0 ? 'badge--amber' : ''
+      }`.trim();
     }
 
     const tableKey = [
       job?.id || 'none',
       platformId,
       state.settings?.country_123rf || 'ID',
-      filtered.map((it) => `${it.id}:${it.title || ''}:${it.description || ''}:${(it.keywords || []).join(',')}:${it.adobe_category_id || ''}:${it.shutterstock_category || ''}`).join('|')
+      compatibleRows
+        .map(
+          (it) =>
+            `${it.id}:${it.title || ''}:${it.description || ''}:${(it.keywords || []).join(',')}:${it.adobe_category_id || ''}:${it.shutterstock_category || ''}:${JSON.stringify(it.platform_meta || {})}`
+        )
+        .join('|')
     ].join('::');
 
     if (tableKey === lastCsvTableKey) {
@@ -623,65 +810,127 @@ export function mountResultsPage(container, ctx) {
       return;
     }
 
-    thead.innerHTML = `
-      <tr>
-        <th style="width:160px;">Filename</th>
-        ${cols.showTitle ? '<th>Title</th>' : ''}
-        ${cols.showDesc ? '<th>Description</th>' : ''}
-        ${cols.showKeywords ? '<th>Keywords</th>' : ''}
-        <th style="width:130px;">${escapeHtml(cols.catLabel)}</th>
-        <th style="width:74px;">Studio</th>
-      </tr>
-    `;
+    thead.innerHTML = `<tr>${headers.map((label) => `<th>${escapeHtml(label)}</th>`).join('')}</tr>`;
 
-    if (!job || filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state">No rows available for CSV preview.</div></td></tr>`;
+    if (!job || compatibleRows.length === 0) {
+      const emptyMsg = !job
+        ? 'No persisted job selected.'
+        : filtered.length === 0
+          ? 'No rows match the current filter.'
+          : `0 compatible assets for ${EXPORT_PLATFORMS.find((p) => p.id === platformId)?.label || platformId}.`;
+      tbody.innerHTML = `<tr><td colspan="${headers.length}"><div class="empty-state">${escapeHtml(emptyMsg)}</div></td></tr>`;
       return;
     }
 
     const jobLocked = isJobExecuting(job);
+    const disabledAttr = jobLocked ? 'disabled' : '';
 
-    tbody.innerHTML = filtered
+    const buildToggleBtn = (itemId, metaKey, currentVal) => {
+      const val = currentVal === 'yes' ? 'yes' : 'no';
+      const nextVal = val === 'yes' ? 'no' : 'yes';
+      return `<button type="button" class="csv-pill-btn ${val === 'yes' ? 'is-accent' : ''}" data-csv-meta-toggle="${metaKey}" data-item-id="${itemId}" data-next-val="${nextVal}" ${disabledAttr}>${escapeHtml(val)}</button>`;
+    };
+
+    const buildCycleBtn = (itemId, metaKey, currentVal, options) => {
+      const idx = Math.max(0, options.indexOf(currentVal));
+      const nextVal = options[(idx + 1) % options.length];
+      return `<button type="button" class="csv-pill-btn" data-csv-meta-toggle="${metaKey}" data-item-id="${itemId}" data-next-val="${escapeHtml(nextVal)}" ${disabledAttr}>${escapeHtml(currentVal)}</button>`;
+    };
+
+    const buildFilenameCell = (displayName, item) => `
+      <td>
+        <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(displayName)}</div>
+        <div class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(item.media_type || '')}</div>
+      </td>
+    `;
+
+    const buildActionCell = (itemId) => `
+      <td>
+        <button type="button" class="btn btn--sm" data-csv-open-modal="${itemId}">Edit</button>
+      </td>
+    `;
+
+    tbody.innerHTML = compatibleRows
       .map((item) => {
         const kwText = Array.isArray(item.keywords) ? item.keywords.join(', ') : item.keywords_text || '';
-        let catCellHtml = '';
-        if (cols.catField === 'adobe_category_id') {
-          catCellHtml = `<input type="text" class="csv-cell-input mono" data-csv-field="adobe_category_id" data-item-id="${item.id}" value="${escapeHtml(item.adobe_category_id || '')}" placeholder="1..21" ${jobLocked ? 'disabled' : ''} />`;
-        } else if (cols.catField === 'shutterstock_category') {
-          catCellHtml = `<input type="text" class="csv-cell-input" data-csv-field="shutterstock_category" data-item-id="${item.id}" value="${escapeHtml(item.shutterstock_category || '')}" placeholder="Category" ${jobLocked ? 'disabled' : ''} />`;
-        } else if (cols.catField === 'country_123rf') {
-          catCellHtml = `<span class="badge badge--neutral mono">${escapeHtml(state.settings?.country_123rf || 'ID')}</span>`;
-        } else if (cols.catField === 'license_vecteezy') {
-          catCellHtml = `<span class="badge badge--neutral">Pro</span>`;
-        } else {
-          catCellHtml = `<span class="badge badge--neutral">Editorial/AI</span>`;
+        const meta = resolveItemPlatformMeta(item, state.settings);
+
+        if (platformId === 'shutterstock') {
+          return `
+            <tr data-csv-row-id="${item.id}">
+              ${buildFilenameCell(item.filename || '', item)}
+              <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="shutterstock_category" data-item-id="${item.id}" value="${escapeHtml(item.shutterstock_category || '')}" placeholder="Category" ${disabledAttr} /></td>
+              <td>${buildToggleBtn(item.id, 'shutterstock_editorial', meta.shutterstock_editorial)}</td>
+              <td>${buildToggleBtn(item.id, 'shutterstock_mature', meta.shutterstock_mature)}</td>
+              <td>${buildToggleBtn(item.id, 'shutterstock_illustration', meta.shutterstock_illustration)}</td>
+              ${buildActionCell(item.id)}
+            </tr>
+          `;
+        }
+
+        if (platformId === '123rf') {
+          return `
+            <tr data-csv-row-id="${item.id}">
+              ${buildFilenameCell(item.filename || '', item)}
+              <td><span class="field-hint mono">""</span></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td><span class="badge badge--neutral mono">${escapeHtml(meta.country_123rf)}</span></td>
+              ${buildActionCell(item.id)}
+            </tr>
+          `;
+        }
+
+        if (platformId === 'vecteezy') {
+          return `
+            <tr data-csv-row-id="${item.id}">
+              ${buildFilenameCell(item.filename || '', item)}
+              <td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td>${buildCycleBtn(item.id, 'vecteezy_license', meta.vecteezy_license, VECTEEZY_LICENSES)}</td>
+              ${buildActionCell(item.id)}
+            </tr>
+          `;
+        }
+
+        if (platformId === 'depositphotos') {
+          return `
+            <tr data-csv-row-id="${item.id}">
+              ${buildFilenameCell(item.filename || '', item)}
+              <td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td>${buildToggleBtn(item.id, 'depositphotos_nudity', meta.depositphotos_nudity)}</td>
+              <td>${buildToggleBtn(item.id, 'depositphotos_editorial', meta.depositphotos_editorial)}</td>
+              ${buildActionCell(item.id)}
+            </tr>
+          `;
+        }
+
+        if (platformId === 'miricanvas') {
+          const stemName = stripFileExtension(item.filename || '');
+          return `
+            <tr data-csv-row-id="${item.id}">
+              ${buildFilenameCell(stemName, item)}
+              <td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
+              <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td>${buildCycleBtn(item.id, 'miricanvas_tier', meta.miricanvas_tier, ['Premium', 'Standard'])}</td>
+              <td><span class="badge badge--neutral">${escapeHtml(meta.miricanvas_content_type)}</span></td>
+              ${buildActionCell(item.id)}
+            </tr>
+          `;
         }
 
         return `
           <tr data-csv-row-id="${item.id}">
-            <td>
-              <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(item.filename || '')}</div>
-              <div class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(item.media_type || '')}</div>
-            </td>
-            ${
-              cols.showTitle
-                ? `<td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${jobLocked ? 'disabled' : ''} /></td>`
-                : ''
-            }
-            ${
-              cols.showDesc
-                ? `<td><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${jobLocked ? 'disabled' : ''} /></td>`
-                : ''
-            }
-            ${
-              cols.showKeywords
-                ? `<td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${jobLocked ? 'disabled' : ''} /></td>`
-                : ''
-            }
-            <td>${catCellHtml}</td>
-            <td>
-              <button type="button" class="btn btn--sm" data-csv-open-modal="${item.id}">Edit</button>
-            </td>
+            ${buildFilenameCell(item.filename || '', item)}
+            <td><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
+            <td><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+            <td><input type="text" class="csv-cell-input mono" data-csv-field="adobe_category_id" data-item-id="${item.id}" value="${escapeHtml(item.adobe_category_id || '')}" placeholder="1..21" ${disabledAttr} /></td>
+            <td><input type="text" class="csv-cell-input" data-csv-meta-key="adobe_releases" data-item-id="${item.id}" value="${escapeHtml(meta.adobe_releases)}" placeholder="Optional" ${disabledAttr} /></td>
+            ${buildActionCell(item.id)}
           </tr>
         `;
       })
@@ -703,6 +952,34 @@ export function mountResultsPage(container, ctx) {
       });
     });
 
+    tbody.querySelectorAll('[data-csv-meta-key]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const itemId = Number(input.dataset.itemId);
+        const metaKey = input.dataset.csvMetaKey;
+        const item = (store.getState().results?.items || []).find((it) => it.id === itemId);
+        if (item && metaKey) {
+          void saveInlinePlatformMeta(item, metaKey, input.value);
+        }
+      });
+      input.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Enter') {
+          input.blur();
+        }
+      });
+    });
+
+    tbody.querySelectorAll('[data-csv-meta-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const itemId = Number(btn.dataset.itemId);
+        const metaKey = btn.dataset.csvMetaToggle;
+        const nextVal = btn.dataset.nextVal || '';
+        const item = (store.getState().results?.items || []).find((it) => it.id === itemId);
+        if (item && metaKey) {
+          void saveInlinePlatformMeta(item, metaKey, nextVal);
+        }
+      });
+    });
+
     tbody.querySelectorAll('[data-csv-open-modal]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const itemId = Number(btn.dataset.csvOpenModal);
@@ -717,14 +994,17 @@ export function mountResultsPage(container, ctx) {
     const outInput = container.querySelector('#resCsvOutInput');
     const exportBtn = container.querySelector('#resExportCsvBtn');
     const job = getSelectedJob(state);
-    const exportDir = getExportDir(state, job);
+    const displayExportDir = getDisplayExportDir(state, job);
 
     if (outInput) {
-      outInput.value = exportDir;
+      outInput.value = displayExportDir;
     }
 
     const selectedPlatforms = new Set(state.results?.selectedPlatforms || state.settings?.csv_export_platforms || []);
     const exportsMap = new Map((state.results?.exports || []).map((f) => [f.platform, f]));
+    const allItems = state.results?.items || [];
+    const completedItems = allItems.filter((it) => String(it.status || '').toLowerCase() === 'completed');
+
     const summaryPlat = container.querySelector('#resSelectedPlatSummary');
     if (summaryPlat) {
       summaryPlat.textContent = `Selected: ${selectedPlatforms.size} / ${EXPORT_PLATFORMS.length} platforms synced`;
@@ -734,12 +1014,31 @@ export function mountResultsPage(container, ctx) {
       listHost.innerHTML = EXPORT_PLATFORMS.map((plat) => {
         const active = selectedPlatforms.has(plat.id);
         const fileStatus = exportsMap.get(plat.id);
+        const localCompatCount = completedItems.filter((it) =>
+          isExtensionSupportedForPlatform(plat.id, getItemExtSource(it))
+        ).length;
+        const compatibleCount =
+          typeof fileStatus?.compatible_count === 'number'
+            ? fileStatus.compatible_count
+            : localCompatCount;
+        const totalCompleted =
+          typeof fileStatus?.total_completed === 'number'
+            ? fileStatus.total_completed
+            : completedItems.length;
+
         let statusPill = `<span class="badge badge--neutral">Not Exported</span>`;
-        if (fileStatus?.needs_reexport) {
+        if (job && compatibleCount === 0) {
+          statusPill = `<span class="badge badge--neutral">0 compatible</span>`;
+        } else if (fileStatus?.needs_reexport) {
           statusPill = `<span class="badge badge--amber">Needs Re-export</span>`;
         } else if (fileStatus?.exists) {
           statusPill = `<span class="badge badge--green tabular-nums">${escapeHtml(formatByteSize(fileStatus.size_bytes))}</span>`;
         }
+
+        const compatSub =
+          job && totalCompleted > 0
+            ? ` · ${compatibleCount}/${totalCompleted} compatible`
+            : '';
 
         return `
           <div class="platform-toggle-card ${active ? 'is-active' : ''}" data-platform-card="${plat.id}">
@@ -747,7 +1046,7 @@ export function mountResultsPage(container, ctx) {
               <input type="checkbox" class="rj-checkbox" data-platform-check="${plat.id}" ${active ? 'checked' : ''} />
               <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
                 <span style="font-size:12px;font-weight:600;color:inherit;">${escapeHtml(plat.label)}</span>
-                <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(plat.filename)}</span>
+                <span class="mono tabular-nums" style="font-size:10.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plat.filename)}${escapeHtml(compatSub)}</span>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -823,6 +1122,8 @@ export function mountResultsPage(container, ctx) {
     const sortHost = container.querySelector('#resSortHost');
     const viewModeHost = container.querySelector('#resViewModeHost');
     const deleteJobBtn = container.querySelector('#resDeleteJobBtn');
+    const viewMode = state.results?.viewMode === 'list' ? 'list' : 'grid';
+
     if (statusHost) {
       statusHost.hidden = activeTab !== 'gallery';
     }
@@ -839,6 +1140,9 @@ export function mountResultsPage(container, ctx) {
       deleteJobBtn.hidden = activeTab !== 'gallery';
       deleteJobBtn.disabled = !job || isJobExecuting(job);
     }
+
+    container.querySelector('#resViewGridBtn')?.classList.toggle('is-active', viewMode === 'grid');
+    container.querySelector('#resViewListBtn')?.classList.toggle('is-active', viewMode === 'list');
 
     const exports = state.results?.exports || [];
     const dirtyCount = exports.filter((f) => f.needs_reexport).length;
@@ -857,13 +1161,12 @@ export function mountResultsPage(container, ctx) {
 
     const totalItems = (state.results?.items || []).length;
     const exifEmbeddedCount = (state.results?.items || []).filter((it) => it.exif_status === 'exif_ok').length;
-    const selectedCount = (state.results?.selectedItemIds || []).length;
 
     if (summaryEl) {
       if (!job) {
         summaryEl.textContent = 'No persisted job selected';
       } else {
-        summaryEl.textContent = `Job #${job.id} · Showing ${filtered.length} / ${totalItems} items · ${exifEmbeddedCount} EXIF embedded${selectedCount > 0 ? ` · ${selectedCount} selected` : ''}`;
+        summaryEl.textContent = `Job #${job.id} · Showing ${filtered.length} / ${totalItems} items · ${exifEmbeddedCount} EXIF embedded`;
       }
     }
 
@@ -892,28 +1195,7 @@ export function mountResultsPage(container, ctx) {
     }
 
     if (actionsEl) {
-      if (activeTab === 'gallery') {
-        const singleSelected =
-          selectedCount === 1
-            ? (state.results?.items || []).find((it) => it.id === state.results.selectedItemIds[0])
-            : null;
-        actionsEl.innerHTML = `
-          ${
-            singleSelected
-              ? `<button type="button" class="btn btn--sm" id="resFooterEditBtn">${renderIcon('sliders')}<span>Edit Item</span></button>`
-              : ''
-          }
-          <button type="button" class="btn rj-btn-primary btn--sm" id="resFooterGoCsvBtn">
-            ${renderIcon('table')}<span>CSV &amp; Export</span>
-          </button>
-        `;
-        actionsEl.querySelector('#resFooterEditBtn')?.addEventListener('click', () => {
-          openEditorModalForItem(singleSelected);
-        });
-        actionsEl.querySelector('#resFooterGoCsvBtn')?.addEventListener('click', () => {
-          store.patchResults({ activeTab: 'csv' });
-        });
-      } else {
+      if (activeTab === 'csv') {
         const selectedPlats = new Set(state.results?.selectedPlatforms || state.settings?.csv_export_platforms || []);
         const disabledAttr = isExporting || !job || selectedPlats.size === 0 || isJobExecuting(job) ? 'disabled' : '';
         actionsEl.innerHTML = `
@@ -924,6 +1206,8 @@ export function mountResultsPage(container, ctx) {
         actionsEl.querySelector('#resExportCsvBtn')?.addEventListener('click', () => {
           void runCsvExport();
         });
+      } else {
+        actionsEl.innerHTML = '';
       }
     }
   }
@@ -938,7 +1222,8 @@ export function mountResultsPage(container, ctx) {
       const id = Number(nextVal);
       if (id) {
         customExportDir = '';
-        store.patchResults({ selectedJobId: id, focusItemId: null });
+        serverExportDir = '';
+        store.patchResults({ selectedJobId: id, focusItemId: null, selectedItemIds: [], checkedItemIds: [] });
       }
     }
   });
@@ -992,19 +1277,6 @@ export function mountResultsPage(container, ctx) {
   });
   cleanupFns.push(() => sortSelect.destroy());
 
-  const viewModeSeg = mountSegmentedControl(container.querySelector('#resViewModeHost'), {
-    id: 'resViewModeSeg',
-    items: [
-      { value: 'grid', label: 'Grid' },
-      { value: 'list', label: 'List' }
-    ],
-    value: store.getState().results?.viewMode || 'grid',
-    onChange: (nextMode) => {
-      store.patchResults({ viewMode: nextMode });
-    }
-  });
-  cleanupFns.push(() => viewModeSeg.destroy());
-
   const csvPlatformSelect = new CustomSelect(container.querySelector('#resCsvPlatformHost'), {
     id: 'resCsvPlatformSelect',
     items: EXPORT_PLATFORMS.map((p) => ({ value: p.id, label: p.label })),
@@ -1014,6 +1286,13 @@ export function mountResultsPage(container, ctx) {
     }
   });
   cleanupFns.push(() => csvPlatformSelect.destroy());
+
+  container.querySelector('#resViewGridBtn')?.addEventListener('click', () => {
+    store.patchResults({ viewMode: 'grid' });
+  });
+  container.querySelector('#resViewListBtn')?.addEventListener('click', () => {
+    store.patchResults({ viewMode: 'list' });
+  });
 
   container.querySelector('#resTabGalleryBtn')?.addEventListener('click', () => {
     store.patchResults({ activeTab: 'gallery' });
@@ -1029,27 +1308,129 @@ export function mountResultsPage(container, ctx) {
     store.patchResults({ filters });
   });
 
-  container.querySelector('#resRefreshBtn')?.addEventListener('click', async () => {
-    await refreshAll();
-    const job = getSelectedJob(store.getState());
-    if (job) {
-      await loadJobData(job.id);
+  container.querySelector('#resSelectAllBtn')?.addEventListener('click', () => {
+    const state = store.getState();
+    const filtered = getFilteredAndSortedItems(state);
+    const filteredIds = filtered.map((it) => it.id);
+    const checkedSet = new Set(state.results?.checkedItemIds || []);
+    const allChecked =
+      filteredIds.length > 0 && filteredIds.every((id) => checkedSet.has(id));
+    lastAnchorIndex = -1;
+    store.patchResults({
+      checkedItemIds: allChecked ? [] : filteredIds,
+      selectedItemIds: []
+    });
+  });
+
+  container.querySelector('#resClearSelectionBtn')?.addEventListener('click', () => {
+    lastAnchorIndex = -1;
+    store.patchResults({ selectedItemIds: [], checkedItemIds: [] });
+  });
+
+  container.querySelector('#resDeleteCheckedBtn')?.addEventListener('click', () => {
+    const state = store.getState();
+    const job = getSelectedJob(state);
+    const checkedIds = [...(state.results?.checkedItemIds || [])].filter((id) => id !== undefined && id !== null);
+    if (!job || isJobExecuting(job) || checkedIds.length === 0) {
+      return;
     }
+
+    openConfirmDialog({
+      title: `Delete ${checkedIds.length} Item(s)?`,
+      message: 'This deletes the selected item rows from SQLite history and marks existing CSVs as Needs Re-export. Source and output media files on disk remain untouched.',
+      tone: 'danger',
+      confirmLabel: `Delete (${checkedIds.length})`,
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        let deletedSet = new Set();
+        let updatedJobs = [];
+
+        if (checkedIds.length === 1 && typeof api.deleteAsset === 'function') {
+          const res = await api.deleteAsset(checkedIds[0]);
+          if (res?.deleted !== false) {
+            deletedSet.add(res?.item_id ?? checkedIds[0]);
+          }
+          if (res?.job) {
+            updatedJobs.push(res.job);
+          }
+        } else if (typeof api.bulkDeleteAssets === 'function') {
+          const res = await api.bulkDeleteAssets(checkedIds);
+          for (const id of res?.deleted_ids || checkedIds) {
+            deletedSet.add(id);
+          }
+          if (Array.isArray(res?.updated_jobs)) {
+            updatedJobs = res.updated_jobs;
+          }
+        } else if (typeof api.deleteAsset === 'function') {
+          for (const id of checkedIds) {
+            const res = await api.deleteAsset(id);
+            if (res?.deleted !== false) {
+              deletedSet.add(res?.item_id ?? id);
+            }
+            if (res?.job) {
+              updatedJobs = [res.job];
+            }
+          }
+        }
+
+        if (deletedSet.size === 0) {
+          deletedSet = new Set(checkedIds);
+        }
+
+        const cur = store.getState();
+        const remainingItems = (cur.results?.items || []).filter((it) => !deletedSet.has(it.id));
+        const updatedById = new Map(updatedJobs.map((j) => [j.id, j]));
+        const nextJobs = (cur.jobs || []).map((j) => updatedById.get(j.id) || j);
+        const nextFocus = deletedSet.has(cur.results?.focusItemId) ? null : cur.results?.focusItemId ?? null;
+
+        lastAnchorIndex = -1;
+        lastGridRenderKey = '';
+        lastCsvTableKey = '';
+
+        store.patch({ jobs: nextJobs });
+        store.patchResults({
+          items: remainingItems,
+          total: remainingItems.length,
+          selectedItemIds: [],
+          checkedItemIds: [],
+          focusItemId: nextFocus
+        });
+
+        if (cur.activeJob && updatedById.has(cur.activeJob.id)) {
+          const nextActiveItems = (cur.activeItems || []).filter((it) => !deletedSet.has(it.id));
+          store.setActiveJob(updatedById.get(cur.activeJob.id), nextActiveItems);
+        }
+
+        await refreshExportsOnly(job.id);
+        showToast(`Deleted ${deletedSet.size} item(s) from Job #${job.id}`, 'success');
+      }
+    });
   });
 
   container.querySelector('#resOpenOutBtn')?.addEventListener('click', () => {
     const state = store.getState();
-    const dir = getExportDir(state, getSelectedJob(state));
+    const dir = getBaseOutputDir(state, getSelectedJob(state));
     if (dir && window.rjMeta?.openPath) {
       void window.rjMeta.openPath(dir);
     }
   });
 
-  container.querySelector('#resOpenCsvOutBtn')?.addEventListener('click', () => {
+  container.querySelector('#resOpenCsvOutBtn')?.addEventListener('click', async () => {
     const state = store.getState();
-    const dir = getExportDir(state, getSelectedJob(state));
-    if (dir && window.rjMeta?.openPath) {
-      void window.rjMeta.openPath(dir);
+    const job = getSelectedJob(state);
+    const csvDir = getDisplayExportDir(state, job);
+    const fallbackDir = getBaseOutputDir(state, job);
+    if (!window.rjMeta?.openPath) {
+      return;
+    }
+    if (csvDir) {
+      const opened = await window.rjMeta.openPath(csvDir).catch(() => false);
+      if (opened !== false || !fallbackDir || fallbackDir === csvDir) {
+        return;
+      }
+    }
+    if (fallbackDir) {
+      void window.rjMeta.openPath(fallbackDir);
     }
   });
 
@@ -1084,8 +1465,19 @@ export function mountResultsPage(container, ctx) {
         const cur = store.getState();
         const remaining = (cur.jobs || []).filter((j) => j.id !== job.id);
         const nextId = remaining[0]?.id || null;
+        customExportDir = '';
+        serverExportDir = '';
+        lastAnchorIndex = -1;
         store.patch({ jobs: remaining });
-        store.patchResults({ selectedJobId: nextId, items: [], total: 0, exports: [], focusItemId: null });
+        store.patchResults({
+          selectedJobId: nextId,
+          items: [],
+          total: 0,
+          exports: [],
+          focusItemId: null,
+          selectedItemIds: [],
+          checkedItemIds: []
+        });
         lastLoadedJobId = null;
         if (nextId) {
           await loadJobData(nextId);
@@ -1130,13 +1522,13 @@ export function mountResultsPage(container, ctx) {
     }
 
     csvPlatformSelect.setValue(state.results?.csvPlatform || 'adobe_stock', true);
-    viewModeSeg.setValue(state.results?.viewMode || 'grid', true);
 
     const filtered = getFilteredAndSortedItems(state);
     renderGalleryView(state, job, filtered);
     renderCsvTable(state, job, filtered);
     renderCsvPanel(state);
     renderFooterAndTopbar(state, job, filtered);
+    syncSelectionUi(state, filtered);
   }
 
   const unsub = store.subscribe(renderAll);

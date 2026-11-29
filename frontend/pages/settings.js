@@ -59,23 +59,6 @@ export function mountSettingsPage(container, ctx) {
                   </div>
                   <div class="rc-settings-row-control" style="width:140px;" id="setJpegQualityHost"></div>
                 </div>
-
-                <div class="rc-settings-row">
-                  <div class="rc-settings-row-info">
-                    <label class="rc-settings-row-label" for="setCountry123rfInput">123RF Country Code</label>
-                    <span class="rc-settings-row-desc">ISO 3166-1 alpha-2 country column written in 123RF CSV exports</span>
-                  </div>
-                  <div class="rc-settings-row-control" style="width:140px;">
-                    <input
-                      type="text"
-                      class="input-control"
-                      id="setCountry123rfInput"
-                      maxlength="4"
-                      placeholder="ID"
-                      style="text-align:center;font-weight:600;"
-                    />
-                  </div>
-                </div>
               </div>
             </section>
 
@@ -374,16 +357,6 @@ export function mountSettingsPage(container, ctx) {
   });
   cleanupFns.push(() => jpegQualityStepper.destroy());
 
-  const countryInput = container.querySelector('#setCountry123rfInput');
-  countryInput.value = store.getState().settings?.country_123rf || 'ID';
-  countryInput.addEventListener('input', () => {
-    const clean = countryInput.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-    countryInput.value = clean;
-    if (autosave) {
-      void autosave.queuePatch({ country_123rf: clean || 'ID' });
-    }
-  });
-
   container.querySelector('#setTabVisionBtn')?.addEventListener('click', () => setTab('vision'));
   container.querySelector('#setTabToolsBtn')?.addEventListener('click', () => setTab('tools'));
 
@@ -453,9 +426,6 @@ export function mountSettingsPage(container, ctx) {
     container.querySelector('#setToolsPane').hidden = activeTab !== 'tools';
 
     const settings = state.settings || {};
-    if (document.activeElement !== countryInput) {
-      countryInput.value = settings.country_123rf || 'ID';
-    }
     maxEdgeStepper.setValue(settings.vision_max_edge_px ?? 1024);
     jpegQualityStepper.setValue(settings.vision_jpeg_quality ?? 82);
 

@@ -365,6 +365,134 @@ export function detectMiriCanvasContentType(extensionOrFilename) {
   return 'None';
 }
 
+export function stripFileExtension(filename) {
+  const base = String(filename || '').trim().split(/[\\/]/).pop() || '';
+  const dotIdx = base.lastIndexOf('.');
+  return dotIdx > 0 ? base.slice(0, dotIdx) : base;
+}
+
+export function resolveDefaultCsvOutputDir(baseDir) {
+  const raw = String(baseDir || '').trim().replace(/[\\/]+$/, '');
+  if (!raw) {
+    return '';
+  }
+  const parts = raw.split(/[\\/]/).filter(Boolean);
+  const last = parts[parts.length - 1] || '';
+  if (last.toLowerCase() === 'output_csv') {
+    return raw;
+  }
+  const sep = raw.includes('\\') ? '\\' : '/';
+  return `${raw}${sep}output_csv`;
+}
+
+function readMetaValue(meta, ...keys) {
+  if (!meta || typeof meta !== 'object') {
+    return undefined;
+  }
+  const lowered = new Map();
+  for (const [k, v] of Object.entries(meta)) {
+    const cleanKey = String(k || '').trim().toLowerCase();
+    if (cleanKey && v !== undefined && v !== null) {
+      lowered.set(cleanKey, String(v).trim());
+    }
+  }
+  for (const key of keys) {
+    const hit = lowered.get(String(key).toLowerCase());
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
+  return undefined;
+}
+
+function normalizeYesNo(raw, fallback = 'no') {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  if (!clean) {
+    return fallback;
+  }
+  if (clean === 'yes' || clean === 'y' || clean === 'true' || clean === '1') {
+    return 'yes';
+  }
+  if (clean === 'no' || clean === 'n' || clean === 'false' || clean === '0') {
+    return 'no';
+  }
+  return fallback;
+}
+
+export function resolveItemPlatformMeta(item = {}, settings = {}) {
+  const meta = item?.platform_meta && typeof item.platform_meta === 'object' ? item.platform_meta : {};
+  const ext = extractFileExtension(item?.extension || item?.filename || item?.output_path || item?.source_path || '');
+  const isVector = String(item?.media_type || '').toLowerCase() === 'vector' || ext === '.svg' || ext === '.eps' || ext === '.ai';
+
+  const adobeReleases = String(
+    readMetaValue(meta, 'adobe_releases', 'releases_adobe_stock', 'adobe_stock_releases', 'releases') ?? ''
+  ).trim();
+
+  const ssEditorial = normalizeYesNo(
+    readMetaValue(meta, 'shutterstock_editorial', 'editorial_shutterstock'),
+    'no'
+  );
+  const ssMature = normalizeYesNo(
+    readMetaValue(
+      meta,
+      'shutterstock_mature',
+      'shutterstock_mature_content',
+      'mature_content_shutterstock',
+      'mature_shutterstock'
+    ),
+    'no'
+  );
+  const ssIllustration = normalizeYesNo(
+    readMetaValue(meta, 'shutterstock_illustration', 'illustration_shutterstock'),
+    isVector ? 'yes' : 'no'
+  );
+
+  const rawCountry = String(
+    readMetaValue(meta, 'country_123rf', '123rf_country') || settings?.country_123rf || 'ID'
+  ).trim().toUpperCase();
+  const country123rf = rawCountry || 'ID';
+
+  const rawLicense = String(
+    readMetaValue(meta, 'vecteezy_license', 'license_vecteezy') || 'pro'
+  ).trim().toLowerCase();
+  const vecteezyLicense = VECTEEZY_LICENSES.includes(rawLicense) ? rawLicense : 'pro';
+
+  const dpNudity = normalizeYesNo(
+    readMetaValue(meta, 'depositphotos_nudity', 'nudity_depositphotos'),
+    'no'
+  );
+  const dpEditorial = normalizeYesNo(
+    readMetaValue(meta, 'depositphotos_editorial', 'editorial_depositphotos'),
+    'no'
+  );
+
+  const rawTier = String(
+    readMetaValue(meta, 'miricanvas_tier', 'tier_miricanvas') || 'Premium'
+  ).trim().toLowerCase();
+  const miriTier = rawTier === 'standard' ? 'Standard' : 'Premium';
+
+  const rawContentType = String(
+    readMetaValue(meta, 'miricanvas_content_type', 'content_type_miricanvas', 'miricanvas_contenttype') || ''
+  ).trim();
+  const matchedContentType = MIRICANVAS_CONTENT_TYPES.find(
+    (entry) => entry.toLowerCase() === rawContentType.toLowerCase()
+  );
+  const miriContentType = matchedContentType || detectMiriCanvasContentType(ext);
+
+  return {
+    adobe_releases: adobeReleases,
+    shutterstock_editorial: ssEditorial,
+    shutterstock_mature: ssMature,
+    shutterstock_illustration: ssIllustration,
+    country_123rf: country123rf,
+    vecteezy_license: vecteezyLicense,
+    depositphotos_nudity: dpNudity,
+    depositphotos_editorial: dpEditorial,
+    miricanvas_tier: miriTier,
+    miricanvas_content_type: miriContentType
+  };
+}
+
 export const ADOBE_CATEGORIES = Object.freeze([
   { value: '1', label: '1. Animals' },
   { value: '2', label: '2. Buildings and Architecture' },

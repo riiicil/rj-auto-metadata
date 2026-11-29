@@ -584,6 +584,45 @@
     color: var(--text-muted);
   }
 
+  .platform-meta-three-col {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .csv-pill-btn {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--rc-control-border);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  }
+
+  .csv-pill-btn:hover:not(:disabled) {
+    border-color: var(--accent-primary);
+    background: var(--bg-elevated);
+  }
+
+  .csv-pill-btn.is-accent {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent-bright);
+  }
+
+  .csv-pill-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
   .item-preview-box {
     width: 100%;
     aspect-ratio: 1 / 1;

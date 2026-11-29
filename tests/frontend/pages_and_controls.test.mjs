@@ -109,7 +109,13 @@ function createMockCtx(dom, overrides = {}) {
       };
     },
     async exportJobCsvs() {
-      return { ok: true, exported_files: { adobe_stock: 'C:\\Out\\adobe_stock_export.csv' }, failed_platforms: [] };
+      return { ok: true, output_dir: 'C:\\Out\\output_csv', exported_files: { adobe_stock: 'C:\\Out\\output_csv\\adobe_stock_export.csv' }, failed_platforms: [] };
+    },
+    async deleteAsset(id) {
+      return { deleted: true, item_id: id, job_id: 1, job: null };
+    },
+    async bulkDeleteAssets(ids) {
+      return { deleted_ids: ids, missing_ids: [], deleted_count: ids.length, updated_jobs: [] };
     },
     async deleteJob() {
       return { deleted: true };
@@ -557,8 +563,8 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
     const patchCalls = [];
     const exportCalls = [];
     let currentExports = [
-      { platform: 'adobe_stock', filename: 'adobe_stock_export.csv', path: 'C:\\Out\\adobe_stock_export.csv', exists: true, size_bytes: 512, needs_reexport: false },
-      { platform: 'shutterstock', filename: 'shutterstock_export.csv', path: 'C:\\Out\\shutterstock_export.csv', exists: true, size_bytes: 256, needs_reexport: false }
+      { platform: 'adobe_stock', filename: 'adobe_stock_export.csv', path: 'C:\\Out\\output_csv\\adobe_stock_export.csv', exists: true, size_bytes: 512, needs_reexport: false, compatible_count: 1, total_completed: 1 },
+      { platform: 'shutterstock', filename: 'shutterstock_export.csv', path: 'C:\\Out\\output_csv\\shutterstock_export.csv', exists: true, size_bytes: 256, needs_reexport: false, compatible_count: 1, total_completed: 1 }
     ];
 
     const ctx = createMockCtx(dom, {
@@ -570,11 +576,12 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
           return {
             ...existing,
             ...body,
+            platform_meta: { ...(existing.platform_meta || {}), ...(body.platform_meta || {}) },
             exif_status: body.re_embed_exif ? 'exif_ok' : existing.exif_status
           };
         },
         async getJobExports() {
-          return { files: currentExports };
+          return { output_dir: 'C:\\Out\\output_csv', files: currentExports };
         },
         async exportJobCsvs(jobId, body) {
           exportCalls.push({ jobId, body });
@@ -591,7 +598,7 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
             });
           }
           currentExports = currentExports.map((e) => ({ ...e, needs_reexport: false, size_bytes: 640 }));
-          return { ok: true, exported_files: { adobe_stock: 'C:\\Out\\adobe_stock_export.csv' }, failed_platforms: [] };
+          return { ok: true, output_dir: 'C:\\Out\\output_csv', exported_files: { adobe_stock: 'C:\\Out\\output_csv\\adobe_stock_export.csv' }, failed_platforms: [] };
         }
       }
     });
@@ -614,7 +621,8 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
         description: 'Initial description text',
         keywords: ['initial'],
         adobe_category_id: '8',
-        shutterstock_category: 'Objects'
+        shutterstock_category: 'Objects',
+        platform_meta: {}
       }],
       total: 1,
       exports: currentExports
@@ -624,17 +632,27 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
     const doc = dom.document;
     await new Promise((r) => setTimeout(r, 30));
 
-    // Double-click Gallery card -> ItemDetailModal -> add chip + Raw CSV sync + Save & Re-embed EXIF
+    // Double-click Gallery card -> split Metadata Studio Modal -> add chip + Raw CSV + Re-embed EXIF (Optional) + autosave flush on close
     doc.querySelector('#resGalleryViewHost .gallery-card').dispatchEvent({ type: 'dblclick', bubbles: true });
+    assert.ok(doc.querySelector('.modal-dialog--studio .item-modal-grid--split'));
+    assert.equal(doc.getElementById('modalCancelBtn'), null);
+    assert.equal(doc.getElementById('modalSaveBtn'), null);
+    assert.equal(doc.getElementById('modalReEmbedBtn').textContent.trim(), 'Re-embed EXIF (Optional)');
+
     const chipInput = doc.getElementById('modalKwChipInput');
     chipInput.value = 'vector badge';
     chipInput.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true });
     doc.querySelector('#modalKwModeSeg [data-value="raw"]').click();
     assert.ok(doc.getElementById('modalKwRawInput').value.includes('vector badge'));
 
-    doc.getElementById('modalTitleInput').value = 'Updated Modal Title';
-    doc.getElementById('modalSaveEmbedBtn').click();
+    const titleEl = doc.getElementById('modalTitleInput');
+    titleEl.value = 'Updated Modal Title';
+    titleEl.dispatchEvent({ type: 'input', bubbles: true });
+
+    doc.getElementById('modalReEmbedBtn').click();
     await new Promise((r) => setTimeout(r, 30));
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
 
     assert.equal(patchCalls[0].body.re_embed_exif, true);
     assert.deepEqual(patchCalls[0].body.keywords, ['initial', 'vector badge']);
@@ -654,6 +672,7 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
     assert.equal(doc.querySelector('#resGalleryViewHost .gallery-card-subtitle').textContent, 'Synced Back To Gallery');
 
     doc.getElementById('resTabCsvBtn').click();
+    assert.equal(doc.getElementById('resCsvOutInput').value, 'C:\\Out\\output_csv');
     const adobeCard = doc.querySelector('[data-platform-card="adobe_stock"]');
     assert.equal(adobeCard.classList.contains('is-active'), true);
 
@@ -670,6 +689,242 @@ test('mountResultsPage supports Gallery/CSV bidirectional sync, keyword chips, E
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(doc.getElementById('modalRoot').hidden, true);
     assert.equal(exportCalls.length, 2);
+    assert.equal(exportCalls[0].body.output_dir, undefined);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete (N) vs Delete Job, 6-platform filtered CSV previews, and split autosave Studio modal', async () => {
+  const dom = installDomGlobals({
+    rjMeta: {
+      selectFolder: async () => 'D:\\CustomCsv',
+      openPath: async () => true,
+      showItemInFolder: async () => true
+    }
+  });
+  try {
+    const bulkDeleteCalls = [];
+    const patchCalls = [];
+    const exportCalls = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async patchAsset(id, body) {
+          patchCalls.push({ id, body });
+          const existing = ctx.store.getState().results.items.find((it) => it.id === id) || {};
+          return {
+            ...existing,
+            ...body,
+            platform_meta: { ...(existing.platform_meta || {}), ...(body.platform_meta || {}) }
+          };
+        },
+        async bulkDeleteAssets(ids) {
+          bulkDeleteCalls.push(ids);
+          return {
+            deleted_ids: ids,
+            missing_ids: [],
+            deleted_count: ids.length,
+            updated_jobs: [{ id: 2, status: 'completed', output_dir: 'C:\\Out', completed_items: 1, total_items: 1 }]
+          };
+        },
+        async getJobExports(_jobId, dirOverride) {
+          const outDir = dirOverride || 'C:\\Out\\output_csv';
+          return {
+            output_dir: outDir,
+            files: [
+              { platform: 'adobe_stock', filename: 'adobe_stock_export.csv', path: `${outDir}\\adobe_stock_export.csv`, exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 3, total_completed: 3 },
+              { platform: 'shutterstock', filename: 'shutterstock_export.csv', path: `${outDir}\\shutterstock_export.csv`, exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 1, total_completed: 3 },
+              { platform: '123rf', filename: '123rf_export.csv', path: `${outDir}\\123rf_export.csv`, exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 1, total_completed: 3 },
+              { platform: 'vecteezy', filename: 'vecteezy_export.csv', path: `${outDir}\\vecteezy_export.csv`, exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 2, total_completed: 3 },
+              { platform: 'depositphotos', filename: 'depositphotos_export.csv', path: `${outDir}\\depositphotos_export.csv`, exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 2, total_completed: 3 },
+              { platform: 'miricanvas', filename: 'miri_canvas_export.csv', path: `${outDir}\\miri_canvas_export.csv`, exists: false, size_bytes: 0, needs_reexport: false, compatible_count: 3, total_completed: 3 }
+            ]
+          };
+        },
+        async exportJobCsvs(jobId, body) {
+          exportCalls.push({ jobId, body });
+          return { ok: true, output_dir: body.output_dir || 'C:\\Out\\output_csv', exported_files: {}, failed_platforms: [] };
+        }
+      }
+    });
+
+    ctx.store.patch({
+      jobs: [{ id: 2, status: 'completed', output_dir: 'C:\\Out', completed_items: 3, total_items: 3 }]
+    });
+    ctx.store.patchResults({
+      selectedJobId: 2,
+      items: [
+        {
+          id: 31,
+          job_id: 2,
+          filename: 'hero.svg',
+          extension: '.svg',
+          output_path: 'C:\\Out\\hero.svg',
+          media_type: 'vector',
+          status: 'completed',
+          exif_status: 'skipped_unsupported',
+          size_bytes: 1536,
+          title: 'Vector Logo',
+          description: 'Clean geometric vector emblem',
+          keywords: ['vector', 'logo'],
+          adobe_category_id: '8',
+          shutterstock_category: 'Signs/Symbols',
+          platform_meta: {}
+        },
+        {
+          id: 32,
+          job_id: 2,
+          filename: 'portrait.jpg',
+          extension: '.jpg',
+          output_path: 'C:\\Out\\portrait.jpg',
+          media_type: 'image',
+          status: 'completed',
+          exif_status: 'exif_ok',
+          size_bytes: 4096,
+          title: 'Studio Portrait',
+          description: 'Warm lighting portrait photograph',
+          keywords: ['portrait', 'studio'],
+          adobe_category_id: '13',
+          shutterstock_category: 'People',
+          platform_meta: { country_123rf: 'US', vecteezy_license: 'free' }
+        },
+        {
+          id: 33,
+          job_id: 2,
+          filename: 'icon.png',
+          extension: '.png',
+          output_path: 'C:\\Out\\icon.png',
+          media_type: 'image',
+          status: 'completed',
+          exif_status: 'skipped_csv_only',
+          size_bytes: 1024,
+          title: 'PNG Sticker',
+          description: 'Isolated flat icon graphic',
+          keywords: ['icon', 'sticker'],
+          adobe_category_id: '8',
+          shutterstock_category: 'Objects',
+          platform_meta: {}
+        }
+      ],
+      total: 3
+    });
+
+    const unmount = mountResultsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 1. Removed footer CSV/Edit buttons & Refresh toolbar button; icon-only Grid|List + Delete Job
+    assert.equal(doc.getElementById('resRefreshBtn'), null);
+    assert.equal(doc.getElementById('resFooterGoCsvBtn'), null);
+    assert.equal(doc.getElementById('resFooterEditBtn'), null);
+    assert.equal(doc.getElementById('resFooterActions').innerHTML.trim(), '');
+    assert.equal(doc.getElementById('resDeleteJobBtn').textContent.trim(), 'Delete Job');
+    assert.equal(doc.getElementById('resViewGridBtn').textContent.trim(), '');
+    assert.equal(doc.getElementById('resViewListBtn').textContent.trim(), '');
+
+    // 2. List view uses horizontal .rc-clip-card.is-list cards (zero <table> in Gallery)
+    doc.getElementById('resViewListBtn').click();
+    assert.equal(doc.querySelector('#resGalleryViewHost table'), null);
+    const listCards = () => doc.querySelectorAll('#resGalleryViewHost .gallery-grid.view-list .rc-clip-card.is-list');
+    assert.equal(listCards().length, 3);
+    assert.ok(listCards()[0].textContent.includes('1.5 KB'));
+
+    // 3. Split Studio Modal: no raw filepath, x/y chars counters, all 6 platform controls, searchable 123RF countries, autosave flush on Escape
+    listCards()[0].dispatchEvent({ type: 'dblclick', bubbles: true });
+    assert.equal(doc.querySelector('.item-modal-preview-pane').textContent.includes('C:\\Out\\hero.svg'), false);
+    assert.equal(doc.getElementById('modalTitleCounter').textContent, '11/180 chars');
+    assert.equal(doc.getElementById('modalDescCounter').textContent, '29/180 chars');
+    assert.equal(doc.getElementById('modalTitleCounter').textContent.includes('words'), false);
+
+    // Vector file defaults Shutterstock Illustration to yes and MiriCanvas Content Type to SVG element
+    assert.equal(doc.querySelector('#modalSsIllustrationHost .custom-select-value').textContent, 'yes');
+    assert.equal(doc.querySelector('#modalMiriContentTypeHost .custom-select-value').textContent, 'SVG element');
+    assert.ok(doc.querySelectorAll('#modalCountry123rfHost .custom-select-option').length >= 249);
+
+    doc.querySelector('#modalCountry123rfHost [data-value="JP"]').click();
+    doc.querySelector('#modalVecteezyLicenseHost [data-value="editorial"]').click();
+    doc.querySelector('#modalMiriTierHost [data-value="Standard"]').click();
+    doc.querySelector('#modalDpNudityHost [data-value="yes"]').click();
+    const releasesInput = doc.getElementById('modalAdobeReleasesInput');
+    releasesInput.value = 'Model Release #1';
+    releasesInput.dispatchEvent({ type: 'input', bubbles: true });
+
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+    const lastPatch = patchCalls[patchCalls.length - 1];
+    assert.equal(lastPatch.body.platform_meta.country_123rf, 'JP');
+    assert.equal(lastPatch.body.platform_meta.vecteezy_license, 'editorial');
+    assert.equal(lastPatch.body.platform_meta.miricanvas_tier, 'Standard');
+    assert.equal(lastPatch.body.platform_meta.depositphotos_nudity, 'yes');
+    assert.equal(lastPatch.body.platform_meta.adobe_releases, 'Model Release #1');
+
+    // 4. CSV tab: Action header, exact 6-platform columns, format filtering & compatibility badges, custom Browse override
+    doc.getElementById('resTabCsvBtn').click();
+    const headerTexts = () => doc.querySelectorAll('#resCsvThead th').map((th) => th.textContent.trim());
+    assert.deepEqual(headerTexts(), ['Filename', 'Title', 'Keywords', 'Category', 'Releases', 'Action']);
+
+    doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click();
+    assert.deepEqual(headerTexts(), ['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature content', 'illustration', 'Action']);
+    assert.equal(doc.getElementById('resCsvItemCount').textContent, '1 / 3 compatible');
+    assert.equal(doc.querySelectorAll('#resCsvTbody tr[data-csv-row-id]').length, 1);
+
+    doc.querySelector('#resCsvPlatformHost [data-value="123rf"]').click();
+    assert.deepEqual(headerTexts(), ['oldfilename', '123rf_filename', 'description', 'keywords', 'country', 'Action']);
+    assert.equal(headerTexts().includes('Title'), false);
+
+    doc.querySelector('#resCsvPlatformHost [data-value="vecteezy"]').click();
+    assert.deepEqual(headerTexts(), ['Filename', 'Title', 'Description', 'Keywords', 'License', 'Action']);
+    assert.equal(headerTexts().includes('Id'), false);
+
+    doc.querySelector('#resCsvPlatformHost [data-value="depositphotos"]').click();
+    assert.deepEqual(headerTexts(), ['Filename', 'description', 'Keywords', 'Nudity', 'Editorial', 'Action']);
+    assert.equal(headerTexts().includes('Title'), false);
+    assert.equal(headerTexts().includes('Categories'), false);
+
+    doc.querySelector('#resCsvPlatformHost [data-value="miricanvas"]').click();
+    assert.deepEqual(headerTexts(), ['fileName', 'elementName', 'keywords', 'tier', 'contentType', 'Action']);
+    assert.equal(headerTexts().includes('uniqueId'), false);
+    assert.equal(doc.getElementById('resCsvItemCount').textContent, '3 / 3 compatible');
+    assert.equal(doc.querySelector('#resCsvTbody tr[data-csv-row-id="31"] td div').textContent, 'hero');
+
+    doc.getElementById('resBrowseCsvOutBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.getElementById('resCsvOutInput').value, 'D:\\CustomCsv');
+    doc.getElementById('resExportCsvBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(exportCalls[0].body.output_dir, 'D:\\CustomCsv');
+
+    // 5. Gallery Curator dual selection & Delete (N)
+    doc.getElementById('resTabGalleryBtn').click();
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+    listCards()[0].click();
+    assert.deepEqual(ctx.store.getState().results.selectedItemIds, [31]);
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, []);
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+
+    listCards()[2].dispatchEvent({ type: 'click', ctrlKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, [31, 33]);
+    assert.equal(doc.getElementById('resSelectionBar').hidden, false);
+    assert.equal(doc.getElementById('resDeleteCheckedBtn').textContent.trim(), 'Delete (2)');
+
+    doc.getElementById('resDeleteCheckedBtn').click();
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    doc.getElementById('dialogConfirmBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.deepEqual(bulkDeleteCalls, [[31, 33]]);
+    assert.equal(ctx.store.getState().results.items.length, 1);
+    assert.equal(ctx.store.getState().results.items[0].id, 32);
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+
+    // Zero compatible status renders cleanly on CSV platform cards when only .jpg remains
+    doc.getElementById('resTabCsvBtn').click();
+    doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click();
+    assert.equal(doc.getElementById('resCsvItemCount').textContent, '1 / 1 compatible');
 
     unmount();
     ctx.autosave.dispose();
@@ -709,7 +964,7 @@ test('mountLogsPage filters entries, copies to clipboard, clears, and routes to 
   }
 });
 
-test('mountSettingsPage renders 2 tabs with autosave, .rc-dep-table progress, Open Logs, legacy import payload, and zero AI/Save buttons', async () => {
+test('mountSettingsPage renders 2 tabs without 123RF country input, supports autosave, .rc-dep-table progress, Open Logs, legacy import, and zero AI/Save buttons', async () => {
   const dom = installDomGlobals({
     rjMeta: {
       selectFile: async () => 'C:\\Legacy\\rjmetadata_config.json'
@@ -722,7 +977,7 @@ test('mountSettingsPage renders 2 tabs with autosave, .rc-dep-table progress, Op
       api: {
         async importLegacySettings(body) {
           legacyPayload = body;
-          return { imported: true, settings: { ...ctx.store.getState().settings, country_123rf: 'JP' } };
+          return { imported: true, settings: { ...ctx.store.getState().settings, vision_max_edge_px: 1280, legacy_payload: body } };
         },
         async openLogsFolder() {
           logsFolderOpened = true;
@@ -738,12 +993,12 @@ test('mountSettingsPage renders 2 tabs with autosave, .rc-dep-table progress, Op
     assert.equal(doc.getElementById('setToolsPane').hidden, true);
     assert.equal(doc.querySelector('[data-provider-card]'), null);
     assert.equal(doc.querySelector('#setSaveBtn'), null);
+    assert.equal(doc.getElementById('setCountry123rfInput'), null);
 
-    const countryInput = doc.getElementById('setCountry123rfInput');
-    countryInput.value = 'uk';
-    countryInput.dispatchEvent({ type: 'input', bubbles: true });
+    const stepperIncBtn = doc.querySelectorAll('#setMaxEdgeHost .stepper-btn')[1];
+    stepperIncBtn.click();
     await ctx.autosave.flush();
-    assert.equal(ctx.store.getState().settings.country_123rf, 'UK');
+    assert.equal(ctx.store.getState().settings.vision_max_edge_px, 1088);
     assert.equal(doc.getElementById('setAutosavePill').dataset.state, 'saved');
 
     doc.getElementById('setImportLegacyBtn').click();

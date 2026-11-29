@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-29*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.14` Complete — Addendum 5 Workspace Toolbar, Dual Selection, Pixel-Space Glow, Step Badges & 5-Accordion Inspector)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.15` Complete — Results Gallery/CSV Upgrades, Split Autosave Studio Modal & Cleaned Settings)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.14` `[COMPLETE]`, `5.15`-`5.16` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.15` `[COMPLETE]`, `5.16` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.14`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.16`) |
+| `task/electron-vanilla-ui` | Active (`5.1`-`5.15`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.16`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29}.md` synchronized through Sub-Phase `5.14` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5 Studio specs | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29}.md` synchronized through Sub-Phase `5.15` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5 Studio specs | `[COMPLETE]` |
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP rebuilt & verified in `5.10` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Sub-Phase `5.6`/`5.11` extensions + Sub-Phase `5.12` 6-platform CSV alignment (`resolve_csv_output_dir` -> `<Output Folder>/output_csv`, `PLATFORM_SUPPORTED_EXTENSIONS` filtering & 0-compatible skip, Vecteezy 5-col without `Id`, Shutterstock `"no"`/`"yes"` defaults, MiriCanvas `", "` keywords + `tier`/`contentType` detection, per-item `platform_meta` wiring across all 6 schemas, and `compatible_count`/`total_completed` export status fields) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF re-embed + Addendum 5 API | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, plus Sub-Phase `5.13` `DEFAULT_MEDIA_EXTENSIONS` (21 extensions), expanded `ALLOWED_OPEN_FILE_EXTENSIONS` (`.tiff`/`.tif`/`.mpg`/`.m2ts`/`.asf`/`.dv`), and `buildFileDialogFilters(..., fallbackToMedia)` on `select-files` | Hardened Electron shell supporting multi-select dialogs & sandbox-safe drag-and-drop paths | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Sub-Phase `5.7`-`5.10` RJ Suite UI + Sub-Phase `5.13` foundations (`CustomSelect` single-open + `.is-dropup`/`.is-align-right`, Lucide Gear/Gallery icons, synced `validators.js`, dual selection + 5-accordion `state.js`) + Sub-Phase `5.14` Workspace Studio refinements (removed `#wsProgressStrip` & `#wsRecursiveSwitch` -> `recursive=false`, pixel-space `.row-border-glow`, `.toolbar-left`/`.toolbar-right` + flush-right `+ Add` popover, List/Grid `.rj-checkbox` Curator dual selection `selectedIds` vs `checkedIds`, live `pipeline_step` badges across Workspace & preview modal, and 5-accordion Inspector: `Output Setting`, `AI Engine` 2-col + `.rj-btn-link` + spinning refresh, `Prompt & Length Bounds`, `Pipeline & Concurrency`, and `CSV Settings` with `<Output Folder>/output_csv` hint + mixed-format notice); `20` frontend tests passing | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5 refinements | `[IN_PROGRESS]` |
+| **Vanilla ESM UI (`frontend/`)** | Sub-Phase `5.7`-`5.10` RJ Suite UI + Sub-Phase `5.13`-`5.14` Workspace & `CustomSelect` upgrades + Sub-Phase `5.15` Results/Modal/Settings upgrades (`results.js`: removed footer `CSV & Export`/`Edit Item` & toolbar `Refresh`, icon-only `Grid \| List`, horizontal `.rc-clip-card.is-list` cards, dual `selectedItemIds`/`checkedItemIds` + `Delete (N)` vs `Delete Job`, `Action` header, extension-filtered 6-platform CSV previews omitting MiriCanvas `uniqueId`, `<Output Folder>/output_csv` default + compatibility badges; `item_detail_modal.js`: split scrollable two-pane studio, zero raw filepath, `x/y chars` counters, 6-platform metadata controls + searchable 249-country 123RF dropdown, debounced autosave + flush on close, `Re-embed EXIF (Optional)`; `settings.js`: removed `123RF Country Code`); `21` frontend tests passing | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5 refinements | `[COMPLETE]` |
 
 ---
 
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `Sub-Phase 5.15`–`5.16`: Results/Modal/Settings UI upgrades (`5.15`), and Addendum 5 test/build verification (`5.16`).
+- `Sub-Phase 5.16`: Addendum 5 test suite expansion, `DESIGN.md`/`ARCHITECTURE.md` sync, `check.ps1`, and rebuilt `dist/` packaging + CDP smoke verification.
 - `Phase TBD`: `4.0.0` release manifest sync and `README`/`CHANGELOG`/`CONTRIBUTING` refresh.
 
 ---
@@ -70,14 +70,15 @@
 - **Sub-Phase 5.11 (`c4a9585`)**: `pytest` (`130 passed`) + `.\scripts\check.ps1` (`[CHECK_OK]`).
 - **Sub-Phase 5.12 (`d550a91`)**: `pytest` (`134 passed`) + `.\scripts\check.ps1` (`[CHECK_OK]`).
 - **Sub-Phase 5.13 (`36b179f`)**: `19` frontend `node --test`, `134` backend `pytest`, and `.\scripts\check.ps1` (`[CHECK_OK]`).
-- **Sub-Phase 5.14 *(this commit)***:
-  - Expanded `tests/frontend/pages_and_controls.test.mjs` verifying `#wsProgressStrip`/`#wsRecursiveSwitch` removal (`recursive=false`), `+ Add` popover + `CustomSelect.closeAll()` + outside click, Curator dual `selectedIds` vs `checkedIds` checkbox interactions (`Select All`/`Deselect All`, `Delete (N)`, `Clear`), native pixel-space `.row-border-glow`, granular `pipeline_step` badges (`Preparing`/`Generating`/`Formatting`/`Saving`/`Embedding`), 5-accordion Inspector ordering/defaults, 2-col `AI Engine` + `.rj-btn-link` model toggle + spinning refresh button, and `CSV Settings` `<Output Folder>/output_csv` hint + mixed-format notice.
+- **Sub-Phase 5.14 (`61caef7`)**: `20` frontend `node --test`, `134` backend `pytest`, `.\scripts\check.ps1` (`[CHECK_OK]`), and CDP smoke check (`0` errors).
+- **Sub-Phase 5.15 *(this commit)***:
+  - Updated `tests/frontend/state_and_bridge.test.mjs` (`deleteAsset`, `bulkDeleteAssets`) and `tests/frontend/pages_and_controls.test.mjs` (`21` frontend tests passing covering Results Gallery horizontal `.rc-clip-card.is-list` cards, dual selection `Delete (N)` vs `Delete Job`, `Action` header, extension-filtered 6-platform CSV previews, `output_csv` default, split autosave Metadata Studio modal with all 6 platform controls + searchable 123RF countries, `Re-embed EXIF (Optional)`, and cleaned Settings without `setCountry123rfInput`).
   - `node --check` across all `frontend/**/*.js`: `[NODE_CHECK_OK]`.
-  - Isolated Electron + FastAPI CDP smoke check (`app://rjam/`): `[CDP_SMOKE_OK]` (`0` console/network/CSP errors).
-  - `.\scripts\check.ps1`: `[CHECK_OK]` (`tsc --noEmit`, `tsc`, `20` frontend `node --test`, `134` backend `pytest`, `Ruff`, git tracked-ignored clean).
+  - Isolated Electron + FastAPI CDP smoke check (`app://rjam/`): `[CDP_SMOKE_515_OK]` (`0` console/runtime/network/CSP errors).
+  - `.\scripts\check.ps1`: `[CHECK_OK]` (`tsc --noEmit`, `tsc`, `21` frontend `node --test`, `134` backend `pytest`, `Ruff`, git tracked-ignored clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 5.15** (`feat(ui): upgrade Results Gallery/CSV, split Studio modal, and Settings`) on `task/electron-vanilla-ui`.
+- Execute **Sub-Phase 5.16** (`test(ui): expand Addendum 5 suites and verify dev and dist builds`) on `task/electron-vanilla-ui`.

@@ -69,10 +69,19 @@ test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoin
   assert.equal(calls[2].url, 'http://127.0.0.1:8777/api/assets/7/re-embed');
   assert.equal(calls[2].init.method, 'POST');
 
+  await bridge.deleteAsset(7);
+  assert.equal(calls[3].url, 'http://127.0.0.1:8777/api/assets/7');
+  assert.equal(calls[3].init.method, 'DELETE');
+
+  await bridge.bulkDeleteAssets([7, 8]);
+  assert.equal(calls[4].url, 'http://127.0.0.1:8777/api/assets/bulk-delete');
+  assert.equal(calls[4].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[4].init.body), { item_ids: [7, 8] });
+
   const blob = await bridge.fetchThumbnailBlob('/api/assets/7/thumbnail', { size: 320 });
   assert.equal(blob.type, 'image/jpeg');
-  assert.equal(calls[3].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
-  assert.equal(calls[3].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+  assert.equal(calls[5].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
+  assert.equal(calls[5].init.headers['X-Bridge-Token'], 'secret-bridge-token');
 
   await assert.rejects(
     () => bridge.exportJobCsvs(10, { output_dir: 'C:\\Out', platforms: ['adobe_stock'] }),
