@@ -67,11 +67,16 @@
     --bg-active: rgba(255, 255, 255, 0.085);
     --bg-overlay: rgba(4, 5, 7, 0.78);
 
+    --rc-border-subtle: rgba(255, 255, 255, 0.06);
+    --rc-control-border: #242728;
+    --rc-focus-halo: 0 0 0 3px rgba(7, 145, 131, 0.22);
+
     --border-hairline: #242728;
-    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-subtle: rgba(255, 255, 255, 0.06);
     --border-strong: rgba(255, 255, 255, 0.14);
 
-    --text-primary: #f2f4f5;
+    --text-primary: #ffffff;
+    --text-ink: #f4f4f6;
     --text-secondary: #a1a7aa;
     --text-muted: #6c7377;
     --text-inverse: #07080a;
@@ -82,6 +87,10 @@
     --accent-soft: rgba(20, 184, 166, 0.14);
     --accent-border: rgba(20, 184, 166, 0.42);
     --accent-text: #2dd4bf;
+
+    --accent-emerald: #10b981;
+    --accent-emerald-soft: rgba(16, 185, 129, 0.14);
+    --accent-emerald-border: rgba(16, 185, 129, 0.45);
 
     --status-green: #59d499;
     --status-green-soft: rgba(89, 212, 153, 0.14);
@@ -103,7 +112,7 @@
     --font-display: 'Plus Jakarta Sans', 'Inter', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
 
-    --titlebar-height: 36px;
+    --titlebar-height: 40px;
     --sidebar-width: 48px;
     --hud-footer-height: 46px;
 

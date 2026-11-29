@@ -175,6 +175,10 @@ export class ApiBridge {
     return this.request('POST', '/api/folders/validate', { body });
   }
 
+  inspectSources(body) {
+    return this.request('POST', '/api/folders/inspect-sources', { body });
+  }
+
   createJob(body) {
     return this.request('POST', '/api/jobs', { body });
   }
@@ -223,6 +227,24 @@ export class ApiBridge {
 
   patchAsset(itemId, body) {
     return this.request('PATCH', `/api/assets/${encodeURIComponent(itemId)}`, { body });
+  }
+
+  reEmbedAssetExif(itemId) {
+    return this.request('POST', `/api/assets/${encodeURIComponent(itemId)}/re-embed`);
+  }
+
+  async fetchThumbnailBlob(path, query = {}) {
+    const url = `${this.getBridgeUrl()}${path}${buildQuery(query)}`;
+    const reqHeaders = {};
+    const token = await this.getBridgeToken();
+    if (token) {
+      reqHeaders['X-Bridge-Token'] = token;
+    }
+    const response = await this._fetchImpl(url, { method: 'GET', headers: reqHeaders });
+    if (!response.ok || typeof response.blob !== 'function') {
+      return null;
+    }
+    return response.blob();
   }
 
   getExportPlatforms() {

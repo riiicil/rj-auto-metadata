@@ -1,6 +1,7 @@
 const ROUTE_TITLES = Object.freeze({
   workspace: 'Workspace',
-  results: 'Results & CSV Export',
+  results: 'Results',
+  logs: 'Logs',
   settings: 'Settings'
 });
 
@@ -9,18 +10,27 @@ export function normalizeRoute(rawHash) {
     .replace(/^#\/?/, '')
     .trim()
     .toLowerCase();
+  if (!cleaned) {
+    return 'workspace';
+  }
   return ROUTE_TITLES[cleaned] ? cleaned : 'workspace';
 }
 
+export function routeToHash(routeName) {
+  const normalized = normalizeRoute(routeName);
+  return normalized === 'workspace' ? '#/' : `#/${normalized}`;
+}
+
 /**
- * Hash router managing active page lifecycle and sidebar navigation state.
+ * Hash router managing active page lifecycle, autosave flush hooks, and sidebar state.
  */
 export class AppRouter {
-  constructor({ rootEl, routes, store, context }) {
+  constructor({ rootEl, routes, store, context, onBeforeNavigate = null }) {
     this.rootEl = rootEl;
     this.routes = routes;
     this.store = store;
     this.context = context;
+    this.onBeforeNavigate = onBeforeNavigate;
     this._currentRoute = null;
     this._currentUnmount = null;
 
@@ -51,7 +61,7 @@ export class AppRouter {
   navigate(routeName, { updateHash = true } = {}) {
     const next = normalizeRoute(routeName);
     if (updateHash && globalThis.window?.location) {
-      const targetHash = `#${next}`;
+      const targetHash = routeToHash(next);
       if (globalThis.window.location.hash !== targetHash) {
         globalThis.window.location.hash = targetHash;
       }
@@ -60,6 +70,14 @@ export class AppRouter {
     this._syncChrome(next);
     if (this._currentRoute === next) {
       return;
+    }
+
+    if (typeof this.onBeforeNavigate === 'function') {
+      try {
+        void this.onBeforeNavigate(this._currentRoute, next);
+      } catch {
+        // Keep navigation resilient if pre-hook throws
+      }
     }
 
     if (typeof this._currentUnmount === 'function') {

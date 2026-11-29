@@ -15,12 +15,16 @@
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     font-family: var(--font-sans);
-    font-feature-settings: 'ss03' 1, 'cv02' 1, 'cv03' 1, 'cv04' 1;
+    font-feature-settings: 'calt' 1, 'kern' 1, 'liga' 1, 'ss03' 1;
     font-size: 13px;
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     user-select: none;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 
   [hidden] {

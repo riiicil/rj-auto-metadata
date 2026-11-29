@@ -17,19 +17,19 @@
   <body>
     <div class="app-shell" id="appShell">
       <header class="titlebar" id="titlebar">
-        <div class="titlebar-brand">
-          <img
-            class="titlebar-logo"
-            src="assets/logo_rj.png"
-            alt="RJ Auto Metadata"
-            width="18"
-            height="18"
-          />
-          <span class="titlebar-title">RJ Auto Metadata</span>
-          <span class="version-badge" id="appVersionTag">v4.0.0</span>
-        </div>
-
-        <div class="titlebar-center">
+        <div class="titlebar-left">
+          <div class="titlebar-brand">
+            <img
+              class="titlebar-logo"
+              src="assets/logo_rj.png"
+              alt="RJ Auto Metadata"
+              width="18"
+              height="18"
+            />
+            <span class="titlebar-title">RJ Auto Metadata</span>
+            <span class="version-badge" id="appVersionTag">(v4.0.0)</span>
+          </div>
+          <span class="titlebar-divider" aria-hidden="true">/</span>
           <span class="route-breadcrumb" id="routeBreadcrumb">Workspace</span>
         </div>
 
@@ -91,8 +91,8 @@
               class="nav-btn is-active"
               id="navWorkspaceBtn"
               data-route="workspace"
-              title="Workspace"
-              aria-label="Workspace"
+              data-tooltip="Workspace (Ctrl+1)"
+              aria-label="Workspace (Ctrl+1)"
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="3" width="7" height="9" rx="1.5" />
@@ -107,8 +107,8 @@
               class="nav-btn"
               id="navResultsBtn"
               data-route="results"
-              title="Results & CSV Export"
-              aria-label="Results & CSV Export"
+              data-tooltip="Results (Ctrl+2)"
+              aria-label="Results (Ctrl+2)"
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3v18" />
@@ -121,10 +121,26 @@
             <button
               type="button"
               class="nav-btn"
+              id="navLogsBtn"
+              data-route="logs"
+              data-tooltip="Logs (Ctrl+3)"
+              aria-label="Logs (Ctrl+3)"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+            </button>
+          </nav>
+
+          <div class="sidebar-footer">
+            <button
+              type="button"
+              class="nav-btn"
               id="navSettingsBtn"
               data-route="settings"
-              title="Settings"
-              aria-label="Settings"
+              data-tooltip="Settings (Ctrl+4)"
+              aria-label="Settings (Ctrl+4)"
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="4" y1="21" x2="4" y2="14" />
@@ -136,21 +152,6 @@
                 <line x1="2" y1="14" x2="6" y2="14" />
                 <line x1="10" y1="8" x2="14" y2="8" />
                 <line x1="18" y1="16" x2="22" y2="16" />
-              </svg>
-            </button>
-          </nav>
-
-          <div class="sidebar-footer">
-            <button
-              type="button"
-              class="nav-btn"
-              id="navOpenLogsBtn"
-              title="Open Daily Logs Folder"
-              aria-label="Open Daily Logs Folder"
-            >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="4 17 10 11 4 5" />
-                <line x1="12" y1="19" x2="20" y2="19" />
               </svg>
             </button>
           </div>

@@ -4,6 +4,23 @@ export const PRIORITY_PRESETS = Object.freeze({
   Less: { title_min_words: 4, title_max_chars: 150, desc_min_words: 4, desc_max_chars: 150 }
 });
 
+export const MEDIA_EXTENSIONS = Object.freeze([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.svg',
+  '.eps',
+  '.ai',
+  '.mp4',
+  '.mov',
+  '.mkv',
+  '.avi',
+  '.flv',
+  '.wmv',
+  '.mpeg',
+  '.3gp'
+]);
+
 export const ADOBE_CATEGORIES = Object.freeze([
   { value: '1', label: '1. Animals' },
   { value: '2', label: '2. Buildings and Architecture' },
@@ -80,12 +97,12 @@ export const SHUTTERSTOCK_VIDEO_CATEGORIES = Object.freeze([
 ]);
 
 export const EXPORT_PLATFORMS = Object.freeze([
-  { id: 'adobe_stock', label: 'Adobe Stock', filename: 'adobe_stock.csv' },
-  { id: 'shutterstock', label: 'Shutterstock', filename: 'shutterstock.csv' },
-  { id: 'dreamstime', label: 'Dreamstime', filename: 'dreamstime.csv' },
-  { id: 'depositphotos', label: 'Depositphotos', filename: 'depositphotos.csv' },
-  { id: 'vecteezy', label: 'Vecteezy', filename: 'vecteezy.csv' },
-  { id: '123rf', label: '123RF', filename: '123rf.csv' }
+  { id: 'adobe_stock', label: 'Adobe Stock', filename: 'adobe_stock_export.csv' },
+  { id: 'shutterstock', label: 'Shutterstock', filename: 'shutterstock_export.csv' },
+  { id: '123rf', label: '123RF', filename: '123rf_export.csv' },
+  { id: 'vecteezy', label: 'Vecteezy', filename: 'vecteezy_export.csv' },
+  { id: 'depositphotos', label: 'Depositphotos', filename: 'depositphotos_export.csv' },
+  { id: 'miricanvas', label: 'Miri Canvas', filename: 'miri_canvas_export.csv' }
 ]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -101,6 +118,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   embed_png_xmp: false,
   move_processed_originals: false,
   country_123rf: 'ID',
+  auto_export_csv: true,
+  csv_export_platforms: EXPORT_PLATFORMS.map((p) => p.id),
   provider: 'Gemini',
   custom_base_url: '',
   model: '',
@@ -228,8 +247,12 @@ export function countWords(rawText) {
 export function normalizeStatusBadge(rawStatus) {
   const status = String(rawStatus || '').trim().toLowerCase();
   const map = {
+    ready: { label: 'Ready', tone: 'neutral' },
+    pending: { label: 'Pending', tone: 'neutral' },
+    queued: { label: 'Queued', tone: 'neutral' },
     completed: { label: 'Completed', tone: 'green' },
     done: { label: 'Completed', tone: 'green' },
+    exif_ok: { label: 'Embedded', tone: 'green' },
     written: { label: 'Embedded', tone: 'green' },
     running: { label: 'Running', tone: 'teal' },
     processing: { label: 'Processing', tone: 'teal' },
@@ -237,22 +260,40 @@ export function normalizeStatusBadge(rawStatus) {
     preparing: { label: 'Preparing', tone: 'teal' },
     exif_embedding: { label: 'Embedding', tone: 'teal' },
     stopping: { label: 'Stopping', tone: 'amber' },
+    stopped: { label: 'Stopped', tone: 'amber' },
     skipped: { label: 'Skipped', tone: 'amber' },
+    skipped_unsupported: { label: 'Unsupported', tone: 'neutral' },
+    skipped_disabled: { label: 'Disabled', tone: 'neutral' },
+    skipped_csv_only: { label: 'CSV Only', tone: 'neutral' },
+    no_metadata: { label: 'No Metadata', tone: 'neutral' },
     cancelled: { label: 'Cancelled', tone: 'amber' },
-    queued: { label: 'Queued', tone: 'neutral' },
+    interrupted: { label: 'Interrupted', tone: 'amber' },
+    partial_failed: { label: 'Partial Failed', tone: 'amber' },
+    completed_with_errors: { label: 'Completed w/ Errors', tone: 'amber' },
     failed: { label: 'Failed', tone: 'red' },
-    aborted: { label: 'Aborted', tone: 'red' },
-    completed_with_errors: { label: 'Completed w/ Errors', tone: 'amber' }
+    exif_failed: { label: 'EXIF Failed', tone: 'red' },
+    exif_timeout: { label: 'EXIF Timeout', tone: 'red' },
+    exiftool_not_found: { label: 'No ExifTool', tone: 'amber' },
+    aborted: { label: 'Aborted', tone: 'red' }
   };
   return map[status] || { label: status ? status.replaceAll('_', ' ') : 'Idle', tone: 'neutral' };
 }
 
 export function isTerminalJobStatus(status) {
   const s = String(status || '').toLowerCase();
-  return ['completed', 'completed_with_errors', 'failed', 'cancelled', 'aborted'].includes(s);
+  return [
+    'completed',
+    'partial_failed',
+    'completed_with_errors',
+    'failed',
+    'stopped',
+    'cancelled',
+    'aborted',
+    'interrupted'
+  ].includes(s);
 }
 
 export function isActiveJobStatus(status) {
   const s = String(status || '').toLowerCase();
-  return ['queued', 'running', 'stopping'].includes(s);
+  return ['pending', 'queued', 'running', 'stopping'].includes(s);
 }

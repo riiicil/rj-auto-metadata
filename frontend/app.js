@@ -1,11 +1,13 @@
 import { apiBridge } from './services/api_bridge.js';
 import { BridgeWsClient } from './services/ws_client.js';
+import { SettingsAutosave } from './services/settings_autosave.js';
+import { ThumbnailLoader } from './services/thumbnail_loader.js';
 import { DEFAULT_SETTINGS, isActiveJobStatus } from './services/validators.js';
-import { showToast } from './components/toast.js';
 import { appStore } from './state.js';
 import { AppRouter } from './router.js';
 import { mountWorkspacePage } from './pages/workspace.js';
 import { mountResultsPage } from './pages/results.js';
+import { mountLogsPage } from './pages/logs.js';
 import { mountSettingsPage } from './pages/settings.js';
 
 function sleep(ms) {
@@ -23,7 +25,7 @@ function updateBridgePill(status, text) {
   }
 }
 
-function bindWindowChrome(api) {
+function bindWindowChrome() {
   const rjMeta = globalThis.window?.rjMeta;
 
   document.getElementById('winMinimizeBtn')?.addEventListener('click', () => {
@@ -36,14 +38,6 @@ function bindWindowChrome(api) {
     void rjMeta?.windowControls?.close?.();
   });
 
-  document.getElementById('navOpenLogsBtn')?.addEventListener('click', async () => {
-    try {
-      await api.openLogsFolder();
-    } catch (err) {
-      showToast(err?.detail || err?.message || 'Unable to open logs folder', 'error');
-    }
-  });
-
   if (typeof rjMeta?.getVersion === 'function') {
     void rjMeta
       .getVersion()
@@ -53,7 +47,8 @@ function bindWindowChrome(api) {
         }
         const badge = document.getElementById('appVersionTag');
         if (badge) {
-          badge.textContent = ver.startsWith('v') ? ver : `v${ver}`;
+          const cleanVer = String(ver).replace(/^\(?v?/i, '').replace(/\)$/, '');
+          badge.textContent = `(v${cleanVer})`;
         }
         appStore.patch({ appVersion: ver });
       })
@@ -109,14 +104,17 @@ export async function refreshBootstrapData(api, store) {
     patch.downloadStatus = dlStatusRes;
   }
   if (settingsRes) {
-    patch.settings = { ...DEFAULT_SETTINGS, ...settingsRes };
+    const mergedSettings = { ...DEFAULT_SETTINGS, ...settingsRes };
+    patch.settings = mergedSettings;
+    if (Array.isArray(mergedSettings.csv_export_platforms)) {
+      store.patchResults({ selectedPlatforms: [...mergedSettings.csv_export_platforms] });
+    }
   }
   if (jobsRes?.jobs) {
     patch.jobs = jobsRes.jobs;
     const runningOrRecent =
       jobsRes.jobs.find((job) => isActiveJobStatus(job.status)) ||
       store.getState().activeJob ||
-      jobsRes.jobs[0] ||
       null;
     if (runningOrRecent) {
       const itemsPayload = await api.listJobItems(runningOrRecent.id, { limit: 200, offset: 0 }).catch(
@@ -135,12 +133,15 @@ export async function refreshBootstrapData(api, store) {
 }
 
 export async function bootstrapApp() {
-  bindWindowChrome(apiBridge);
+  bindWindowChrome();
   updateBridgePill('connecting', 'Connecting');
 
   const wsClient = new BridgeWsClient({
     urlBuilder: (jobId = null) => apiBridge.buildWsUrl(jobId)
   });
+
+  const autosave = new SettingsAutosave({ api: apiBridge, store: appStore, delayMs: 500 });
+  const thumbnailLoader = new ThumbnailLoader({ api: apiBridge, maxEntries: 250 });
 
   wsClient.on('status', (wsStatus) => {
     appStore.patch({ wsStatus });
@@ -156,8 +157,10 @@ export async function bootstrapApp() {
     routes: {
       workspace: mountWorkspacePage,
       results: mountResultsPage,
+      logs: mountLogsPage,
       settings: mountSettingsPage
     },
+    onBeforeNavigate: () => autosave.flush(),
     context: null
   });
 
@@ -166,6 +169,8 @@ export async function bootstrapApp() {
     api: apiBridge,
     wsClient,
     router,
+    autosave,
+    thumbnailLoader,
     refreshAll: () => refreshBootstrapData(apiBridge, appStore)
   };
   router.context = context;
@@ -174,6 +179,17 @@ export async function bootstrapApp() {
     btn.addEventListener('click', () => {
       router.navigate(btn.dataset.route || 'workspace');
     });
+  });
+
+  const routeHotkeys = { 1: 'workspace', 2: 'results', 3: 'logs', 4: 'settings' };
+  globalThis.window?.addEventListener?.('keydown', (evt) => {
+    if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && routeHotkeys[evt.key]) {
+      evt.preventDefault();
+      router.navigate(routeHotkeys[evt.key]);
+    }
+  });
+  globalThis.window?.addEventListener?.('beforeunload', () => {
+    void autosave.flush();
   });
 
   router.start('workspace');
@@ -190,7 +206,7 @@ export async function bootstrapApp() {
     updateBridgePill('offline', 'Offline');
   }
 
-  return { router, wsClient, store: appStore, api: apiBridge };
+  return { router, wsClient, store: appStore, api: apiBridge, autosave, thumbnailLoader };
 }
 
 if (typeof document !== 'undefined' && !globalThis.__RJ_TEST_NO_AUTO_BOOT__) {
