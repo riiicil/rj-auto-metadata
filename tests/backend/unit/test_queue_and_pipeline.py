@@ -20,7 +20,7 @@ from app.core.security import encrypt_secret_for_storage
 from app.db.database import get_engine, init_db, reset_engine
 from app.db.models import AppSetting, ItemStatus, JobItem, JobStatus, compute_job_rollup
 from app.services import exif_service
-from app.services.csv_service import PLATFORM_FILENAMES
+from app.services.csv_service import DEFAULT_CSV_SUBDIR, PLATFORM_FILENAMES
 from app.services.exif_service import ExifStatus, ExifWriteResult
 from app.services.queue_service import QueueService, discover_media_files
 
@@ -195,12 +195,12 @@ async def test_non_destructive_default_decoupled_csv_and_redacted_snapshot(
         }
         assert len(exif_calls) == 2
 
-        as_rows = _read_csv_rows(out_dir / PLATFORM_FILENAMES["adobe_stock"])
+        as_rows = _read_csv_rows(out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"])
         assert len(as_rows) == 3
         assert as_rows[1][1] == "Golden Mountain Sunrise."
         assert "(1)" not in as_rows[2][1]
-        assert (out_dir / PLATFORM_FILENAMES["shutterstock"]).is_file()
-        assert (out_dir / PLATFORM_FILENAMES["miricanvas"]).is_file()
+        assert (out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"]).is_file()
+        assert (out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["miricanvas"]).is_file()
     finally:
         reset_engine()
         reset_settings_cache()
@@ -435,7 +435,7 @@ async def test_graceful_vs_force_stop_and_partial_retry(
         assert g_done.status == JobStatus.STOPPED
         assert g_done.completed_items == 1
         assert g_done.cancelled_items == 2
-        as_rows = _read_csv_rows(out_graceful / PLATFORM_FILENAMES["adobe_stock"])
+        as_rows = _read_csv_rows(out_graceful / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"])
         assert len(as_rows) == 2
 
         # 2. Force Stop: aborts slow active item immediately as CANCELLED
@@ -524,7 +524,7 @@ async def test_graceful_vs_force_stop_and_partial_retry(
             assert db_items[1].retry_count == 1
             assert db_items[1].status == ItemStatus.COMPLETED
 
-        retry_csv = _read_csv_rows(out_retry / PLATFORM_FILENAMES["adobe_stock"])
+        retry_csv = _read_csv_rows(out_retry / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"])
         assert len(retry_csv) == 3
     finally:
         reset_engine()

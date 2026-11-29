@@ -577,6 +577,7 @@ class PlatformCsvOutcomeOut(BaseModel):
     path: str
     ok: bool
     row_count: int = 0
+    skipped: bool = False
     error: str | None = None
     error_type: str | None = None
 
@@ -598,6 +599,7 @@ class ExportPlatformInfoOut(BaseModel):
     id: str
     filename: str
     headers: list[str] = Field(default_factory=list)
+    supported_extensions: list[str] = Field(default_factory=list)
 
 
 class ExportPlatformsResponse(BaseModel):
@@ -616,6 +618,8 @@ class ExportFileStatusOut(BaseModel):
     size_bytes: int = 0
     exported_at: str | None = None
     needs_reexport: bool = False
+    compatible_count: int = 0
+    total_completed: int = 0
 
 
 class ExportFilesStatusResponse(BaseModel):

@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11` `[COMPLETE]`, `5.12`-`5.16` `[PLANNED]`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), and Addendum 5 (`5.11`-`5.12` `[COMPLETE]`, `5.13`-`5.16` `[PLANNED]`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -145,10 +145,10 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Add `JobItem.platform_meta_json` + additive SQLite startup migration in `database.py`, expose `platform_meta` and real `size_bytes` on `JobItemOut` & `JobItemPatchRequest`, emit granular `pipeline_step` (`prepare_media`, `ai_completion`, `sanitize`, `copy_output`, `embed_exif`) over WebSocket `item_update`, and add `DELETE /api/assets/{item_id}` + `POST /api/assets/bulk-delete` with active-job `409` guard, rollup recomputation, and stale-CSV marking.
 - [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`130 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
 
-#### Sub-Phase 5.12 — `feat(export): align 6-platform CSV schemas, filters, and output_csv` `[PLANNED]`
-- [ ] Add `resolve_csv_output_dir()` resolving default CSV exports to `<Output Folder>/output_csv` across `csv_service.py`, `queue_service.py`, and `exports.py`.
-- [ ] Align all 6 platform CSV schemas (Adobe Stock `Releases`, Shutterstock `Editorial`/`Mature content`/`illustration`, 123RF per-item `country`, Vecteezy 5-col without `Id`, Depositphotos 5-col flags, MiriCanvas 6-col `uniqueId=""` and `", "` keywords + `tier`/`contentType`) and add `PLATFORM_SUPPORTED_EXTENSIONS` format filtering + zero-compatible CSV skip.
-- [ ] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes + Ruff clean + inline docs updated & committed.
+#### Sub-Phase 5.12 — `feat(export): align 6-platform CSV schemas, filters, and output_csv` `[COMPLETE]`
+- [x] Add `resolve_csv_output_dir()` resolving default CSV exports to `<Output Folder>/output_csv` across `csv_service.py`, `queue_service.py`, and `exports.py`.
+- [x] Align all 6 platform CSV schemas (Adobe Stock `Releases`, Shutterstock `Editorial`/`Mature content`/`illustration`, 123RF per-item `country`, Vecteezy 5-col without `Id`, Depositphotos 5-col flags, MiriCanvas 6-col `uniqueId=""` and `", "` keywords + `tier`/`contentType`) and add `PLATFORM_SUPPORTED_EXTENSIONS` format filtering + zero-compatible CSV skip.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes (`134 passed`) + Ruff clean + inline docs updated & committed.
 
 #### Sub-Phase 5.13 — `fix(ui): upgrade CustomSelect, shell icons, validators, and state` `[PLANNED]`
 - [ ] Upgrade `CustomSelect` (single-open registry + `.dropup`/`.align-right`), align sidebar SVG icons, sync `validators.js`/`electron/src/main.ts` extensions & metadata helpers, update `state.js` dual selection & 5-accordion defaults, and add Addendum 5 shared CSS tokens/rules.

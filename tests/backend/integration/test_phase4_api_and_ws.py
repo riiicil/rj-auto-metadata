@@ -24,7 +24,7 @@ from app.db.database import get_engine, init_db, reset_engine
 from app.db.models import Job
 from app.main import app
 from app.services import exif_service
-from app.services.csv_service import PLATFORM_FILENAMES
+from app.services.csv_service import DEFAULT_CSV_SUBDIR, PLATFORM_FILENAMES
 from app.services.exif_service import ExifStatus, ExifWriteResult
 from app.services.queue_service import get_queue_service, reset_queue_service
 
@@ -405,10 +405,11 @@ def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
                 assert db_job is not None
                 assert secret_api_key not in db_job.settings_snapshot_json
 
-            # Non-destructive default kept all 3 originals and created copies + 6 CSVs
+            # Non-destructive default kept all 3 originals and created copies + 6 CSVs in output_csv/
             assert jpg_src.is_file() and png_src.is_file() and svg_src.is_file()
+            csv_dir = out_dir / DEFAULT_CSV_SUBDIR
             for fname in PLATFORM_FILENAMES.values():
-                assert (out_dir / fname).is_file()
+                assert (csv_dir / fname).is_file()
 
             # Paginated jobs, job items, and global assets endpoints
             jobs_list = tc.get("/api/jobs?limit=10&offset=0")
@@ -451,19 +452,31 @@ def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
 
             platforms_resp = tc.get("/api/exports/platforms")
             assert platforms_resp.status_code == 200
-            assert len(platforms_resp.json()["platforms"]) == 6
+            platforms_list = platforms_resp.json()["platforms"]
+            assert len(platforms_list) == 6
+            plats_by_id = {p["id"]: p for p in platforms_list}
+            assert plats_by_id["vecteezy"]["headers"] == [
+                "Filename",
+                "Title",
+                "Description",
+                "Keywords",
+                "License",
+            ]
+            assert ".mp4" in plats_by_id["depositphotos"]["supported_extensions"]
 
             reexport = tc.post(f"/api/exports/{job_id}", json={})
             assert reexport.status_code == 200
             assert reexport.json()["ok"] is True
+            assert reexport.json()["output_dir"] == str(csv_dir)
 
-            as_rows = _read_csv(out_dir / PLATFORM_FILENAMES["adobe_stock"])
+            as_rows = _read_csv(csv_dir / PLATFORM_FILENAMES["adobe_stock"])
             assert any(row[1] == "Edited: Alpine Summit Horizon." and row[3] == "21" for row in as_rows[1:])
-            rf_rows = _read_csv(out_dir / PLATFORM_FILENAMES["123rf"])
+            rf_rows = _read_csv(csv_dir / PLATFORM_FILENAMES["123rf"])
             assert rf_rows[1][4] == "US"
 
             exp_status = tc.get(f"/api/exports/{job_id}")
             assert exp_status.status_code == 200
+            assert exp_status.json()["output_dir"] == str(csv_dir)
             assert all(f["exists"] and f["size_bytes"] > 0 for f in exp_status.json()["files"])
 
             # Surfacing PermissionError via POST /api/exports/{job_id}

@@ -33,6 +33,8 @@ SUPPORTED_PLATFORMS: tuple[str, ...] = (
     "miricanvas",
 )
 
+DEFAULT_CSV_SUBDIR = "output_csv"
+
 PLATFORM_FILENAMES: dict[str, str] = {
     "adobe_stock": "adobe_stock_export.csv",
     "shutterstock": "shutterstock_export.csv",
@@ -54,10 +56,49 @@ PLATFORM_HEADERS: dict[str, list[str]] = {
         "illustration",
     ],
     "123rf": ["oldfilename", "123rf_filename", "description", "keywords", "country"],
-    "vecteezy": ["Filename", "Title", "Description", "Keywords", "License", "Id"],
+    "vecteezy": ["Filename", "Title", "Description", "Keywords", "License"],
     "depositphotos": ["Filename", "description", "Keywords", "Nudity", "Editorial"],
     "miricanvas": ["fileName", "uniqueId", "elementName", "keywords", "tier", "contentType"],
 }
+
+PLATFORM_SUPPORTED_EXTENSIONS: dict[str, frozenset[str]] = {
+    "shutterstock": frozenset({".eps", ".jpg", ".jpeg", ".tiff", ".tif", ".mov", ".mp4"}),
+    "adobe_stock": frozenset(
+        {".ai", ".eps", ".svg", ".jpg", ".jpeg", ".png", ".mov", ".mp4", ".mpg", ".mpeg"}
+    ),
+    "vecteezy": frozenset({".eps", ".ai", ".svg", ".jpg", ".jpeg", ".png", ".mp4", ".mov"}),
+    "depositphotos": frozenset(
+        {
+            ".eps",
+            ".ai",
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".mov",
+            ".mp4",
+            ".mpg",
+            ".mpeg",
+            ".avi",
+            ".wmv",
+            ".asf",
+            ".dv",
+            ".flv",
+        }
+    ),
+    "123rf": frozenset({".eps", ".jpg", ".jpeg", ".mov", ".mp4", ".wmv", ".avi", ".m2ts"}),
+    "miricanvas": frozenset({".svg", ".jpg", ".jpeg", ".png", ".mp4", ".gif"}),
+}
+
+VECTEEZY_LICENSES: tuple[str, ...] = ("pro", "free", "editorial")
+MIRICANVAS_TIERS: tuple[str, ...] = ("Premium", "Standard")
+MIRICANVAS_CONTENT_TYPES: tuple[str, ...] = (
+    "Photo",
+    "Photo (cut-out)",
+    "SVG element",
+    "PNG element",
+    "Background",
+    "None",
+)
 
 
 @dataclass(frozen=True)
@@ -72,6 +113,8 @@ class CsvExportItem:
     shutterstock_category: str = ""
     is_vector: bool = False
     is_video: bool = False
+    extension: str = ""
+    platform_meta: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,6 +125,7 @@ class PlatformCsvOutcome:
     path: Path
     ok: bool
     row_count: int = 0
+    skipped: bool = False
     error: str | None = None
     error_type: str | None = None
 
@@ -105,6 +149,24 @@ class LockedCsvFile:
     filename: str
     path: Path
     reason: str
+
+
+def resolve_csv_output_dir(
+    base_output_dir: Path | str,
+    *,
+    override_dir: Path | str | None = None,
+) -> Path:
+    """Resolve CSV export directory to ``<Output Folder>/output_csv`` unless overridden."""
+    override_str = str(override_dir or "").strip()
+    if override_str:
+        return Path(override_str)
+    base_str = str(base_output_dir or "").strip()
+    if not base_str:
+        return Path("")
+    base_path = Path(base_str)
+    if base_path.name.casefold() == DEFAULT_CSV_SUBDIR:
+        return base_path
+    return base_path / DEFAULT_CSV_SUBDIR
 
 
 def normalize_export_platforms(platforms: Sequence[str] | None) -> tuple[str, ...]:
@@ -204,8 +266,13 @@ def mark_job_csvs_dirty(job: Job) -> bool:
 
     out_str = str(getattr(job, "output_dir", "") or "").strip()
     if out_str:
-        out_root = Path(out_str)
-        if out_root.is_dir():
+        candidate_dirs: list[Path] = []
+        for candidate in (resolve_csv_output_dir(out_str), Path(out_str)):
+            if str(candidate) and candidate not in candidate_dirs:
+                candidate_dirs.append(candidate)
+        for out_root in candidate_dirs:
+            if not out_root.is_dir():
+                continue
             for plat in SUPPORTED_PLATFORMS:
                 fpath = out_root / PLATFORM_FILENAMES[plat]
                 if fpath.is_file():
@@ -254,10 +321,135 @@ def _decode_keywords_json(raw_json: str) -> tuple[str, ...]:
     return ()
 
 
+def _decode_platform_meta_json(raw_json: str | None) -> dict[str, str]:
+    try:
+        parsed = json.loads(raw_json or "{}")
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for key, val in parsed.items():
+        clean_key = str(key or "").strip()
+        if clean_key and val is not None:
+            cleaned[clean_key] = str(val).strip()
+    return cleaned
+
+
+def _get_meta_value(meta: dict[str, str], *keys: str) -> str | None:
+    if not meta:
+        return None
+    lowered_map = {str(k).strip().lower(): v for k, v in meta.items() if str(k).strip()}
+    for key in keys:
+        if key.lower() in lowered_map:
+            return lowered_map[key.lower()]
+    return None
+
+
+def _normalize_yes_no(value: str | None, *, default: str = "no") -> str:
+    cleaned = str(value or "").strip().lower()
+    if not cleaned:
+        return default
+    if cleaned in ("yes", "y", "true", "1"):
+        return "yes"
+    if cleaned in ("no", "n", "false", "0"):
+        return "no"
+    return default
+
+
+def _normalize_vecteezy_license(value: str | None) -> str:
+    cleaned = str(value or "").strip().lower()
+    if cleaned in VECTEEZY_LICENSES:
+        return cleaned
+    return "pro"
+
+
+def _normalize_miricanvas_tier(value: str | None) -> str:
+    cleaned = str(value or "").strip().lower()
+    if cleaned == "standard":
+        return "Standard"
+    if cleaned == "premium":
+        return "Premium"
+    return "Premium"
+
+
+_MIRICANVAS_CONTENT_TYPE_MAP: dict[str, str] = {
+    "photo": "Photo",
+    "photo (cut-out)": "Photo (cut-out)",
+    "photo(cut-out)": "Photo (cut-out)",
+    "photo (cutout)": "Photo (cut-out)",
+    "photo(cutout)": "Photo (cut-out)",
+    "svg element": "SVG element",
+    "png element": "PNG element",
+    "background": "Background",
+    "none": "None",
+}
+
+
+def detect_miricanvas_content_type(extension: str) -> str:
+    """Detect MiriCanvas ``contentType`` automatically from lowercase file extension."""
+    ext = str(extension or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
+    if ext in (".jpg", ".jpeg"):
+        return "Photo"
+    if ext == ".png":
+        return "PNG element"
+    if ext in (".svg", ".eps", ".ai"):
+        return "SVG element"
+    return "None"
+
+
+def _normalize_miricanvas_content_type(value: str | None, extension: str) -> str:
+    cleaned = re.sub(r"\s+", " ", str(value or "").strip().lower())
+    if cleaned in _MIRICANVAS_CONTENT_TYPE_MAP:
+        return _MIRICANVAS_CONTENT_TYPE_MAP[cleaned]
+    return detect_miricanvas_content_type(extension)
+
+
+def get_item_extension(item: CsvExportItem) -> str:
+    """Return normalized lowercase extension (with leading dot) for ``CsvExportItem``."""
+    ext = Path(str(item.filename or "")).suffix.lower()
+    if ext:
+        return ext
+    raw_ext = str(item.extension or "").strip().lower()
+    if not raw_ext:
+        return ""
+    return raw_ext if raw_ext.startswith(".") else f".{raw_ext}"
+
+
+def is_extension_supported_for_platform(platform: str, extension: str) -> bool:
+    """Return whether ``extension`` is accepted by ``platform`` CSV export."""
+    plat_key = str(platform or "").strip().lower()
+    allowed = PLATFORM_SUPPORTED_EXTENSIONS.get(plat_key)
+    if allowed is None:
+        raise ValueError(
+            f"Unsupported CSV platform '{platform}'. Expected one of: {', '.join(SUPPORTED_PLATFORMS)}."
+        )
+    ext = str(extension or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
+    return ext in allowed
+
+
+def filter_items_for_platform(
+    platform: str,
+    items: Sequence[CsvExportItem],
+) -> list[CsvExportItem]:
+    """Filter ``items`` to those whose extension is supported by ``platform``."""
+    return [
+        item
+        for item in items
+        if is_extension_supported_for_platform(platform, get_item_extension(item))
+    ]
+
+
 def csv_item_from_job_item(item: JobItem) -> CsvExportItem:
     """Convert a persisted SQLite ``JobItem`` into a ``CsvExportItem`` decoupling title from rename."""
     export_filename = Path(item.output_path).name if item.output_path else item.filename
     ext = Path(export_filename).suffix.lower() or str(item.extension or "").lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
     is_vector = item.media_type == "vector" or ext in VECTOR_EXTENSIONS
     is_video = item.media_type == "video" or ext in VIDEO_EXTENSIONS
 
@@ -270,6 +462,8 @@ def csv_item_from_job_item(item: JobItem) -> CsvExportItem:
         shutterstock_category=item.shutterstock_category,
         is_vector=is_vector,
         is_video=is_video,
+        extension=ext,
+        platform_meta=_decode_platform_meta_json(getattr(item, "platform_meta_json", "{}")),
     )
 
 
@@ -282,6 +476,8 @@ def _build_platform_row(
     country_123rf: str,
 ) -> list[str]:
     clean_filename = sanitize_csv_field(Path(item.filename).name)
+    ext = get_item_extension(item)
+    meta = item.platform_meta if isinstance(item.platform_meta, dict) else {}
     desc_200 = sanitize_description(
         sanitize_csv_field(item.description),
         max_chars=200,
@@ -309,7 +505,11 @@ def _build_platform_row(
             is_video=item.is_video,
             auto_category=auto_category,
         )
-        return [clean_filename, as_title, ", ".join(as_tags), as_cat, ""]
+        releases = sanitize_csv_field(
+            _get_meta_value(meta, "adobe_releases", "releases_adobe_stock", "adobe_stock_releases", "releases")
+            or ""
+        )
+        return [clean_filename, as_title, ", ".join(as_tags), as_cat, releases]
 
     if platform == "shutterstock":
         ss_tags = sanitize_keywords(
@@ -326,14 +526,32 @@ def _build_platform_row(
             is_video=item.is_video,
             auto_category=auto_category,
         )
-        illustration_val = "yes" if item.is_vector else ""
+        editorial_val = _normalize_yes_no(
+            _get_meta_value(meta, "shutterstock_editorial", "editorial_shutterstock"),
+            default="no",
+        )
+        mature_val = _normalize_yes_no(
+            _get_meta_value(
+                meta,
+                "shutterstock_mature",
+                "shutterstock_mature_content",
+                "mature_content_shutterstock",
+                "mature_shutterstock",
+            ),
+            default="no",
+        )
+        default_illustration = "yes" if (item.is_vector or ext in VECTOR_EXTENSIONS) else "no"
+        illustration_val = _normalize_yes_no(
+            _get_meta_value(meta, "shutterstock_illustration", "illustration_shutterstock"),
+            default=default_illustration,
+        )
         return [
             clean_filename,
             desc_200,
             ", ".join(ss_tags),
             ss_cat,
-            "no",
-            "",
+            editorial_val,
+            mature_val,
             illustration_val,
         ]
 
@@ -343,7 +561,8 @@ def _build_platform_row(
             target_count=min(max(1, int(max_keywords)), 50),
             platform="123rf",
         )
-        country_code = str(country_123rf or "ID").strip().upper() or "ID"
+        item_country = _get_meta_value(meta, "country_123rf", "123rf_country")
+        country_code = str(item_country or country_123rf or "ID").strip().upper() or "ID"
         return [clean_filename, "", desc_200, ", ".join(rf_tags), country_code]
 
     if platform == "vecteezy":
@@ -361,7 +580,10 @@ def _build_platform_row(
                 platform="vecteezy",
             )
         ]
-        return [clean_filename, vz_title, desc_200, ", ".join(vz_tags), "pro", ""]
+        license_val = _normalize_vecteezy_license(
+            _get_meta_value(meta, "vecteezy_license", "license_vecteezy")
+        )
+        return [clean_filename, vz_title, desc_200, ", ".join(vz_tags), license_val]
 
     if platform == "depositphotos":
         dp_tags = sanitize_keywords(
@@ -369,7 +591,15 @@ def _build_platform_row(
             target_count=min(max(1, int(max_keywords)), 50),
             platform="depositphotos",
         )
-        return [clean_filename, desc_200, ", ".join(dp_tags), "no", "no"]
+        nudity_val = _normalize_yes_no(
+            _get_meta_value(meta, "depositphotos_nudity", "nudity_depositphotos"),
+            default="no",
+        )
+        editorial_val = _normalize_yes_no(
+            _get_meta_value(meta, "depositphotos_editorial", "editorial_depositphotos"),
+            default="no",
+        )
+        return [clean_filename, desc_200, ", ".join(dp_tags), nudity_val, editorial_val]
 
     if platform == "miricanvas":
         stem_name = Path(clean_filename).stem
@@ -384,7 +614,19 @@ def _build_platform_row(
             target_count=min(max(1, int(max_keywords)), 25),
             platform="miricanvas",
         )
-        return [stem_name, "", mc_title, ",".join(mc_tags), "Premium", ""]
+        tier_val = _normalize_miricanvas_tier(
+            _get_meta_value(meta, "miricanvas_tier", "tier_miricanvas")
+        )
+        content_type_val = _normalize_miricanvas_content_type(
+            _get_meta_value(
+                meta,
+                "miricanvas_content_type",
+                "content_type_miricanvas",
+                "miricanvas_contenttype",
+            ),
+            ext,
+        )
+        return [stem_name, "", mc_title, ", ".join(mc_tags), tier_val, content_type_val]
 
     raise ValueError(f"Unsupported platform '{platform}'.")
 
@@ -422,7 +664,7 @@ def export_items_to_csvs(
     country_123rf: str = "ID",
     raise_on_error: bool = False,
 ) -> CsvExportResult:
-    """Export ``items`` atomically across selected stock-platform CSVs using ``csv.writer``."""
+    """Export format-compatible ``items`` atomically across selected stock-platform CSVs."""
     selected_platforms = _normalize_platforms(platforms)
     out_root = Path(output_dir)
     outcomes: dict[str, PlatformCsvOutcome] = {}
@@ -432,6 +674,17 @@ def export_items_to_csvs(
     for platform in selected_platforms:
         target_path = out_root / PLATFORM_FILENAMES[platform]
         header = PLATFORM_HEADERS[platform]
+        compatible_items = filter_items_for_platform(platform, items)
+        if not compatible_items:
+            outcomes[platform] = PlatformCsvOutcome(
+                platform=platform,
+                path=target_path,
+                ok=True,
+                row_count=0,
+                skipped=True,
+            )
+            continue
+
         rows = [
             _build_platform_row(
                 platform,
@@ -440,7 +693,7 @@ def export_items_to_csvs(
                 max_keywords=max_keywords,
                 country_123rf=country_123rf,
             )
-            for item in items
+            for item in compatible_items
         ]
         try:
             _write_single_platform_csv(target_path, header, rows)
@@ -449,6 +702,7 @@ def export_items_to_csvs(
                 path=target_path,
                 ok=True,
                 row_count=len(rows),
+                skipped=False,
             )
             exported_files[platform] = target_path
         except OSError as exc:
@@ -459,6 +713,7 @@ def export_items_to_csvs(
                 path=target_path,
                 ok=False,
                 row_count=0,
+                skipped=False,
                 error=str(exc),
                 error_type=type(exc).__name__,
             )

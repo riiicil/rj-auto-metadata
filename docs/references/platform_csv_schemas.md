@@ -6,14 +6,17 @@
 
 ## 1. Platform CSV Export Matrix
 
-| Platform | Output File | Header Row (Exact) | Quoting & Field Rules | Legacy Bugs to Fix in Phase 3.3 |
+> [!NOTE]
+> Default CSV exports resolve via `resolve_csv_output_dir()` to `<Output Folder>/output_csv/<filename>` unless an explicit override directory is supplied.
+
+| Platform | Output File | Header Row (Exact) | Quoting & Field Rules | Addendum 5 Schema & Filter Rules |
 | :--- | :--- | :--- | :--- | :--- |
-| **Adobe Stock** | `adobe_stock_export.csv` | `Filename,Title,Keywords,Category,Releases` | `csv.writer` (`QUOTE_MINIMAL`); `Title` <= 200 chars, keeps `:`, ends with `.`; `Category` numeric ID (`"1"`..`"21"`); `Releases` `""`. | `write_to_platform_csvs_safe()` comments out `return` (`None` -> silent `False` in wrapper); `auto_kategori` discards AI category; `.` stripped before `rfind('.')`. |
-| **Shutterstock** | `shutterstock_export.csv` | `Filename,Description,Keywords,Categories,Editorial,Mature content,illustration` | `csv.writer` (`QUOTE_MINIMAL`); `Description` <= 200 chars (legacy clamp); `Categories` uses v4 canonical **26 Image / 19 Video** set (`'The Arts'` canonical, `'Arts'` alias); `Editorial` `"no"`; `Mature content` `""`; `illustration` `"yes"` if vector else `""`. | Ignores AI `shutterstock_category`; computes category even when `auto_kategori_enabled=False`; legacy `allowed_image` dropped 6 valid photo categories (`Celebrities`, `Holidays`, `Interiors`, `Miscellaneous`, `Parks/Outdoor`, `Vintage`). |
-| **123RF** | `123rf_export.csv` | `oldfilename,"123rf_filename","description","keywords","country"` | `123rf_filename` `""`; `description` <= 200 chars; `country` defaults `"ID"` (configurable in v4). | Bypasses `csv.writer` (unquoted `oldfilename` breaks on commas in filenames). |
-| **Vecteezy** | `vecteezy_export.csv` | `Filename,Title,Description,Keywords,License,Id` | `Title` <= 200 chars (`:` -> ` -`, ends with `.`); `Description` <= 200 chars; keywords lowercased & `"vector"` stripped; `License` `"pro"`; `Id` `""`. | Bypasses `csv.writer` (unquoted `Filename`); substring `re.sub(r'vector', ...)` corrupts `"vectorized"` -> `"ized"`; string branch leaves `, , ` gaps. |
-| **Depositphotos** | `depositphotos_export.csv` | `Filename,description,Keywords,Nudity,Editorial` | `csv.writer` (`QUOTE_MINIMAL`); canonical **5-column** format confirmed from official Depositphotos CSV tool docs & sample; max **50** keywords; `Nudity` `"no"` (`false`/`0`/`no`); `Editorial` `"no"`. | Legacy `README.md` erroneously listed 7 columns (`Title`, `Category`) not used by Depositphotos CSV uploader. |
-| **Miri Canvas** | `miri_canvas_export.csv` | `fileName,"uniqueId","elementName","keywords","tier","contentType"` | `fileName` extension stripped (`os.path.splitext(filename)[0]`); `elementName` <= 100 chars; max **25** comma-joined keywords; `tier` `"Premium"`; `uniqueId` & `contentType` `""`. | Bypasses `csv.writer` (unquoted `fileName`, unescaped quotes in `elementName`/`keywords`); erroneously runs Vecteezy title & `"vector"` keyword stripping. |
+| **Adobe Stock** | `adobe_stock_export.csv` | `Filename,Title,Keywords,Category,Releases` | `csv.writer` (`QUOTE_MINIMAL`); `Title` <= 200 chars, keeps `:`, ends with `.`; max **49** keywords; `Category` numeric ID (`"1"`..`"21"`); `Releases` from `platform_meta` (default `""`). | Supports `.ai`, `.eps`, `.svg`, `.jpg`, `.jpeg`, `.png`, `.mov`, `.mp4`, `.mpg`, `.mpeg`. |
+| **Shutterstock** | `shutterstock_export.csv` | `Filename,Description,Keywords,Categories,Editorial,Mature content,illustration` | `csv.writer` (`QUOTE_MINIMAL`); `Description` <= 200 chars; max **50** keywords; `Categories` uses v4 canonical **26 Image / 19 Video** set (`'The Arts'` canonical, `'Arts'` alias); `Editorial` default `"no"`; `Mature content` default `"no"`; `illustration` defaults `"yes"` for vectors (`.svg`, `.eps`, `.ai`) else `"no"` (all 3 overridable via `platform_meta`). | Supports `.eps`, `.jpg`, `.jpeg`, `.tiff`, `.tif`, `.mov`, `.mp4`. |
+| **123RF** | `123rf_export.csv` | `oldfilename,"123rf_filename","description","keywords","country"` | `123rf_filename` `""`; `description` <= 200 chars; max **50** keywords; `country` resolves per-item `platform_meta.country_123rf` fallback setting/default `"ID"`. | Supports `.eps`, `.jpg`, `.jpeg`, `.mov`, `.mp4`, `.wmv`, `.avi`, `.m2ts`. |
+| **Vecteezy** | `vecteezy_export.csv` | `Filename,Title,Description,Keywords,License` | **Exact 5 columns** (`Id` removed in Sub-Phase `5.12`); `Title` <= 200 chars (`:` -> ` -`, ends with `.`); `Description` <= 200 chars; keywords lowercased & standalone `"vector"`/`"vectors"` stripped; `License` in `"pro"`, `"free"`, `"editorial"` (default `"pro"`). | Supports `.eps`, `.ai`, `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.mov`. |
+| **Depositphotos** | `depositphotos_export.csv` | `Filename,description,Keywords,Nudity,Editorial` | `csv.writer` (`QUOTE_MINIMAL`); canonical **5-column** format; max **50** keywords; `Nudity` default `"no"`; `Editorial` default `"no"` (both overridable via `platform_meta`). | Supports `.eps`, `.ai`, `.jpg`, `.jpeg`, `.png`, `.mov`, `.mp4`, `.mpg`, `.mpeg`, `.avi`, `.wmv`, `.asf`, `.dv`, `.flv`. |
+| **Miri Canvas** | `miri_canvas_export.csv` | `fileName,"uniqueId","elementName","keywords","tier","contentType"` | Physical CSV keeps all 6 columns (`uniqueId` always `""`; omitted in `Results -> CSV` preview table UI); `fileName` extension stripped; `elementName` <= 100 chars; max **25** keywords joined with `", "`; `tier` in `"Premium"`/`"Standard"` (default `"Premium"`); `contentType` in `"Photo"`, `"Photo (cut-out)"`, `"SVG element"`, `"PNG element"`, `"Background"`, `"None"` (auto-detected from extension unless overridden). | Supports `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.gif`. |
 
 > [!IMPORTANT]
 > **Cross-Platform Behavior & Depositphotos Official Rules**:
@@ -95,3 +98,37 @@ Verified against `RJ_AIO_Metadata/src/services/AiPrompt.js` (`SHUTTERSTOCK_PHOTO
 > - `+5` if any category seed term appears in the lowercased title (evaluated once per category)
 > - `+1` if any category seed term appears in the lowercased description (evaluated once per category)
 > - Zero-score result: `""` for Adobe Stock & Shutterstock Image; `"Nature"` for Shutterstock Video.
+
+---
+
+## 4. Per-Platform Format Compatibility & Zero-Compatible Skip (`PLATFORM_SUPPORTED_EXTENSIONS`)
+
+`csv_service.py` filters exported items per platform based on lowercase extension (`filter_items_for_platform`). When a platform has `0` compatible completed assets in a job, CSV creation is skipped (`skipped=True`, `row_count=0`, no empty CSV written on disk, and skipped platforms do not trigger `423 CSV_FILE_LOCKED`).
+
+| Platform | Supported Extensions (`PLATFORM_SUPPORTED_EXTENSIONS`) |
+| :--- | :--- |
+| **Adobe Stock** | `.ai`, `.eps`, `.svg`, `.jpg`, `.jpeg`, `.png`, `.mov`, `.mp4`, `.mpg`, `.mpeg` |
+| **Shutterstock** | `.eps`, `.jpg`, `.jpeg`, `.tiff`, `.tif`, `.mov`, `.mp4` |
+| **123RF** | `.eps`, `.jpg`, `.jpeg`, `.mov`, `.mp4`, `.wmv`, `.avi`, `.m2ts` |
+| **Vecteezy** | `.eps`, `.ai`, `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.mov` |
+| **Depositphotos** | `.eps`, `.ai`, `.jpg`, `.jpeg`, `.png`, `.mov`, `.mp4`, `.mpg`, `.mpeg`, `.avi`, `.wmv`, `.asf`, `.dv`, `.flv` |
+| **Miri Canvas** | `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.gif` |
+
+---
+
+## 5. Canonical Per-Item `JobItem.platform_meta` Keys
+
+Per-item platform metadata overrides persist in `JobItem.platform_meta_json` (`JobItemOut.platform_meta` / `JobItemPatchRequest.platform_meta`).
+
+| Platform | Canonical Key | Accepted Aliases | Allowed Values / Default |
+| :--- | :--- | :--- | :--- |
+| **Adobe Stock** | `adobe_releases` | `releases_adobe_stock`, `adobe_stock_releases`, `releases` | Free text (`""` default) |
+| **Shutterstock** | `shutterstock_editorial` | `editorial_shutterstock` | `"no"` (default) / `"yes"` |
+| **Shutterstock** | `shutterstock_mature` | `shutterstock_mature_content`, `mature_content_shutterstock`, `mature_shutterstock` | `"no"` (default) / `"yes"` |
+| **Shutterstock** | `shutterstock_illustration` | `illustration_shutterstock` | `"yes"` for vectors (`.svg`, `.eps`, `.ai`), else `"no"` |
+| **123RF** | `country_123rf` | `123rf_country` | ISO 3166-1 alpha-2 uppercase (`"ID"` default) |
+| **Vecteezy** | `vecteezy_license` | `license_vecteezy` | `"pro"` (default) / `"free"` / `"editorial"` |
+| **Depositphotos** | `depositphotos_nudity` | `nudity_depositphotos` | `"no"` (default) / `"yes"` |
+| **Depositphotos** | `depositphotos_editorial` | `editorial_depositphotos` | `"no"` (default) / `"yes"` |
+| **Miri Canvas** | `miricanvas_tier` | `tier_miricanvas` | `"Premium"` (default) / `"Standard"` |
+| **Miri Canvas** | `miricanvas_content_type` | `content_type_miricanvas`, `miricanvas_contenttype` | `"Photo"`, `"Photo (cut-out)"`, `"SVG element"`, `"PNG element"`, `"Background"`, `"None"` (auto-detected from extension if omitted) |

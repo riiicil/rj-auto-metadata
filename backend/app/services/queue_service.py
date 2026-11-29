@@ -27,7 +27,12 @@ from app.core.security import mask_settings_secrets, validate_ai_base_url
 from app.db.database import get_engine
 from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
 from app.schemas.schemas import AppSettingsSchema, format_utc_iso
-from app.services.csv_service import CsvExportResult, export_job_csvs, mark_job_csvs_exported
+from app.services.csv_service import (
+    CsvExportResult,
+    export_job_csvs,
+    mark_job_csvs_exported,
+    resolve_csv_output_dir,
+)
 from app.services.dependency_service import get_tool_path
 from app.services.exif_service import ExifToolWorker
 from app.services.media_prep_service import (
@@ -1143,10 +1148,11 @@ class QueueService:
                     ).all()
                 )
                 if completed_count > 0 and config.auto_export_csv and config.csv_export_platforms:
+                    csv_output_dir = resolve_csv_output_dir(config.output_dir)
                     csv_result = export_job_csvs(
                         session,
                         job_id,
-                        config.output_dir,
+                        csv_output_dir,
                         platforms=config.csv_export_platforms,
                         auto_category=config.auto_category,
                         max_keywords=config.keyword_count,
@@ -1188,6 +1194,7 @@ class QueueService:
                     "timestamp": format_utc_iso(utc_now()),
                 }
                 emit_job_event("jobs", export_event)
+                skipped_plats = [plat for plat, out in csv_result.outcomes.items() if out.skipped]
                 if not csv_result.ok:
                     emit_log(
                         job_uid,
@@ -1195,16 +1202,33 @@ class QueueService:
                         level="ERROR",
                         label=job_label,
                     )
-                else:
+                elif csv_result.exported_files and skipped_plats:
+                    emit_log(
+                        job_uid,
+                        (
+                            f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}' "
+                            f"(skipped 0-compatible: {', '.join(skipped_plats)})"
+                        ),
+                        level="INFO",
+                        label=job_label,
+                    )
+                elif csv_result.exported_files:
                     emit_log(
                         job_uid,
                         f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}'",
                         level="INFO",
                         label=job_label,
                     )
+                else:
+                    emit_log(
+                        job_uid,
+                        f"Skipped automatic CSV export for job #{job_id}: 0 compatible completed assets.",
+                        level="INFO",
+                        label=job_label,
+                    )
 
             # Opt-in original file deletion runs STRICTLY after copy, EXIF, DB, and CSV verification.
-            if config.move_processed_originals and csv_result is not None and csv_result.ok:
+            if config.move_processed_originals and csv_result is not None and csv_result.ok and csv_result.exported_files:
                 self._cleanup_verified_originals(job_id, job_uid, job_label)
             elif config.move_processed_originals and completed_count > 0:
                 emit_log(

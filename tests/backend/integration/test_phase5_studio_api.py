@@ -22,7 +22,7 @@ from app.core.security import get_bridge_token
 from app.db.database import get_engine, init_db, reset_engine
 from app.db.models import Job, JobItem, JobStatus
 from app.main import app
-from app.services.csv_service import PLATFORM_FILENAMES, check_csv_files_locked
+from app.services.csv_service import DEFAULT_CSV_SUBDIR, PLATFORM_FILENAMES, check_csv_files_locked
 from app.services.exif_service import ExifStatus, ExifWriteResult
 from app.services.queue_service import get_queue_service, reset_queue_service
 
@@ -250,10 +250,12 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
         assert job1["status"] == "completed"
         assert job1["completed_items"] == 2
         assert len(job1["source_paths"]) == 2
+        assert not (out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"]).exists()
         assert not (out_dir / PLATFORM_FILENAMES["adobe_stock"]).exists()
 
-        # 3) Enable auto_export_csv for selected 2 platforms and run another job
+        # 3) Enable auto_export_csv for selected 2 platforms and run another job (exports into output_csv/)
         out_dir_auto = tmp_path / "exports_auto"
+        csv_dir_auto = out_dir_auto / DEFAULT_CSV_SUBDIR
         out_dir_auto.mkdir(parents=True, exist_ok=True)
         create_auto = tc.post(
             "/api/jobs",
@@ -271,12 +273,13 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
         job2_id = create_auto.json()["job"]["id"]
         job2 = _wait_terminal(tc, job2_id)
         assert job2["status"] == "completed"
-        assert (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).is_file()
-        assert (out_dir_auto / PLATFORM_FILENAMES["vecteezy"]).is_file()
-        assert not (out_dir_auto / PLATFORM_FILENAMES["shutterstock"]).exists()
+        assert (csv_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).is_file()
+        assert (csv_dir_auto / PLATFORM_FILENAMES["vecteezy"]).is_file()
+        assert not (csv_dir_auto / PLATFORM_FILENAMES["shutterstock"]).exists()
 
         # Export status reports up-to-date (needs_reexport=False)
         exp_status = tc.get(f"/api/exports/{job2_id}").json()
+        assert exp_status["output_dir"] == str(csv_dir_auto)
         by_plat = {f["platform"]: f for f in exp_status["files"]}
         assert by_plat["adobe_stock"]["exists"] is True
         assert by_plat["adobe_stock"]["needs_reexport"] is False
@@ -286,7 +289,7 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
         items_res = tc.get(f"/api/jobs/{job2_id}/items").json()["items"]
         first_item = items_res[0]
         item_id = first_item["id"]
-        original_csv_bytes = (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes()
+        original_csv_bytes = (csv_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes()
 
         patch_res = tc.patch(
             f"/api/assets/{item_id}",
@@ -294,7 +297,7 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
         )
         assert patch_res.status_code == 200
         assert patch_res.json()["title"] == "Updated Studio Composition Title"
-        assert (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes() == original_csv_bytes
+        assert (csv_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes() == original_csv_bytes
 
         exp_dirty = tc.get(f"/api/exports/{job2_id}").json()
         dirty_map = {f["platform"]: f for f in exp_dirty["files"]}
@@ -320,9 +323,9 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
         assert post_reembed.json()["exif_status"] == "exif_ok"
 
         # 7) Lock one target CSV file and verify HTTP 423 CSV_FILE_LOCKED before any partial overwrite
-        vecteezy_path = out_dir_auto / PLATFORM_FILENAMES["vecteezy"]
+        vecteezy_path = csv_dir_auto / PLATFORM_FILENAMES["vecteezy"]
         vecteezy_before = vecteezy_path.read_bytes()
-        adobe_before = (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes()
+        adobe_before = (csv_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes()
 
         locked_handle = vecteezy_path.open("r+b")
         try:
@@ -330,7 +333,7 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
                 locked_handle.seek(0)
                 msvcrt.locking(locked_handle.fileno(), msvcrt.LK_NBLCK, 1)
                 # Direct helper verification
-                detected = check_csv_files_locked(out_dir_auto, ["adobe_stock", "vecteezy"])
+                detected = check_csv_files_locked(csv_dir_auto, ["adobe_stock", "vecteezy"])
                 assert [d.platform for d in detected] == ["vecteezy"]
             else:
                 monkeypatch.setattr(
@@ -360,7 +363,7 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
             assert len(lock_body["locked_files"]) == 1
             assert lock_body["locked_files"][0]["platform"] == "vecteezy"
             # Neither CSV was overwritten when lock tripped
-            assert (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes() == adobe_before
+            assert (csv_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).read_bytes() == adobe_before
         finally:
             if msvcrt is not None:
                 try:
@@ -379,7 +382,7 @@ def test_multisource_job_auto_export_toggle_stale_sync_exif_reembed_and_csv_lock
         assert reexport_ok.status_code == 200
         assert reexport_ok.json()["ok"] is True
 
-        with (out_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).open("r", encoding="utf-8", newline="") as fh:
+        with (csv_dir_auto / PLATFORM_FILENAMES["adobe_stock"]).open("r", encoding="utf-8", newline="") as fh:
             rows = list(csv.reader(fh))
         assert any("Updated Studio Composition Title" in row[1] for row in rows[1:])
 
@@ -715,6 +718,157 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                         running_job.status = JobStatus.STOPPED
                         session.add(running_job)
                         session.commit()
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_export_output_csv_override_format_filtering_zero_skip_and_platform_meta(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        src_dir = tmp_path / "mixed_512_src"
+        out_dir = tmp_path / "mixed_512_out"
+        custom_csv_dir = tmp_path / "custom_csv_override"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        img_png = _make_png(src_dir / "sticker.png")
+        img_svg = _make_svg(src_dir / "emblem.svg")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/chat/completions"):
+                return httpx.Response(200, json=_chat_ok("Teal Graphic Asset"), request=request)
+            return httpx.Response(404, json={"error": "unexpected"}, request=request)
+
+        queue = get_queue_service()
+        queue._transport = httpx.MockTransport(handler)
+
+        async def fake_embed(file_path: Path, metadata: Any, **kwargs: Any) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.SKIPPED_UNSUPPORTED, profile="unsupported")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "api_keys_by_provider": {"OpenAI": ["sk-studio-512-key"]},
+                    "auto_export_csv": True,
+                    "csv_export_platforms": [
+                        "adobe_stock",
+                        "shutterstock",
+                        "123rf",
+                        "vecteezy",
+                        "depositphotos",
+                        "miricanvas",
+                    ],
+                },
+            )
+
+            created = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(img_png), str(img_svg)],
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                },
+            )
+            assert created.status_code == 201
+            job_id = created.json()["job"]["id"]
+            done_job = _wait_terminal(tc, job_id)
+            assert done_job["status"] == "completed"
+            assert done_job["completed_items"] == 2
+
+            # Auto-export creates output_csv/ and skips 0-compatible platforms (shutterstock, 123rf)
+            csv_dir = out_dir / DEFAULT_CSV_SUBDIR
+            assert not (csv_dir / PLATFORM_FILENAMES["shutterstock"]).exists()
+            assert not (csv_dir / PLATFORM_FILENAMES["123rf"]).exists()
+            assert (csv_dir / PLATFORM_FILENAMES["adobe_stock"]).is_file()
+            assert (csv_dir / PLATFORM_FILENAMES["vecteezy"]).is_file()
+            assert (csv_dir / PLATFORM_FILENAMES["depositphotos"]).is_file()
+            assert (csv_dir / PLATFORM_FILENAMES["miricanvas"]).is_file()
+
+            # Depositphotos receives only sticker.png (emblem.svg excluded)
+            with (csv_dir / PLATFORM_FILENAMES["depositphotos"]).open("r", encoding="utf-8", newline="") as fh:
+                dp_rows = list(csv.reader(fh))
+            assert [r[0] for r in dp_rows[1:]] == ["sticker.png"]
+
+            # GET /api/exports/{job_id} reports compatible_count, total_completed, and output_csv dir
+            exp_status = tc.get(f"/api/exports/{job_id}")
+            assert exp_status.status_code == 200
+            status_body = exp_status.json()
+            assert status_body["output_dir"] == str(csv_dir)
+            by_plat = {entry["platform"]: entry for entry in status_body["files"]}
+            assert by_plat["shutterstock"]["exists"] is False
+            assert by_plat["shutterstock"]["compatible_count"] == 0
+            assert by_plat["shutterstock"]["total_completed"] == 2
+            assert by_plat["123rf"]["compatible_count"] == 0
+            assert by_plat["depositphotos"]["compatible_count"] == 1
+            assert by_plat["adobe_stock"]["compatible_count"] == 2
+
+            # Patch platform_meta on sticker.png -> marks output_csv files dirty
+            items = tc.get(f"/api/jobs/{job_id}/items").json()["items"]
+            png_item = next(it for it in items if it["filename"] == "sticker.png")
+            patch_meta = tc.patch(
+                f"/api/assets/{png_item['id']}",
+                json={
+                    "platform_meta": {
+                        "adobe_releases": "Model Release 42",
+                        "depositphotos_nudity": "yes",
+                        "depositphotos_editorial": "yes",
+                        "vecteezy_license": "free",
+                        "miricanvas_tier": "Standard",
+                        "miricanvas_content_type": "Photo (cut-out)",
+                    }
+                },
+            )
+            assert patch_meta.status_code == 200
+            dirty_status = tc.get(f"/api/exports/{job_id}").json()
+            dirty_by_plat = {entry["platform"]: entry for entry in dirty_status["files"]}
+            assert dirty_by_plat["depositphotos"]["needs_reexport"] is True
+
+            # POST /api/exports/{job_id} with explicit override directory writes directly without double-nesting
+            custom_exp = tc.post(
+                f"/api/exports/{job_id}",
+                json={
+                    "output_dir": str(custom_csv_dir),
+                    "platforms": ["shutterstock", "adobe_stock", "vecteezy", "depositphotos", "miricanvas"],
+                },
+            )
+            assert custom_exp.status_code == 200
+            exp_body = custom_exp.json()
+            assert exp_body["ok"] is True
+            assert exp_body["output_dir"] == str(custom_csv_dir)
+            assert exp_body["outcomes"]["shutterstock"]["skipped"] is True
+            assert exp_body["outcomes"]["shutterstock"]["row_count"] == 0
+            assert not (custom_csv_dir / PLATFORM_FILENAMES["shutterstock"]).exists()
+            assert not (custom_csv_dir / DEFAULT_CSV_SUBDIR).exists()
+
+            with (custom_csv_dir / PLATFORM_FILENAMES["adobe_stock"]).open("r", encoding="utf-8", newline="") as fh:
+                as_rows = list(csv.reader(fh))
+            assert any(r[0] == "sticker.png" and r[4] == "Model Release 42" for r in as_rows[1:])
+
+            with (custom_csv_dir / PLATFORM_FILENAMES["vecteezy"]).open("r", encoding="utf-8", newline="") as fh:
+                vz_rows = list(csv.reader(fh))
+            assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License"]
+            assert any(r[0] == "sticker.png" and r[4] == "free" for r in vz_rows[1:])
+
+            with (custom_csv_dir / PLATFORM_FILENAMES["depositphotos"]).open("r", encoding="utf-8", newline="") as fh:
+                dp_custom_rows = list(csv.reader(fh))
+            assert dp_custom_rows[1] == ["sticker.png", dp_custom_rows[1][1], dp_custom_rows[1][2], "yes", "yes"]
+
+            with (custom_csv_dir / PLATFORM_FILENAMES["miricanvas"]).open("r", encoding="utf-8", newline="") as fh:
+                mc_rows = list(csv.reader(fh))
+            assert any(r[0] == "sticker" and r[1] == "" and r[4:] == ["Standard", "Photo (cut-out)"] for r in mc_rows[1:])
+
+            # GET /api/exports/{job_id}?output_dir=<custom> inspects override dir cleanly
+            custom_status = tc.get(f"/api/exports/{job_id}", params={"output_dir": str(custom_csv_dir)})
+            assert custom_status.status_code == 200
+            assert custom_status.json()["output_dir"] == str(custom_csv_dir)
     finally:
         reset_queue_service()
         reset_engine()

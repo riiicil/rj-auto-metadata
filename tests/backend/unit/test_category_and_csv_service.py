@@ -24,11 +24,16 @@ from app.services.category_service import (
     resolve_shutterstock_category,
 )
 from app.services.csv_service import (
+    DEFAULT_CSV_SUBDIR,
     PLATFORM_FILENAMES,
+    PLATFORM_SUPPORTED_EXTENSIONS,
     SUPPORTED_PLATFORMS,
     CsvExportItem,
+    detect_miricanvas_content_type,
     export_items_to_csvs,
     export_job_csvs,
+    filter_items_for_platform,
+    resolve_csv_output_dir,
 )
 
 
@@ -147,7 +152,7 @@ def test_six_platform_csv_schemas_quoting_sanitizers_and_limits(tmp_path: Path) 
     assert [t.lower() for t in as_tags_row1].count("railway station") == 1
     assert as_rows[2][3] == "8"
 
-    # 2. Shutterstock
+    # 2. Shutterstock (defaults: Editorial=no, Mature content=no, illustration=yes for vectors else no)
     ss_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["shutterstock"])
     assert ss_rows[0] == [
         "Filename",
@@ -158,20 +163,20 @@ def test_six_platform_csv_schemas_quoting_sanitizers_and_limits(tmp_path: Path) 
         "Mature content",
         "illustration",
     ]
-    assert ss_rows[1][3] == "The Arts"
-    assert ss_rows[1][6] == ""
-    assert ss_rows[2][3] == "Abstract"
-    assert ss_rows[2][6] == "yes"
+    assert ss_rows[1][3:] == ["The Arts", "no", "no", "no"]
+    assert ss_rows[2][3:] == ["Abstract", "no", "no", "yes"]
 
-    # 3. 123RF (properly CSV-quoted filename + configurable country)
+    # 3. 123RF (properly CSV-quoted filename + configurable country; .eps & .jpg both supported)
     rf_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["123rf"])
     assert rf_rows[0] == ["oldfilename", "123rf_filename", "description", "keywords", "country"]
     assert rf_rows[1][0] == 'sunset, "golden" (1).jpg'
     assert rf_rows[1][4] == "US"
+    assert len(rf_rows) == 3
 
-    # 4. Vecteezy (colon -> ' -', standalone 'vector'/'vectors' stripped, 'vectorized'/'eigenvector' intact)
+    # 4. Vecteezy (exact 5 columns without Id, colon -> ' -', standalone 'vector'/'vectors' stripped)
     vz_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["vecteezy"])
-    assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License", "Id"]
+    assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License"]
+    assert len(vz_rows[1]) == 5
     assert vz_rows[1][0] == 'sunset, "golden" (1).jpg'
     assert vz_rows[1][1] == "Sunset - Golden Valley Overlook."
     assert vz_rows[1][4] == "pro"
@@ -188,22 +193,214 @@ def test_six_platform_csv_schemas_quoting_sanitizers_and_limits(tmp_path: Path) 
     assert dp_rows[0] == ["Filename", "description", "Keywords", "Nudity", "Editorial"]
     assert dp_rows[1][3:] == ["no", "no"]
 
-    # 6. Miri Canvas (stem without ext, preserves 'vector', 25-tag cap, 100-char elementName)
+    # 6. Miri Canvas (stem without ext, .eps excluded, ', ' joined keywords, 25-tag cap, tier/contentType)
     mc_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["miricanvas"])
     assert mc_rows[0] == ["fileName", "uniqueId", "elementName", "keywords", "tier", "contentType"]
+    assert len(mc_rows) == 2
     assert mc_rows[1][0] == 'sunset, "golden" (1)'
+    assert mc_rows[1][1] == ""
     assert mc_rows[1][2] == "Sunset - Golden Valley Overlook"
-    mc_tags_1 = mc_rows[1][3].split(",")
+    assert ", " in mc_rows[1][3]
+    mc_tags_1 = mc_rows[1][3].split(", ")
     assert len(mc_tags_1) == 25
     assert "vector" in [t.lower() for t in mc_tags_1]
-    assert mc_rows[2][0] == "abstract_icon"
-    assert "vector" in mc_rows[2][3].split(",")
     assert mc_rows[1][4] == "Premium"
+    assert mc_rows[1][5] == "Photo"
 
     # Settings schema validates configurable country_123rf
     cfg = AppSettingsSchema(country_123rf="jp")
     assert cfg.country_123rf == "JP"
     assert AppSettingsSchema(country_123rf="").country_123rf == "ID"
+
+
+def test_resolve_csv_output_dir_defaults_and_overrides(tmp_path: Path) -> None:
+    base_dir = tmp_path / "batch_output"
+    assert resolve_csv_output_dir(base_dir) == base_dir / DEFAULT_CSV_SUBDIR
+    assert resolve_csv_output_dir(str(base_dir / DEFAULT_CSV_SUBDIR)) == base_dir / DEFAULT_CSV_SUBDIR
+    custom_dir = tmp_path / "custom_csv_dest"
+    assert resolve_csv_output_dir(base_dir, override_dir=custom_dir) == custom_dir
+    assert resolve_csv_output_dir(base_dir, override_dir="   ") == base_dir / DEFAULT_CSV_SUBDIR
+    assert resolve_csv_output_dir("") == Path("")
+
+
+def test_platform_meta_overrides_and_miricanvas_content_type_detection(tmp_path: Path) -> None:
+    assert detect_miricanvas_content_type(".jpg") == "Photo"
+    assert detect_miricanvas_content_type(".JPEG") == "Photo"
+    assert detect_miricanvas_content_type(".png") == "PNG element"
+    assert detect_miricanvas_content_type(".svg") == "SVG element"
+    assert detect_miricanvas_content_type(".eps") == "SVG element"
+    assert detect_miricanvas_content_type(".ai") == "SVG element"
+    assert detect_miricanvas_content_type(".mp4") == "None"
+    assert detect_miricanvas_content_type(".gif") == "None"
+
+    items = [
+        CsvExportItem(
+            filename="portrait.jpg",
+            title="Editorial Portrait Scene.",
+            description="Street portrait at dusk.",
+            keywords=("portrait", "street", "dusk"),
+            adobe_category="13",
+            shutterstock_category="People",
+            platform_meta={
+                "adobe_releases": "Model Release 01, Model Release 02",
+                "shutterstock_editorial": "yes",
+                "shutterstock_mature": "yes",
+                "shutterstock_illustration": "yes",
+                "country_123rf": "jp",
+                "vecteezy_license": "editorial",
+                "depositphotos_nudity": "yes",
+                "depositphotos_editorial": "yes",
+                "miricanvas_tier": "Standard",
+                "miricanvas_content_type": "Photo (cut-out)",
+            },
+        ),
+        CsvExportItem(
+            filename="badge.svg",
+            title="Minimal Geometric Badge",
+            description="Clean vector emblem.",
+            keywords=("badge", "minimal"),
+            adobe_category="8",
+            shutterstock_category="Abstract",
+            is_vector=True,
+            platform_meta={
+                "vecteezy_license": "free",
+                "miricanvas_tier": "invalid-tier",
+                "miricanvas_content_type": "Background",
+            },
+        ),
+        CsvExportItem(
+            filename="cutout.png",
+            title="Isolated Plant Cutout",
+            description="Botanical leaf cutout.",
+            keywords=("plant", "leaf"),
+            platform_meta={
+                "vecteezy_license": "invalid-license",
+            },
+        ),
+        CsvExportItem(
+            filename="vector_override.eps",
+            title="Technical Diagram",
+            description="Clean vector schematic.",
+            keywords=("diagram", "schematic"),
+            is_vector=True,
+            platform_meta={
+                "shutterstock_illustration": "no",
+            },
+        ),
+    ]
+
+    result = export_items_to_csvs(tmp_path, items, country_123rf="ID")
+    assert result.ok is True
+
+    as_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["adobe_stock"])
+    assert as_rows[1][4] == "Model Release 01, Model Release 02"
+    assert as_rows[2][4] == ""
+
+    ss_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["shutterstock"])
+    assert [r[0] for r in ss_rows[1:]] == ["portrait.jpg", "vector_override.eps"]
+    assert ss_rows[1][4:] == ["yes", "yes", "yes"]
+    assert ss_rows[2][4:] == ["no", "no", "no"]
+
+    rf_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["123rf"])
+    assert [r[0] for r in rf_rows[1:]] == ["portrait.jpg", "vector_override.eps"]
+    assert rf_rows[1][4] == "JP"
+    assert rf_rows[2][4] == "ID"
+
+    vz_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["vecteezy"])
+    assert [r[4] for r in vz_rows[1:]] == ["editorial", "free", "pro", "pro"]
+
+    dp_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["depositphotos"])
+    assert dp_rows[1][3:] == ["yes", "yes"]
+    assert dp_rows[2][3:] == ["no", "no"]
+
+    mc_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["miricanvas"])
+    assert [r[0] for r in mc_rows[1:]] == ["portrait", "badge", "cutout"]
+    assert mc_rows[1][1] == ""
+    assert mc_rows[1][4:] == ["Standard", "Photo (cut-out)"]
+    assert mc_rows[2][4:] == ["Premium", "Background"]
+    assert mc_rows[3][4:] == ["Premium", "PNG element"]
+
+
+def test_per_platform_format_filtering_and_zero_compatible_skip(tmp_path: Path) -> None:
+    mixed_items = [
+        CsvExportItem(filename=f"asset_{ext.lstrip('.')}{ext}", title=f"Asset {ext}", description="Desc", keywords=("art",))
+        for ext in (
+            ".jpg",
+            ".png",
+            ".tiff",
+            ".tif",
+            ".svg",
+            ".eps",
+            ".ai",
+            ".mp4",
+            ".mov",
+            ".mpg",
+            ".mpeg",
+            ".avi",
+            ".wmv",
+            ".asf",
+            ".dv",
+            ".flv",
+            ".m2ts",
+            ".gif",
+            ".mkv",
+        )
+    ]
+
+    mixed_dir = tmp_path / "mixed"
+    res_mixed = export_items_to_csvs(mixed_dir, mixed_items)
+    assert res_mixed.ok is True
+    assert set(res_mixed.exported_files.keys()) == set(SUPPORTED_PLATFORMS)
+
+    expected_by_platform: dict[str, set[str]] = {
+        "shutterstock": {"asset_jpg.jpg", "asset_tiff.tiff", "asset_tif.tif", "asset_eps.eps", "asset_mp4.mp4", "asset_mov.mov"},
+        "adobe_stock": {"asset_jpg.jpg", "asset_png.png", "asset_svg.svg", "asset_eps.eps", "asset_ai.ai", "asset_mp4.mp4", "asset_mov.mov", "asset_mpg.mpg", "asset_mpeg.mpeg"},
+        "vecteezy": {"asset_jpg.jpg", "asset_png.png", "asset_svg.svg", "asset_eps.eps", "asset_ai.ai", "asset_mp4.mp4", "asset_mov.mov"},
+        "depositphotos": {"asset_jpg.jpg", "asset_png.png", "asset_eps.eps", "asset_ai.ai", "asset_mp4.mp4", "asset_mov.mov", "asset_mpg.mpg", "asset_mpeg.mpeg", "asset_avi.avi", "asset_wmv.wmv", "asset_asf.asf", "asset_dv.dv", "asset_flv.flv"},
+        "123rf": {"asset_jpg.jpg", "asset_eps.eps", "asset_mp4.mp4", "asset_mov.mov", "asset_avi.avi", "asset_wmv.wmv", "asset_m2ts.m2ts"},
+        "miricanvas": {"asset_jpg.jpg", "asset_png.png", "asset_svg.svg", "asset_mp4.mp4", "asset_gif.gif"},
+    }
+    for plat, expected_names in expected_by_platform.items():
+        filtered = filter_items_for_platform(plat, mixed_items)
+        assert {it.filename for it in filtered} == expected_names
+        assert ".mkv" not in PLATFORM_SUPPORTED_EXTENSIONS[plat]
+        rows = _read_csv(mixed_dir / PLATFORM_FILENAMES[plat])
+        assert len(rows) - 1 == len(expected_names)
+        assert res_mixed.outcomes[plat].row_count == len(expected_names)
+        assert res_mixed.outcomes[plat].skipped is False
+
+    # Depositphotos includes .mp4 and excludes .svg
+    dp_names = {r[0] for r in _read_csv(mixed_dir / PLATFORM_FILENAMES["depositphotos"])[1:]}
+    assert "asset_mp4.mp4" in dp_names
+    assert "asset_svg.svg" not in dp_names
+
+    # Zero-compatible platform skip: PNG-only batch skips shutterstock and 123rf cleanly without writing empty files
+    png_only_dir = tmp_path / "png_only"
+    png_item = CsvExportItem(filename="icon.png", title="PNG Icon", description="Transparent icon", keywords=("icon",))
+    res_png = export_items_to_csvs(png_only_dir, [png_item])
+    assert res_png.ok is True
+    for skipped_plat in ("shutterstock", "123rf"):
+        assert skipped_plat not in res_png.exported_files
+        assert res_png.outcomes[skipped_plat].ok is True
+        assert res_png.outcomes[skipped_plat].skipped is True
+        assert res_png.outcomes[skipped_plat].row_count == 0
+        assert not (png_only_dir / PLATFORM_FILENAMES[skipped_plat]).exists()
+    for written_plat in ("adobe_stock", "vecteezy", "depositphotos", "miricanvas"):
+        assert written_plat in res_png.exported_files
+        assert res_png.outcomes[written_plat].skipped is False
+        assert res_png.outcomes[written_plat].row_count == 1
+        assert (png_only_dir / PLATFORM_FILENAMES[written_plat]).is_file()
+
+    # Unsupported-only batch skips all 6 platforms cleanly
+    mkv_dir = tmp_path / "mkv_only"
+    res_mkv = export_items_to_csvs(
+        mkv_dir,
+        [CsvExportItem(filename="raw.mkv", title="Raw Clip", description="Unsupported clip", keywords=("raw",))],
+    )
+    assert res_mkv.ok is True
+    assert res_mkv.exported_files == {}
+    assert all(out.skipped and out.ok and out.row_count == 0 for out in res_mkv.outcomes.values())
+    assert not any((mkv_dir / fname).exists() for fname in PLATFORM_FILENAMES.values())
 
 
 def test_export_job_csvs_from_sqlite_and_surface_permission_error(
@@ -238,6 +435,14 @@ def test_export_job_csvs_from_sqlite_and_surface_permission_error(
                     keywords_json=json.dumps(["alpine peak", "mountain", "dawn"]),
                     adobe_category_id="11",
                     shutterstock_category="Nature",
+                    platform_meta_json=json.dumps(
+                        {
+                            "adobe_releases": "Property Release 99",
+                            "country_123rf": "DE",
+                            "vecteezy_license": "free",
+                            "miricanvas_tier": "Standard",
+                        }
+                    ),
                 )
             )
             session.add(
@@ -259,6 +464,13 @@ def test_export_job_csvs_from_sqlite_and_surface_permission_error(
             assert len(as_rows) == 2
             assert as_rows[1][0] == "Renamed Photo (1).jpg"
             assert as_rows[1][1] == "Alpine Dawn Peak."
+            assert as_rows[1][4] == "Property Release 99"
+            rf_rows = _read_csv(export_dir / PLATFORM_FILENAMES["123rf"])
+            assert rf_rows[1][4] == "DE"
+            vz_rows = _read_csv(export_dir / PLATFORM_FILENAMES["vecteezy"])
+            assert vz_rows[1][4] == "free"
+            mc_rows = _read_csv(export_dir / PLATFORM_FILENAMES["miricanvas"])
+            assert mc_rows[1][4:] == ["Standard", "Photo"]
 
         # Surface PermissionError when target CSV is locked (e.g. open in Excel)
         real_replace = os.replace
