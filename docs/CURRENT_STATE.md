@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-11-30*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.21` Complete — Addendum 6 Settings Dependency States & Logs Viewer Polish)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.22` Complete — Addendum 6 Test Expansion, Doc Sync, Clean Build & Packaged CDP Verification)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.21` `[COMPLETE]`, `5.22` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI**: `[COMPLETE]` (`5.1`-`5.22` `[COMPLETE]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.21`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), and Addendum 6 (`5.17`-`5.21` `[COMPLETE]`, `5.22` `[PLANNED]`) |
+| `task/electron-vanilla-ui` | Complete (`5.1`-`5.22`) | Phase 5: Electron Shell, Packaging Pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), and Addendum 6 (`5.17`-`5.22` `[COMPLETE]`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` synchronized through Sub-Phase `5.21` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6 Studio specs | `[COMPLETE]` |
-| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP rebuilt & verified via `scripts/build.ps1 -Clean` and CDP smoke test in `5.16` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` synchronized through Sub-Phase `5.22` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6 Studio specs | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP rebuilt & verified via `scripts/build.ps1 -Clean` + `-SkipBackendBundle` and packaged CDP smoke test in `5.22` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4/5 (`5.6`/`5.11`/`5.12`) + Sub-Phase `5.17` (`POST /api/settings/reveal-keys` with `Cache-Control: no-store` & zero logging, `Custom` bounds override synchronization via `sync_custom_bounds_override()`, explicit `WARNING` log + `csv_export` WS skip event when `auto_export_csv=True` with 0 platforms, magic-byte `detect_format_mismatch()`, `-m` minor-error retry, and `classify_exif_error()` diagnostics) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF resilience + Addendum 5/6 API | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, plus Sub-Phase `5.13` `DEFAULT_MEDIA_EXTENSIONS` (21 extensions), expanded `ALLOWED_OPEN_FILE_EXTENSIONS` (`.tiff`/`.tif`/`.mpg`/`.m2ts`/`.asf`/`.dv`), and `buildFileDialogFilters(..., fallbackToMedia)` on `select-files` | Hardened Electron shell supporting multi-select dialogs & sandbox-safe drag-and-drop paths | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.10` RJ Suite UI + Addendum 5 (`5.13`-`5.15`) + Sub-Phase `5.18`-`5.20` + Sub-Phase `5.21` (Settings External Tools `Tool | Path | Version | Status | Action` table without `/ Source`, 4-state dependency download/disabled `Installed` button lock, auto-hiding `#setAutosavePill`, removed `#setViewLiveLogsBtn`, cleaned Logs footer without `#logsWsBadge`/`#logsOpenSettingsToolsBtn`, centered `.logs-viewport.is-empty` empty state, and distinct `.log-line-level`/`.log-line-message` color hierarchy); `31` frontend tests passing | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6 refinements | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.21` RJ Suite Addendum 4/5/6 Studio UI + Sub-Phase `5.22` `SettingsAutosave.flush()` fix (preserving `_savedResetTimer` across no-op route-transition flushes); `34` frontend tests passing & packaged CDP smoke verified (`[CDP_SMOKE_522_DIST_OK]`) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6 refinements | `[COMPLETE]` |
 
 ---
 
@@ -54,7 +54,6 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `Sub-Phase 5.22`: Final Addendum 6 test/doc synchronization, `scripts/check.ps1`, `scripts/build.ps1 -Clean`, and packaged CDP verification (`[PLANNED]`).
 - `Phase TBD`: `4.0.0` release manifest sync and `README`/`CHANGELOG`/`CONTRIBUTING` refresh (deferred until owner approval).
 
 ---
@@ -77,14 +76,20 @@
 - **Sub-Phase 5.18 (`e2dc224`)**: Workspace controls, AI Engine reveal/Verify summary, and Preview Modal polish (`25` frontend `node --test`, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_518_OK]`).
 - **Sub-Phase 5.19 (`d89f11f`)**: Upgraded Results Gallery popovers, inline `Delete Job`, `CustomSelect` hover actions/overlay positioning, and Gallery cards (`27` frontend tests, `.\scripts\check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_519_OK]`).
 - **Sub-Phase 5.20 (`730e621`)**: Fixed `5.19` `.is-viewport-overlay` CSS/JS anchor stretch, upgraded `Metadata Editor` modal (`minmax(300px, 35%)`, `.platform-meta-pair`, `btn--teal` dirty-gated EXIF retry, dynamic error banner, auto-hiding `#modalAutosavePill`), refined Results CSV table (`table-layout: fixed` + `<colgroup>`, inline Category/Country `CustomSelect`s, uniform extensionless stems w/ tooltip, hidden `123rf_filename`, removed `Export Directory`), wired reactive `csv_export`/`job_finished` WS refresh (`29` frontend tests, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_520_OK]`).
-- **Sub-Phase 5.21 *(this commit)***:
+- **Sub-Phase 5.21 (`9e15464`)**:
   - Audited `5.20` (`730e621`) deliverables against Addendum 6 with `0` missing/broken items.
   - Updated `frontend/pages/settings.js` and `frontend/styles/components.css`: reordered External Tools & Runtime table columns strictly to `Tool | Path | Version | Status | Action` (removing `/ Source` and `· path` / `· appdata` clutter), implemented the 4-state dependency download state machine (`Missing` -> `Download` locking sibling actions while downloading, `Active Download` -> disabled `.btn--dep-progress` `%`/`...` + amber phase badge, `Failed` -> red `Failed` badge + `Retry`, `Installed / On PATH` -> disabled `.btn--dep-installed` `Installed`), updated `#setAutosavePill` to auto-hide on `idle`, and removed `#setViewLiveLogsBtn` from the footer.
   - Updated `frontend/pages/logs.js` and `frontend/styles/pages.css`: removed `#logsWsBadge` and `#logsOpenSettingsToolsBtn` from the footer while retaining `#logsOpenFolderBtn`, centered `.logs-viewport.is-empty` / `.logs-empty-state`, normalized level filtering (`INFO` incl. `SUCCESS`, `WARNING` incl. `WARN`, `ERROR` incl. `CRITICAL`), and styled `.log-line-level` vs `.log-line-message` color hierarchy.
   - Expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`31` passing), ran `node --check`, passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP checks (`[CDP_SMOKE_521_OK]`, `0` console/runtime/CSP errors).
+- **Sub-Phase 5.22 *(this commit)***:
+  - Audited `5.21` (`9e15464`) deliverables against Addendum 6 with `0` missing/broken items.
+  - Expanded backend integration tests in `tests/backend/integration/test_phase5_studio_api.py` (`test_ws_auto_csv_zero_platform_warning_and_auto_export_event_refresh`, `test_api_reveal_keys_and_unfiltered_daily_disk_logs`) and frontend tests in `tests/frontend/{pages_and_controls,state_and_bridge}.test.mjs` (`34` frontend `node --test`, `153` backend `pytest`).
+  - Caught and fixed `SettingsAutosave.flush()` timer-cancellation bug in `frontend/services/settings_autosave.js` during packaged CDP smoke testing so no-op route-transition flushes preserve `_savedResetTimer` (`saved` -> `idle` auto-hide), with a unit regression test added in `tests/frontend/state_and_bridge.test.mjs`.
+  - Synchronized `DESIGN.md`, `docs/ARCHITECTURE.md`, and `docs/ROADMAP.md` with final Addendum 6 specs.
+  - Passed `.\scripts\check.ps1` (`[CHECK_OK]`), `.\scripts\build.ps1 -Clean` + `-SkipBackendBundle` (`dist/setup.exe` `104.2 MB`, Portable `96.02 MB`, `releases/v4.0.0-dev.0.zip` `104.21 MB`), and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP verification (`[CDP_SMOKE_522_DIST_OK]`, `0` console/runtime/CSP errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 5.22** on `task/electron-vanilla-ui`: expand any remaining Addendum 6 test coverage, synchronize `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify the rebuilt packaged app via CDP smoke test.
+- Phase 5 (`task/electron-vanilla-ui`, Sub-Phases `5.1`-`5.22`) is complete and verified; await owner review/authorization before any `--no-ff` merge to `dev`, remote push, or deferred Phase TBD (`4.0.0`) release manifest synchronization.

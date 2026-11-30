@@ -149,6 +149,13 @@ test('SettingsAutosave coalesces debounced edits, refreshes providers on demand,
   assert.equal(store.getState().autosaveStatus, 'saving');
   await new Promise((r) => setTimeout(r, 90));
   assert.equal(store.getState().autosaveStatus, 'saved');
+
+  // No-op flush while already 'saved' (e.g., route navigation) must not cancel auto-hide timer
+  await timedAutosave.queuePatch({ workers: 7 });
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  await timedAutosave.flush();
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(store.getState().autosaveStatus, 'idle');
   timedAutosave.dispose();
 });
 

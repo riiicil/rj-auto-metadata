@@ -2402,3 +2402,291 @@ test('mountLogsPage enforces Addendum 6 footer cleanup, centered empty state, le
     dom.cleanup();
   }
 });
+
+test('mountWorkspacePage enforces Addendum 6 dismissible error banners and icon-only Clear API keys trash action', async () => {
+  const dom = installDomGlobals();
+  try {
+    const ctx = createMockCtx(dom, {
+      api: {
+        async fetchProviderModels() {
+          throw new BridgeApiError('Invalid API key', { status: 401 });
+        }
+      }
+    });
+    ctx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Gemini',
+      api_keys_by_provider: { Gemini: ['AIza...1111', 'AIza...2222'] },
+      models_by_provider: { Gemini: [] },
+      selected_model_by_provider: { Gemini: '' }
+    });
+
+    const unmount = mountWorkspacePage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
+
+    doc.getElementById('wsFetchModelsBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    const bannerHost = doc.getElementById('wsAiBannerHost');
+    assert.ok(bannerHost.querySelector('.banner--danger'));
+    assert.ok(bannerHost.querySelector('.banner-dismiss'));
+
+    bannerHost.querySelector('#wsDismissAiBannerBtn').click();
+    assert.equal(bannerHost.innerHTML, '');
+
+    doc.getElementById('wsClearKeysBtn').click();
+    assert.equal(doc.getElementById('wsApiKeysInput').value, '');
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (0)');
+    await ctx.autosave.flush();
+    assert.deepEqual(ctx.savedPatches[ctx.savedPatches.length - 1].api_keys_by_provider.Gemini, []);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('mountResultsPage enforces Title length/Keywords sorting, popover mutual exclusion, and active-job inline Delete Job fallback', async () => {
+  const dom = installDomGlobals();
+  try {
+    const deletedJobs = [];
+    const job10Items = [
+      {
+        id: 301,
+        job_id: 10,
+        filename: 'item_a.jpg',
+        media_type: 'image',
+        status: 'completed',
+        size_bytes: 1024,
+        title: 'Hi',
+        keywords: ['one'],
+        platform_meta: {}
+      },
+      {
+        id: 302,
+        job_id: 10,
+        filename: 'item_b.jpg',
+        media_type: 'image',
+        status: 'completed',
+        size_bytes: 2048,
+        title: 'Medium Title',
+        keywords: ['a', 'b', 'c'],
+        platform_meta: {}
+      },
+      {
+        id: 303,
+        job_id: 10,
+        filename: 'item_c.jpg',
+        media_type: 'image',
+        status: 'completed',
+        size_bytes: 3072,
+        title: 'Very Long Descriptive Title Here',
+        keywords: ['x', 'y'],
+        platform_meta: {}
+      }
+    ];
+    const job11Items = [
+      {
+        id: 401,
+        job_id: 11,
+        filename: 'next_job.jpg',
+        media_type: 'image',
+        status: 'completed',
+        size_bytes: 512,
+        title: 'Job 11 Item',
+        keywords: ['next'],
+        platform_meta: {}
+      }
+    ];
+
+    const ctx = createMockCtx(dom, {
+      api: {
+        async listJobItems(jobId) {
+          const list = jobId === 11 ? job11Items : job10Items;
+          return { job_id: jobId, items: list, total: list.length };
+        },
+        async deleteJob(jobId) {
+          deletedJobs.push(jobId);
+          return { deleted: true, job_id: jobId };
+        }
+      }
+    });
+
+    ctx.store.patch({
+      jobs: [
+        { id: 10, status: 'completed', output_dir: 'C:\\Out10', completed_items: 3, total_items: 3 },
+        { id: 11, status: 'completed', output_dir: 'C:\\Out11', completed_items: 1, total_items: 1 }
+      ]
+    });
+    ctx.store.patchResults({
+      selectedJobId: 10,
+      items: job10Items,
+      total: 3,
+      exports: []
+    });
+
+    const unmount = mountResultsPage(dom.document.getElementById('appViewRoot'), ctx);
+    const doc = dom.document;
+    await new Promise((r) => setTimeout(r, 25));
+
+    const cardFilenames = () =>
+      doc.querySelectorAll('#resGalleryViewHost .gallery-card .gallery-card-title').map((el) => el.textContent.trim());
+
+    // Sort by Title length asc -> desc
+    doc.getElementById('resSortMenuBtn').click();
+    doc.querySelector('#resSortPopover [data-sort-field="title_len"]').click();
+    assert.deepEqual(cardFilenames(), ['item_a.jpg', 'item_b.jpg', 'item_c.jpg']);
+
+    doc.getElementById('resSortMenuBtn').click();
+    doc.querySelector('#resSortPopover [data-sort-dir="desc"]').click();
+    assert.deepEqual(cardFilenames(), ['item_c.jpg', 'item_b.jpg', 'item_a.jpg']);
+
+    // Sort by Keywords desc -> asc
+    doc.getElementById('resSortMenuBtn').click();
+    doc.querySelector('#resSortPopover [data-sort-field="kw_count"]').click();
+    assert.deepEqual(cardFilenames(), ['item_b.jpg', 'item_c.jpg', 'item_a.jpg']);
+
+    doc.getElementById('resSortMenuBtn').click();
+    doc.querySelector('#resSortPopover [data-sort-dir="asc"]').click();
+    assert.deepEqual(cardFilenames(), ['item_a.jpg', 'item_c.jpg', 'item_b.jpg']);
+
+    // Mutual exclusion between rc-explorer-menu popovers and Job CustomSelect
+    doc.getElementById('resSortMenuBtn').click();
+    assert.equal(doc.getElementById('resSortPopover').hidden, false);
+    doc.querySelector('#resJobSelectHost .custom-select-trigger').click();
+    assert.equal(doc.getElementById('resSortPopover').hidden, true);
+    assert.equal(doc.querySelector('#resJobSelectHost .custom-select').classList.contains('is-open'), true);
+
+    doc.getElementById('resSortMenuBtn').click();
+    assert.equal(doc.querySelector('#resJobSelectHost .custom-select').classList.contains('is-open'), false);
+    assert.equal(doc.getElementById('resSortPopover').hidden, false);
+
+    // Inline Delete Job on currently selected Job #10 automatically switches to Job #11
+    doc.querySelector('#resJobSelectHost .custom-select-trigger').click();
+    doc.querySelector('#resJobSelectHost [data-select-action="10"]').click();
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    doc.getElementById('dialogConfirmBtn').click();
+    await new Promise((r) => setTimeout(r, 35));
+
+    assert.deepEqual(deletedJobs, [10]);
+    assert.equal(ctx.store.getState().results.selectedJobId, 11);
+    assert.deepEqual(cardFilenames(), ['next_job.jpg']);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('openItemDetailModal and mountLogsPage cover exif_timeout retry, platform dropdown dirty-gating, WARN/CRITICAL aliases, and search empty state', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const patches = [];
+    const api = {
+      async patchAsset(id, body) {
+        patches.push({ id, body });
+        return {
+          id,
+          job_id: 22,
+          filename: 'sample.jpg',
+          extension: '.jpg',
+          output_path: 'C:\\Out\\sample.jpg',
+          media_type: 'image',
+          status: 'completed',
+          exif_status: 'exif_ok',
+          error_message: '',
+          size_bytes: 2048,
+          ...body
+        };
+      }
+    };
+
+    // 1. exif_timeout enables Re-embed EXIF immediately and shows banner
+    openItemDetailModal({
+      item: {
+        id: 701,
+        job_id: 22,
+        filename: 'timeout.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\Out\\timeout.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_timeout',
+        error_message: 'ExifTool worker timed out',
+        size_bytes: 2048,
+        title: 'Timeout Title',
+        description: 'Timeout Desc',
+        keywords: ['timeout'],
+        platform_meta: {}
+      },
+      settings: {},
+      api,
+      jobLocked: false
+    });
+    assert.equal(doc.getElementById('modalReEmbedBtn').disabled, false);
+    assert.equal(doc.getElementById('modalErrorBannerHost').hidden, false);
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 2. exif_ok keeps Re-embed EXIF disabled until a platform dropdown changes
+    openItemDetailModal({
+      item: {
+        id: 702,
+        job_id: 22,
+        filename: 'clean.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\Out\\clean.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 2048,
+        title: 'Clean Title',
+        description: 'Clean Desc',
+        keywords: ['clean'],
+        platform_meta: {}
+      },
+      settings: {},
+      api,
+      jobLocked: false
+    });
+    assert.equal(doc.getElementById('modalReEmbedBtn').disabled, true);
+    doc.querySelector('#modalVecteezyLicenseHost [data-value="free"]').click();
+    assert.equal(doc.getElementById('modalReEmbedBtn').disabled, false);
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(patches[patches.length - 1].body.platform_meta.vecteezy_license, 'free');
+
+    // 3. Logs WARN/CRITICAL aliases and search empty state centering
+    const ctx = createMockCtx(dom);
+    const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
+    ctx.store.appendLog({ job_id: 3, level: 'WARN', timestamp: '2026-11-30T07:00:01Z', message: 'Low disk space' });
+    ctx.store.appendLog({ job_id: 3, level: 'CRITICAL', timestamp: '2026-11-30T07:00:02Z', message: 'Fatal backend crash' });
+
+    const viewport = doc.getElementById('logsViewport');
+    doc.querySelector('#logsLevelSegmented [data-value="WARNING"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 1);
+    assert.ok(viewport.textContent.includes('Low disk space'));
+
+    doc.querySelector('#logsLevelSegmented [data-value="ERROR"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 1);
+    assert.ok(viewport.textContent.includes('Fatal backend crash'));
+
+    doc.querySelector('#logsLevelSegmented [data-value="ALL"]').click();
+    assert.equal(viewport.querySelectorAll('.log-line').length, 2);
+
+    const searchInput = doc.getElementById('logsSearchInput');
+    searchInput.value = 'nonexistent-query-token';
+    searchInput.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(viewport.classList.contains('is-empty'), true);
+    assert.ok(viewport.querySelector('.logs-empty-state'));
+
+    unmountLogs();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});

@@ -16,8 +16,8 @@ from PIL import Image
 from sqlmodel import Session
 
 from app.api import jobs as jobs_api
-from app.core.config import reset_settings_cache
-from app.core.logger import clear_event_history, clear_job_log_cache
+from app.core.config import get_settings, reset_settings_cache
+from app.core.logger import clear_event_history, clear_job_log_cache, emit_system_log
 from app.core.security import get_bridge_token
 from app.db.database import get_engine, init_db, reset_engine
 from app.db.models import Job, JobItem, JobStatus
@@ -1064,6 +1064,206 @@ def test_api_custom_bounds_override_and_reembed_format_mismatch_diagnostic(
             assert "WebP" in (reembed_body["error"] or "")
             assert reembed_body["item"]["error_code"] == "exif_failed"
             assert "Format mismatch" in (reembed_body["item"]["error_message"] or "")
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_ws_auto_csv_zero_platform_warning_and_auto_export_event_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        src_dir = tmp_path / "ws_522_src"
+        out_dir_zero = tmp_path / "ws_522_out_zero"
+        out_dir_exp = tmp_path / "ws_522_out_exp"
+        out_dir_zero.mkdir(parents=True, exist_ok=True)
+        out_dir_exp.mkdir(parents=True, exist_ok=True)
+        img_jpg = _make_jpg(src_dir / "sample.jpg", color=(20, 130, 120))
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/chat/completions"):
+                return httpx.Response(200, json=_chat_ok("Studio Export Verification"), request=request)
+            return httpx.Response(404, json={"error": "unexpected"}, request=request)
+
+        queue = get_queue_service()
+        queue._transport = httpx.MockTransport(handler)
+
+        async def fake_embed(file_path: Path, metadata: Any, **kwargs: Any) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=4)
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            # Case A: Auto-export enabled with 0 platforms emits WARNING log & skipped csv_export WS event
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "api_keys_by_provider": {"OpenAI": ["sk-studio-522-ws"]},
+                    "auto_export_csv": True,
+                    "csv_export_platforms": [],
+                },
+            )
+
+            with tc.websocket_connect("/ws/jobs") as ws:
+                hello = ws.receive_json()
+                assert hello["type"] == "connected"
+
+                created_zero = tc.post(
+                    "/api/jobs",
+                    json={
+                        "source_paths": [str(img_jpg)],
+                        "output_dir": str(out_dir_zero),
+                        "auto_start": True,
+                    },
+                )
+                assert created_zero.status_code == 201
+                job_id_zero = created_zero.json()["job"]["id"]
+                job_uid_zero = created_zero.json()["job"]["job_uid"]
+
+                events_zero: list[dict[str, Any]] = []
+                while True:
+                    evt = ws.receive_json()
+                    if evt.get("job_id") in (job_id_zero, job_uid_zero):
+                        events_zero.append(evt)
+                    if evt.get("type") == "job_finished" and evt.get("job_id") == job_id_zero:
+                        break
+
+                warn_logs = [
+                    e
+                    for e in events_zero
+                    if e.get("type") == "log"
+                    and e.get("level") == "WARNING"
+                    and "0 platforms" in str(e.get("message", ""))
+                ]
+                assert len(warn_logs) >= 1
+
+                csv_skip_evts = [
+                    e
+                    for e in events_zero
+                    if e.get("type") == "csv_export" and e.get("job_id") == job_id_zero
+                ]
+                assert len(csv_skip_evts) == 1
+                assert csv_skip_evts[0]["skipped"] is True
+                assert csv_skip_evts[0]["reason"] == "NO_PLATFORMS_SELECTED"
+                assert csv_skip_evts[0]["exported_files"] == {}
+
+            # Case B: Auto-export enabled with Adobe Stock + 123RF emits csv_export WS event & preserves extensions on disk
+            tc.put(
+                "/api/settings",
+                json={"csv_export_platforms": ["adobe_stock", "123rf"]},
+            )
+
+            with tc.websocket_connect("/ws/jobs") as ws:
+                hello = ws.receive_json()
+                assert hello["type"] == "connected"
+
+                created_exp = tc.post(
+                    "/api/jobs",
+                    json={
+                        "source_paths": [str(img_jpg)],
+                        "output_dir": str(out_dir_exp),
+                        "auto_start": True,
+                    },
+                )
+                assert created_exp.status_code == 201
+                job_id_exp = created_exp.json()["job"]["id"]
+
+                events_exp: list[dict[str, Any]] = []
+                while True:
+                    evt = ws.receive_json()
+                    if evt.get("job_id") == job_id_exp:
+                        events_exp.append(evt)
+                    if evt.get("type") == "job_finished" and evt.get("job_id") == job_id_exp:
+                        break
+
+                csv_ok_evts = [e for e in events_exp if e.get("type") == "csv_export"]
+                assert len(csv_ok_evts) == 1
+                assert csv_ok_evts[0]["ok"] is True
+                assert "adobe_stock" in csv_ok_evts[0]["exported_files"]
+                assert "123rf" in csv_ok_evts[0]["exported_files"]
+
+            exp_status = tc.get(f"/api/exports/{job_id_exp}")
+            assert exp_status.status_code == 200
+            by_plat = {entry["platform"]: entry for entry in exp_status.json()["files"]}
+            assert by_plat["adobe_stock"]["exists"] is True
+            assert by_plat["adobe_stock"]["needs_reexport"] is False
+            assert by_plat["123rf"]["exists"] is True
+            assert by_plat["123rf"]["needs_reexport"] is False
+
+            rf_csv = out_dir_exp / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["123rf"]
+            assert rf_csv.is_file()
+            with rf_csv.open("r", encoding="utf-8", newline="") as fh:
+                rf_rows = list(csv.reader(fh))
+            assert rf_rows[0] == ["oldfilename", "123rf_filename", "description", "keywords", "country"]
+            assert rf_rows[1][0] == "sample.jpg"
+            assert rf_rows[1][1] == ""
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_api_reveal_keys_and_unfiltered_daily_disk_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        with TestClient(app) as unauth_tc:
+            unauth = unauth_tc.post("/api/settings/reveal-keys", json={"provider": "Gemini"})
+            assert unauth.status_code == 401
+
+        gemini_secret = "AIzaSyRevealTestKey987654321"
+        openai_secret = "sk-openai-other-key-111111"
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            put_res = tc.put(
+                "/api/settings",
+                json={
+                    "api_keys_by_provider": {
+                        "Gemini": [gemini_secret],
+                        "OpenAI": [openai_secret],
+                    }
+                },
+            )
+            assert put_res.status_code == 200
+
+            get_res = tc.get("/api/settings")
+            assert get_res.status_code == 200
+            get_body = get_res.json()
+            assert get_body["api_keys_by_provider"]["Gemini"] != [gemini_secret]
+            assert gemini_secret not in json.dumps(get_body)
+
+            reveal_res = tc.post("/api/settings/reveal-keys", json={"provider": "Gemini"})
+            assert reveal_res.status_code == 200
+            assert "no-store" in reveal_res.headers.get("cache-control", "").lower()
+            reveal_body = reveal_res.json()
+            assert reveal_body["provider"] == "Gemini"
+            assert reveal_body["api_keys"] == [gemini_secret]
+            assert reveal_body["count"] == 1
+            assert openai_secret not in json.dumps(reveal_body)
+
+            emit_system_log("Info heartbeat", level="INFO")
+            emit_system_log("Warning rate limit", level="WARNING")
+            emit_system_log(f"Error token {gemini_secret} failed", level="ERROR")
+
+            logs_dir = get_settings().logs_dir
+            sys_logs = list(logs_dir.rglob("system.log"))
+            assert len(sys_logs) == 1
+            sys_text = sys_logs[0].read_text(encoding="utf-8")
+            assert "[INFO] Info heartbeat" in sys_text
+            assert "[WARNING] Warning rate limit" in sys_text
+            assert "[ERROR] Error token" in sys_text
+
+            for log_file in logs_dir.rglob("*.log"):
+                content = log_file.read_text(encoding="utf-8")
+                assert gemini_secret not in content
+                assert openai_secret not in content
     finally:
         reset_queue_service()
         reset_engine()

@@ -77,7 +77,6 @@ export class SettingsAutosave {
   }
 
   async flush() {
-    this._clearSavedResetTimer();
     if (this._timer !== null) {
       clearTimeout(this._timer);
       this._timer = null;
@@ -92,6 +91,7 @@ export class SettingsAutosave {
       return null;
     }
 
+    this._clearSavedResetTimer();
     const payload = { ...this._pendingPatch };
     const shouldRefreshProviders = this._needsProviderRefresh;
     this._pendingPatch = {};
