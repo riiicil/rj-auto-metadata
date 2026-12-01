@@ -291,3 +291,30 @@ test('Backend, UI, and Electron application sources contain zero legacy "The Art
     );
   }
 });
+
+test('Addendum 9 contracts: 6-col physical Vecteezy vs 5-col UI, Workspace in-place patch symbols, and Results CSV 3-line/left-align CSS', () => {
+  const csvSrc = fs.readFileSync(backendCsvPath, 'utf-8');
+  const resultsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'results.js'), 'utf-8');
+  const workspaceSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'workspace.js'), 'utf-8');
+  const pagesCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'pages.css'), 'utf-8');
+
+  assert.match(
+    csvSrc,
+    /"vecteezy"\s*:\s*\[\s*"Filename",\s*"Title",\s*"Description",\s*"Keywords",\s*"License",\s*"Id"\s*\]/
+  );
+  assert.ok(
+    resultsSrc.includes("return ['Filename', 'Title', 'Description', 'Keywords', 'License', 'Action'];"),
+    'Results CSV preview for Vecteezy must keep 5 data columns without Id'
+  );
+
+  assert.ok(workspaceSrc.includes('lastQueueStructureKey'));
+  assert.ok(workspaceSrc.includes('patchQueueRowsInPlace'));
+  assert.equal(workspaceSrc.includes('lastQueueRenderKey'), false);
+
+  assert.ok(pagesCss.includes('grid-template-columns: minmax(0, 1fr) 360px;'));
+  assert.ok(pagesCss.includes('.platform-card-filename'));
+  assert.match(
+    pagesCss,
+    /\.csv-preview-table\s+\.csv-col-left\s+\.custom-select-trigger\s*\{[^}]*text-align:\s*left;/
+  );
+});

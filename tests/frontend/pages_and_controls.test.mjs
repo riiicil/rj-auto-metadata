@@ -4004,7 +4004,7 @@ test('Addendum 9 Sub-Phase 5.34: Workspace in-place row patching preserves thumb
     assert.equal(dpCard.querySelector('.platform-card-filename').textContent, 'depositphotos_export.csv');
     assert.ok(dpCard.querySelector('.platform-card-status .badge'));
 
-    // Check left-aligned inline dropdown header/cells & 100% colgroup sum across all platforms
+    // Check left-aligned inline dropdown header/cells & 100% colgroup sum across all 6 platforms
     for (const [platId, dropdownColIdx, expectedHeader] of [
       ['adobe_stock', 4, 'Category'],
       ['shutterstock', 4, 'Categories'],
@@ -4024,6 +4024,31 @@ test('Addendum 9 Sub-Phase 5.34: Workspace in-place row patching preserves thumb
         return acc + (m ? Number.parseFloat(m[1]) : 0);
       }, 0);
       assert.equal(Math.round(sumPct), 100);
+    }
+
+    // Check remaining platforms (depositphotos & vecteezy) for 100% colgroup sum + centered toggles/actions
+    for (const platId of ['depositphotos', 'vecteezy']) {
+      doc.querySelector(`#resCsvPlatformHost [data-value="${platId}"]`).click();
+      const cols = doc.querySelectorAll('#resCsvColgroup col');
+      const sumPct = cols.reduce((acc, col) => {
+        const m = (col.getAttribute('style') || '').match(/width:\s*([\d.]+)%/i);
+        return acc + (m ? Number.parseFloat(m[1]) : 0);
+      }, 0);
+      assert.equal(Math.round(sumPct), 100);
+    }
+
+    for (const [platId, centeredNames] of [
+      ['shutterstock', ['Editorial', 'Mature content', 'illustration', 'Action']],
+      ['depositphotos', ['Nudity', 'Editorial', 'Action']],
+      ['miricanvas', ['tier', 'Action']]
+    ]) {
+      doc.querySelector(`#resCsvPlatformHost [data-value="${platId}"]`).click();
+      const ths = doc.querySelectorAll('#resCsvThead th');
+      for (const name of centeredNames) {
+        const th = ths.find((el) => el.textContent.trim() === name);
+        assert.ok(th, `Missing header ${name} on ${platId}`);
+        assert.equal(th.classList.contains('csv-col-left'), false, `Header ${name} on ${platId} should stay centered`);
+      }
     }
 
     // Vecteezy preview remains 5 data columns (+ checkbox + Action = 7 ths) without Id

@@ -6,25 +6,27 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.34` `[COMPLETE]`; `5.35` `[PLANNED]`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 Complete (`Sub-Phase 5.1`-`5.35` `[COMPLETE]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `fix(ui): stop Workspace batch flicker and polish Results CSV layout` (`d429f25` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.34` commit
-- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `45` frontend `node --test`, `163` backend `pytest`, Ruff lint, git hygiene clean) & live dev CDP smoke (`[CDP_SMOKE_534_OK]`, `0` errors)
+- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 9 suites and verify dev and dist builds` (`d40582f` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.35` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `46` frontend `node --test`, `163` backend `pytest`, Ruff lint, git hygiene clean), `.\scripts\build.ps1 -Clean` exited `0`, & packaged CDP smoke (`[CDP_SMOKE_535_DIST_OK]`, `0` errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Addendum 9 (`Sub-Phase 5.34` of `5.33`-`5.35` on `task/electron-vanilla-ui`) frontend UI fixes are complete and verified:
-- **Workspace In-Place Row Patching (`frontend/pages/workspace.js`)**: Separated structural render (`lastQueueStructureKey`) from in-place row patching (`patchQueueRowsInPlace()`, `computeRowPatchSig()`, `createGlowElement()`) so live `pipeline_step` updates during batch execution mutate status badges, paths, `.is-running`, and `.row-border-glow` without rebuilding `queueHost.innerHTML` or recreating thumbnail `<img>` nodes.
-- **Results -> CSV Layout, 3-Line Cards & Alignment (`frontend/pages/results.js`, `frontend/styles/pages.css`)**: Removed `#resCsvItemCount`, removed `[data-reveal-csv]` card icons, removed footer `N stale CSV` badge, updated hint copy (`"Inline edits save to SQLite and mark affected CSVs as Needs Re-export"`), widened `.results-csv-layout` right sidebar to `360px`, built 3-line non-truncated `.platform-toggle-card` cards, left-aligned CSV dropdown columns (`Category`, `Categories`, `country`, `contentType`), tightened CSV table cell padding (`7px 4px`) / header letter-spacing (`0.03em`), and rebalanced Shutterstock widths so all headers fit without clipping.
+Phase 5 (`5.1`-`5.35`) is complete on `task/electron-vanilla-ui` (including Addendum 9 `Sub-Phase 5.33`-`5.35`).
+- Physical `vecteezy_export.csv` writes 6 columns with empty `Id=""` while `Results -> CSV` keeps 5 data columns; single/bulk patches and extension-filtered deletes invalidate only affected platforms via `mark_job_csvs_dirty(job, platforms=...)`.
+- Electron `electron/src/main.ts` redacts `?token=`/bearer/bridge secrets and deduplicates Python stdlib stdout lines before writing `app_debug.log`.
+- Workspace `renderQueueStage()` separates structural DOM construction (`lastQueueStructureKey`) from in-place row patching (`patchQueueRowsInPlace()`), eliminating thumbnail/glow flicker across live `pipeline_step` updates.
+- Results -> CSV renders clean 3-line unclipped `.platform-toggle-card` cards inside the `360px` sidebar, left-aligns inline dropdown columns, and sizes Shutterstock headers without truncation.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Sub-Phase 5.35**: Audit/expand Addendum 9 test coverage across `tests/backend/` and `tests/frontend/`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke test (`0` console/CSP errors and `0` unredacted tokens in `app_debug.log`).
+1. Await explicit owner instruction to merge `task/electron-vanilla-ui` into `dev` via `git merge --no-ff` or begin deferred `Phase TBD` (`4.0.0` release prep).
 
 ---
 
@@ -41,7 +43,7 @@ Addendum 9 (`Sub-Phase 5.34` of `5.33`-`5.35` on `task/electron-vanilla-ui`) fro
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `43` frontend tests, `161` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `46` frontend tests, `163` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -52,7 +54,8 @@ Addendum 9 (`Sub-Phase 5.34` of `5.33`-`5.35` on `task/electron-vanilla-ui`) fro
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 54 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.34`: Separated structural render vs in-place row patching in `workspace.js` (List & Grid zero thumbnail/glow flicker during `pipeline_step` transitions), cleaned Results CSV topbar/sidebar/footer (3-line unclipped `.platform-toggle-card` cards, removed `#resCsvItemCount`/`[data-reveal-csv]`/footer `N stale CSV`), left-aligned dropdown CSV columns, and rebalanced Shutterstock widths (`45` frontend tests, `163` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_534_OK]`) | Sub-Phase `5.35`: Final Addendum 9 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
+| 55 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.35`: Expanded Addendum 9 frontend contract/table assertions (`46` frontend `node --test`, `163` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_535_DIST_OK]`, `0` errors, `0` raw tokens in `app_debug.log`) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 54 | 2026-12-02 | `task/electron-vanilla-ui` | `d40582f` | Sub-Phase `5.34`: Separated structural render vs in-place row patching in `workspace.js` (List & Grid zero thumbnail/glow flicker during `pipeline_step` transitions), cleaned Results CSV topbar/sidebar/footer (3-line unclipped `.platform-toggle-card` cards, removed `#resCsvItemCount`/`[data-reveal-csv]`/footer `N stale CSV`), left-aligned dropdown CSV columns, and rebalanced Shutterstock widths (`45` frontend tests, `163` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_534_OK]`) | Sub-Phase `5.35`: Final Addendum 9 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
 | 53 | 2026-12-02 | `task/electron-vanilla-ui` | `d429f25` | Sub-Phase `5.33`: Restored physical 6-col `vecteezy_export.csv` (`Id=""`, UI 5-col), parameterized `mark_job_csvs_dirty(job, platforms=...)` w/ exact value-diff platform targeting across single/bulk patch & delete, and added `?token=` redaction + Python stdlib stdout deduplication in `electron/src/main.ts` (`163` pytest, `4` preload tests, Ruff & Electron `tsc` clean) | Sub-Phase `5.34`: Workspace in-place row patching & Results CSV 3-line cards + aligned columns |
 | 52 | 2026-12-01 | `task/electron-vanilla-ui` | `51ea581` | Sub-Phase `5.32`: Added zero `"The Arts"` guard across `backend/app/`, `frontend/`, and `electron/src/`, confirmed Addendum 8 test suites (`43` frontend `node --test`, `161` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` (`[CDP_SMOKE_532_DIST_OK]`, `0` errors) | Sub-Phase `5.33`: Addendum 9 backend & Electron bridge log fixes |
 | 51 | 2026-12-01 | `task/electron-vanilla-ui` | `389b206` | Sub-Phase `5.31`: Added MiriCanvas `'Video'` + strict Shutterstock `'Arts'` + editorial dateline format/strip in `validators.js`, simplified `#resFooterSummary`, cleaned Results List/Grid cards (no `N kw`/size/double-border), wired live reversible Shutterstock CSV dateline w/ prefix stripping, aligned Single-Item `ASSET DETAILS`, and reorganized `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals w/ disabled-when-`'no'` dateline inputs (`42` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_531_OK]`) | Sub-Phase `5.32`: Final Addendum 8 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |

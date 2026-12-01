@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-02*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.34` Complete — Workspace In-Place Row Patching & Results CSV Layout Polish)*
+*Current Milestone: Phase 5 Complete (`Sub-Phase 5.35` Complete — Addendum 9 Test Suites, Docs Sync & Dev/Dist Packaging Verification)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.34` `[COMPLETE]`, `5.35` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9 Studio UI**: `[COMPLETE]` (`5.1`-`5.35` `[COMPLETE]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.34` `[COMPLETE]`, `5.35` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`) |
+| `task/electron-vanilla-ui` | Active (`5.1`-`5.35` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,8 +34,8 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01.md` & `2026-12-02.md` updated through Sub-Phase `5.34` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-9 Studio specs | `[COMPLETE]` |
-| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified in `5.32` (to be refreshed in `5.35`) | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01.md` & `2026-12-02.md` updated through Sub-Phase `5.35` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-9 Studio specs | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified in `5.35` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-8 + Sub-Phase `5.33` (physical 6-col Vecteezy CSV w/ empty `Id`, parameterized `mark_job_csvs_dirty(job, platforms=...)` + exact field-to-platform diff matrix across single/bulk patch & delete, pure `"Arts"`, MiriCanvas `"Video"`, editorial/mature/nudity flags, `workers` `1-100`, `limit` `5000`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF resilience + Addendum 5-9 API | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, `DEFAULT_MEDIA_EXTENSIONS` (`21` exts), plus `5.33` `redactBridgeLogText()` & deduplicated Python stdlib stdout forwarding | Hardened Electron shell supporting multi-select dialogs, sandbox-safe drag-and-drop paths, and secret-redacted bridge logs | `[COMPLETE]` |
 | **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.34` RJ Suite UI (Workspace structural vs in-place row patching eliminating batch flicker, Results CSV 3-line non-truncated `Export Platforms` cards, cleaned topbar/footer, left-aligned dropdowns, unclipped Shutterstock headers, `localStorage` session persistence, `4`-slot `ThumbnailLoader`, `Workers` `1-100`, Single/Bulk `Metadata Editor`) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5-9 refinements | `[COMPLETE]` |
@@ -131,14 +131,18 @@
   - Parameterized `mark_job_csvs_dirty(job, platforms=...)` in `backend/app/services/csv_service.py`, added canonical `resolve_platform_meta_owner_and_value()`, and refactored `_mutate_item_fields()`, `_apply_item_patch()`, `bulk_patch_assets_endpoint()`, `delete_asset_endpoint()`, and `bulk_delete_assets_endpoint()` in `backend/app/api/jobs.py` to diff actual value changes and target only affected, extension-compatible platforms (preventing false dirty marks on full-payload Modal saves and no-op edits).
   - Exported `redactBridgeLogText()`, `filterBridgeStdoutForDebugLog()`, and `appendDailyDebugLog()` in `electron/src/main.ts`, redacting `?token=`, `Bearer`, `X-Bridge-Token`, `enc:v1:`, and API keys in `attachBridgeLogging()` / `app_debug.log` while deduplicating Python stdlib stdout lines already handled by `_RawDebugLogHandler`.
   - Verified Electron `typecheck` & `build`, `tests/frontend/preload_contract.test.mjs` (`4/4` passing), `pytest tests/backend/` (`163` passing), and Ruff lint (`All checks passed!`).
-- **Sub-Phase 5.34 *(this commit)***:
+- **Sub-Phase 5.34 (`d40582f`)**:
   - Separated structural render (`lastQueueStructureKey`) from in-place row patching (`patchQueueRowsInPlace()`, `computeRowPatchSig()`, `createGlowElement()`) in `frontend/pages/workspace.js` so live `pipeline_step` updates during batch runs patch status badges/paths/`.is-running`/`.row-border-glow` without rebuilding `queueHost.innerHTML`, detaching thumbnails, or resetting perimeter sweep animations, with delegated row/checkbox/`dblclick` handlers resolving live records from `store`.
   - Cleaned up Results -> CSV view in `frontend/pages/results.js` and `frontend/styles/pages.css`: removed `#resCsvItemCount`, removed `[data-reveal-csv]` icon buttons from `.platform-toggle-card`, removed footer `N stale CSV` badge from `#resFooterBadges`, updated CSV hint text (`"Inline edits save to SQLite and mark affected CSVs as Needs Re-export"`), widened `.results-csv-layout` right sidebar to `360px`, and restructured `.platform-toggle-card` into clean 3-line non-truncated `.platform-card-left`/`.platform-card-info` + `.platform-card-status` cards.
   - Added `'category'`, `'categories'`, `'country'`, and `'contenttype'` to `CSV_LEFT_HEADERS` + `.csv-col-left` `.custom-select-trigger` alignment, switched `.csv-select-cell` `<td>` elements to `csv-col-left`, tightened `.csv-preview-table th, .csv-preview-table td` padding (`7px 4px`) / header letter-spacing (`0.03em`), and rebalanced Shutterstock `getPlatformColWidths()` to `['4%', '10%', '13%', '13%', '12%', '11%', '16%', '13%', '8%']` so all Shutterstock headers (`Editorial`, `Mature content`, `illustration`, `Action`) render unclipped.
   - Updated/expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`45` frontend `node --test` passing), verified `.\scripts\check.ps1` (`[CHECK_OK]`: `45` frontend tests, `163` pytest, Ruff & Electron `tsc` clean), and verified live isolated Electron + FastAPI CDP (`[CDP_SMOKE_534_OK]`, `0` errors).
+- **Sub-Phase 5.35 *(this commit)***:
+  - Audited/expanded Addendum 9 suites (`tests/frontend/ui_contracts_and_lint.test.mjs` Addendum 9 contract guard + all-6-platform `colgroup` / centered-header assertions in `tests/frontend/pages_and_controls.test.mjs`, totaling `46` frontend `node --test` and `163` backend `pytest`).
+  - Synchronized `DESIGN.md`, `docs/ARCHITECTURE.md` (including updated Vecteezy 6-col physical / 5-col UI contract, targeted dirty-CSV invalidation, bridge `?token=` log redaction/deduplication, and `5.34` UI behaviors), `docs/ROADMAP.md` (`Phase 5` `[COMPLETE]`, `Phase TBD` `[DEFERRED]`), `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, and `docs/agent-logs/2026-12-02.md`.
+  - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`), ran `.\scripts\build.ps1 -Clean` cleanly (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated Chromium CDP smoke (`[CDP_SMOKE_535_DIST_OK]`, `0` console/runtime/CSP errors, `0` unredacted `?token=` leaks, `0` duplicate `[bridge:stdout]` `uvicorn.error` lines).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute `Sub-Phase 5.35`: audit/expand Addendum 9 test suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check.
+- Await owner review/merge to `dev` (`git merge --no-ff`) or deferred `Phase TBD` (`4.0.0` release prep).
