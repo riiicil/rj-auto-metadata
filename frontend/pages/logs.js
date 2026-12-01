@@ -12,6 +12,17 @@ function formatLogTimestamp(rawTimestamp) {
   return `[${normalized.slice(0, 23)}]`;
 }
 
+const LEADING_LOG_PREFIX_RE = /^(?:\[[^\]]+\]\s*)+/;
+
+export function formatUiLogMessage(rawMessage) {
+  const raw = String(rawMessage || '').trim();
+  if (!raw) {
+    return '';
+  }
+  const stripped = raw.replace(LEADING_LOG_PREFIX_RE, '').trim();
+  return stripped || raw;
+}
+
 /**
  * Live session log stream view (#/logs) isolated from Workspace.
  */
@@ -71,6 +82,12 @@ export function mountLogsPage(container, ctx) {
     </div>
   `;
 
+  function formatJobOptionLabel(job) {
+    const labelSource = job?.output_dir || job?.input_dir || job?.label || job?.job_uid || `Job #${job.id}`;
+    const shortName = String(labelSource).split(/[\\/]/).filter(Boolean).pop() || `Job #${job.id}`;
+    return `#${job.id} · ${shortName} (${job.completed_items ?? 0}/${job.total_items ?? 0})`;
+  }
+
   function buildJobSelectOptions(state) {
     const byId = new Map();
     const jobList = Array.isArray(state.jobs) ? state.jobs : [];
@@ -78,8 +95,7 @@ export function mountLogsPage(container, ctx) {
       if (job && job.id != null) {
         byId.set(String(job.id), {
           id: Number(job.id),
-          uid: String(job.job_uid || ''),
-          label: String(job.label || job.job_uid || `Job ${job.id}`).trim()
+          label: formatJobOptionLabel(job)
         });
       }
     }
@@ -88,8 +104,7 @@ export function mountLogsPage(container, ctx) {
       if (entry?.db_job_id != null && !byId.has(String(entry.db_job_id))) {
         byId.set(String(entry.db_job_id), {
           id: Number(entry.db_job_id),
-          uid: String(entry.job_id || ''),
-          label: String(entry.job_id || `Job ${entry.db_job_id}`).trim()
+          label: `#${entry.db_job_id} · ${String(entry.job_id || `Job #${entry.db_job_id}`).trim()}`
         });
       }
     }
@@ -99,7 +114,7 @@ export function mountLogsPage(container, ctx) {
     for (const row of sorted) {
       items.push({
         value: String(row.id),
-        label: `#${row.id} · ${row.label}`
+        label: row.label
       });
     }
     return items;
@@ -223,10 +238,11 @@ export function mountLogsPage(container, ctx) {
                 ? 'success'
                 : 'info';
         const timePart = formatLogTimestamp(entry.timestamp);
+        const cleanMsg = formatUiLogMessage(entry.message || '');
         return `
           <div class="log-line log-line--${cls}" data-level="${escapeHtml(level)}">
             <span class="log-line-time">${escapeHtml(timePart)}</span>
-            <span class="log-line-message">${escapeHtml(entry.message || '')}</span>
+            <span class="log-line-message">${escapeHtml(cleanMsg)}</span>
           </div>
         `;
       })

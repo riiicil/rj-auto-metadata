@@ -8,7 +8,7 @@ import { CustomSelect } from '../../frontend/components/custom_select.js';
 import { openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
 import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
 import { mountResultsPage } from '../../frontend/pages/results.js';
-import { mountLogsPage } from '../../frontend/pages/logs.js';
+import { mountLogsPage, formatUiLogMessage } from '../../frontend/pages/logs.js';
 import { mountSettingsPage } from '../../frontend/pages/settings.js';
 import { BridgeApiError } from '../../frontend/services/api_bridge.js';
 
@@ -2931,14 +2931,14 @@ test('Addendum 7 Sub-Phase 5.25: Results Gallery 5-col List & Grid cards, pagina
 
     // Reset back to Gallery page 1 via Per page selector
     doc.querySelector('#resPaginationHost .rc-ac-page-size-select [data-value="25"]').click();
-    assert.equal(ctx.store.getState().results.galleryPage, 1);
+    assert.equal(ctx.store.getState().results.page, 1);
     assert.equal(doc.querySelectorAll('#resGalleryViewHost .gallery-card').length, 25);
 
-    // 4. Switch to CSV tab -> video CSV note visible, pagination active, text left vs control center alignment
+    // 4. Switch to CSV tab -> video CSV note visible, unified pagination stays at 25/page, text left vs control center alignment
     doc.getElementById('resTabCsvBtn').click();
     assert.equal(doc.getElementById('resVideoCsvNote').hidden, false);
     assert.ok(doc.getElementById('resVideoCsvNote').textContent.includes('Shutterstock'));
-    assert.ok(doc.getElementById('resPaginationHost').textContent.includes('Showing 1-50 of 65'));
+    assert.ok(doc.getElementById('resPaginationHost').textContent.includes('Showing 1-25 of 65'));
 
     const ths = doc.querySelectorAll('#resCsvThead th');
     assert.equal(ths[0].classList.contains('csv-col-center'), true);
@@ -3253,6 +3253,135 @@ test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk 
 
     unmount();
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Addendum 8 Sub-Phase 5.29: Restructured pagination clusters, unified Results page state, Logs job format parity & bracket stripping', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const mockItems = [
+      ...Array.from({ length: 58 }, (_, idx) => ({
+        id: 900 + idx,
+        job_id: 77,
+        filename: `scene_${idx}.jpg`,
+        extension: '.jpg',
+        media_type: 'image',
+        size_bytes: 2048,
+        status: 'completed',
+        exif_status: 'ok',
+        title: `Scene ${idx}`,
+        description: `Description ${idx}`,
+        keywords: ['scene', 'travel'],
+        adobe_category_id: '11',
+        shutterstock_category: 'Nature',
+        platform_meta: {}
+      })),
+      ...Array.from({ length: 4 }, (_, idx) => ({
+        id: 960 + idx,
+        job_id: 77,
+        filename: `vector_${idx}.svg`,
+        extension: '.svg',
+        media_type: 'vector',
+        size_bytes: 1024,
+        status: 'completed',
+        exif_status: 'skipped_unsupported',
+        title: `Vector ${idx}`,
+        description: `Vector icon ${idx}`,
+        keywords: ['vector', 'icon'],
+        adobe_category_id: '8',
+        shutterstock_category: 'Abstract',
+        platform_meta: {}
+      }))
+    ];
+
+    const ctx = createMockCtx(dom, {
+      api: {
+        listJobItems: async () => ({ items: mockItems, total: mockItems.length }),
+        getJobExports: async () => ({ files: [], output_dir: 'C:\\Exports\\AutumnShoot' }),
+        deleteJob: async () => ({ deleted: true })
+      }
+    });
+    const jobsList = [
+      {
+        id: 77,
+        job_uid: 'uid-77',
+        label: 'multi-source (62 files)',
+        output_dir: 'C:\\Exports\\AutumnShoot',
+        input_dir: 'C:\\In\\Raw',
+        status: 'completed',
+        total_items: 62,
+        completed_items: 62
+      }
+    ];
+    ctx.store.patch({ jobs: jobsList });
+    ctx.store.setActiveJob(jobsList[0], mockItems);
+    ctx.store.patchResults({ selectedJobId: 77, pageSize: 50, page: 1 });
+
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. Pagination layout: Page X of Y sits inside right .rc-ac-page-controls between prev and next
+    const pageMeta = doc.querySelector('#resPaginationHost .rc-ac-page-meta');
+    const pageControls = doc.querySelector('#resPaginationHost .rc-ac-page-controls');
+    assert.ok(pageMeta.querySelector('.rc-ac-page-size'));
+    assert.ok(pageMeta.querySelector('.rc-ac-page-info'));
+    assert.equal(pageMeta.querySelector('.rc-ac-page-indicator'), null);
+
+    const ctrlChildren = Array.from(pageControls.children);
+    assert.equal(ctrlChildren.length, 5);
+    assert.equal(ctrlChildren[0].dataset.pageAction, 'first');
+    assert.equal(ctrlChildren[1].dataset.pageAction, 'prev');
+    assert.equal(ctrlChildren[2].classList.contains('rc-ac-page-indicator'), true);
+    assert.equal(ctrlChildren[2].textContent, 'Page 1 of 2');
+    assert.equal(ctrlChildren[3].dataset.pageAction, 'next');
+    assert.equal(ctrlChildren[4].dataset.pageAction, 'last');
+
+    // 2. Shared results.page advances to page 2 and clamps safely on smaller pageSize/filter
+    doc.querySelector('#resPaginationHost [data-page-action="next"]').click();
+    assert.equal(ctx.store.getState().results.page, 2);
+    assert.equal(doc.querySelectorAll('#resGalleryViewHost .gallery-card').length, 12);
+
+    doc.getElementById('resTabCsvBtn').click();
+    assert.equal(ctx.store.getState().results.page, 2);
+    doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click(); // .svg excluded -> 58 rows (2 pages)
+    assert.ok(doc.querySelector('#resPaginationHost .rc-ac-page-info').textContent.includes('51-58'));
+
+    // Switching pageSize resets page=1 cleanly; Deleting displayed job clears Workspace state
+    doc.querySelector('#resPaginationHost .rc-ac-page-size-select [data-value="25"]').click();
+    assert.equal(ctx.store.getState().results.page, 1);
+    assert.equal(ctx.store.getState().results.pageSize, 25);
+
+    unmountRes();
+    ctx.autosave.dispose();
+
+    // 3. Logs dropdown uses #N · shortFolder (done/total) without trash icon + strips bracket prefixes
+    assert.equal(formatUiLogMessage('[Stage 2] [AI] Completed shot.jpg'), 'Completed shot.jpg');
+    assert.equal(formatUiLogMessage('Plain line'), 'Plain line');
+
+    const logsCtx = createMockCtx(dom);
+    logsCtx.store.patch({ jobs: jobsList });
+    logsCtx.store.appendLog({
+      job_id: 'uid-77',
+      db_job_id: 77,
+      level: 'INFO',
+      timestamp: '2026-12-01 15:00:00.000',
+      message: '[Stage 1] [Worker-3] Started processing batch'
+    });
+    const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), logsCtx);
+    const jobOption = doc.querySelector('#logsJobSelectHost [data-value="77"]');
+    assert.ok(jobOption);
+    assert.equal(jobOption.textContent.trim(), '#77 · AutumnShoot (62/62)');
+    assert.equal(jobOption.querySelector('.custom-select-opt-action'), null);
+    assert.equal(
+      doc.querySelector('#logsViewport .log-line-message').textContent,
+      'Started processing batch'
+    );
+
+    unmountLogs();
+    logsCtx.autosave.dispose();
   } finally {
     dom.cleanup();
   }

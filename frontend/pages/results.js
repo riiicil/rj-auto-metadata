@@ -475,8 +475,7 @@ export function mountResultsPage(container, ctx) {
         exports: [],
         selectedItemIds: [],
         checkedItemIds: [],
-        galleryPage: 1,
-        csvPage: 1
+        page: 1
       });
       return;
     }
@@ -494,8 +493,7 @@ export function mountResultsPage(container, ctx) {
         exports: expRes?.files || [],
         selectedItemIds: [],
         checkedItemIds: [],
-        galleryPage: 1,
-        csvPage: 1
+        page: 1
       });
       lastGridRenderKey = '';
       lastCsvTableKey = '';
@@ -913,8 +911,8 @@ export function mountResultsPage(container, ctx) {
     const focusId = state.results?.focusItemId;
     const pageInfo = paginateItems(
       filtered,
-      state.results?.galleryPage || 1,
-      state.results?.galleryPageSize || state.results?.pageSize || DEFAULT_PAGE_SIZE
+      state.results?.page || 1,
+      state.results?.pageSize || DEFAULT_PAGE_SIZE
     );
     const pageItems = pageInfo.items;
     const renderKey = [
@@ -1123,8 +1121,8 @@ export function mountResultsPage(container, ctx) {
     const compatibleRows = getCompatibleCsvRows(state, filtered);
     const pageInfo = paginateItems(
       compatibleRows,
-      state.results?.csvPage || 1,
-      state.results?.csvPageSize || state.results?.pageSize || DEFAULT_PAGE_SIZE
+      state.results?.page || 1,
+      state.results?.pageSize || DEFAULT_PAGE_SIZE
     );
     const pageRows = pageInfo.items;
 
@@ -1762,7 +1760,12 @@ export function mountResultsPage(container, ctx) {
         const remaining = (cur.jobs || []).filter((j) => j.id !== targetJob.id);
         const currentSelected = getSelectedJob(cur);
         const deletedSelected = currentSelected ? currentSelected.id === targetJob.id : cur.results?.selectedJobId === targetJob.id;
+        const deletedWorkspaceJob =
+          cur.activeJob?.id === targetJob.id || cur.workspace?.lastDisplayedJobId === targetJob.id;
         store.patch({ jobs: remaining });
+        if (deletedWorkspaceJob) {
+          store.clearWorkspaceQueue();
+        }
         if (deletedSelected) {
           const nextId = remaining[0]?.id || null;
           lastAnchorIndex = -1;
@@ -1915,7 +1918,7 @@ export function mountResultsPage(container, ctx) {
       const nextStatus = itemBtn.dataset.statusFilter || '';
       closeAllExplorerMenus();
       const filters = { ...(store.getState().results?.filters || {}), status: nextStatus };
-      store.patchResults({ filters, galleryPage: 1, csvPage: 1 });
+      store.patchResults({ filters, page: 1 });
     });
   });
 
@@ -1925,7 +1928,7 @@ export function mountResultsPage(container, ctx) {
       const nextMedia = itemBtn.dataset.mediaFilter || '';
       closeAllExplorerMenus();
       const filters = { ...(store.getState().results?.filters || {}), media_type: nextMedia };
-      store.patchResults({ filters, galleryPage: 1, csvPage: 1 });
+      store.patchResults({ filters, page: 1 });
     });
   });
 
@@ -1934,7 +1937,7 @@ export function mountResultsPage(container, ctx) {
       evt.stopPropagation();
       const nextField = itemBtn.dataset.sortField || 'order';
       closeAllExplorerMenus();
-      store.patchResults({ sortBy: nextField, galleryPage: 1, csvPage: 1 });
+      store.patchResults({ sortBy: nextField, page: 1 });
     });
   });
 
@@ -1943,7 +1946,7 @@ export function mountResultsPage(container, ctx) {
       evt.stopPropagation();
       const nextDir = itemBtn.dataset.sortDir === 'desc' ? 'desc' : 'asc';
       closeAllExplorerMenus();
-      store.patchResults({ sortDir: nextDir, galleryPage: 1, csvPage: 1 });
+      store.patchResults({ sortDir: nextDir, page: 1 });
     });
   });
 
@@ -1971,7 +1974,7 @@ export function mountResultsPage(container, ctx) {
     items: EXPORT_PLATFORMS.map((p) => ({ value: p.id, label: p.label })),
     value: store.getState().results?.csvPlatform || 'adobe_stock',
     onChange: (nextPlat) => {
-      store.patchResults({ csvPlatform: nextPlat || 'adobe_stock', csvPage: 1 });
+      store.patchResults({ csvPlatform: nextPlat || 'adobe_stock' });
     }
   });
   cleanupFns.push(() => csvPlatformSelect.destroy());
@@ -1994,7 +1997,7 @@ export function mountResultsPage(container, ctx) {
   searchInput.value = store.getState().results?.filters?.search || '';
   searchInput.addEventListener('input', () => {
     const filters = { ...(store.getState().results?.filters || {}), search: searchInput.value };
-    store.patchResults({ filters, galleryPage: 1, csvPage: 1 });
+    store.patchResults({ filters, page: 1 });
   });
 
   container.querySelector('#resSelectAllBtn')?.addEventListener('click', () => {
@@ -2145,10 +2148,8 @@ export function mountResultsPage(container, ctx) {
       }
       return;
     }
-    const pageSize = isCsv
-      ? (state.results?.csvPageSize || state.results?.pageSize || DEFAULT_PAGE_SIZE)
-      : (state.results?.galleryPageSize || state.results?.pageSize || DEFAULT_PAGE_SIZE);
-    const rawPage = isCsv ? (state.results?.csvPage || 1) : (state.results?.galleryPage || 1);
+    const pageSize = state.results?.pageSize || DEFAULT_PAGE_SIZE;
+    const rawPage = state.results?.page || 1;
     const pageInfo = paginateItems(rows, rawPage, pageSize);
     const nextKey = `${activeTab}:${job.id}:${pageInfo.page}:${pageInfo.pageSize}:${pageInfo.totalItems}`;
     if (nextKey === lastPaginationKey) {
@@ -2162,14 +2163,10 @@ export function mountResultsPage(container, ctx) {
       totalItems: pageInfo.totalItems,
       totalPages: pageInfo.totalPages,
       onPageChange: (nextPage) => {
-        store.patchResults(isCsv ? { csvPage: nextPage } : { galleryPage: nextPage });
+        store.patchResults({ page: nextPage });
       },
       onPageSizeChange: (nextSize) => {
-        store.patchResults(
-          isCsv
-            ? { csvPageSize: nextSize, csvPage: 1 }
-            : { galleryPageSize: nextSize, galleryPage: 1 }
-        );
+        store.patchResults({ pageSize: nextSize, page: 1 });
       }
     });
   }

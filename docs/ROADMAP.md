@@ -219,9 +219,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Unify `AI Guidance` (`custom_instruction` + legacy `hint` fallback) and add `auto_detect_mature_nudity` independent `is_mature_content`/`is_nudity` prompt/sanitizer wiring, `editorial_content`/`editorial_location`/`editorial_date` schema & `EDITORIAL_METADATA_REQUIRED` preflight, deterministic `platform_meta`, idempotent Shutterstock CSV dateline formatting, `_humanize_exif_status()` logs in `queue_service.py`, and `db_job_id` on `exports.py` logs.
 - [x] Gate: `.\scripts\check.ps1` exits 0 (`161` pytest, Ruff clean, `38` frontend tests, Electron `tsc` clean) + inline docs updated & committed.
 
-#### Sub-Phase 5.29 — `feat(ui): unify pagination, persist session state, and polish Logs` `[PLANNED]`
-- [ ] Restructure `.rc-ac-pagination` clusters (`pagination.js`), unify `results.page`/`results.pageSize` with safe auto-clamp, persist UI & Workspace `Ready`/`lastDisplayedJobId` session state via `localStorage`, and align `Logs` job dropdown (`#N · <shortFolder> (done/total)`) + bracket stripping.
-- [ ] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
+#### Sub-Phase 5.29 — `feat(ui): unify pagination, persist session state, and polish Logs` `[COMPLETE]`
+- [x] Restructure `.rc-ac-pagination` clusters (`pagination.js`), unify `results.page`/`results.pageSize` with safe auto-clamp, persist UI & Workspace `Ready`/`lastDisplayedJobId` session state via `localStorage`, and align `Logs` job dropdown (`#N · <shortFolder> (done/total)`) + bracket stripping.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`40` frontend tests, `161` pytest, Ruff clean), and isolated Electron + FastAPI CDP smoke test (`[CDP_SMOKE_529_OK]`, `0` errors) + inline docs updated & committed.
 
 #### Sub-Phase 5.30 — `feat(ui): clean Workspace cards, Inspector controls, and preview modal` `[PLANNED]`
 - [ ] Clean Workspace List/Grid cards (strip media-type/size/EXIF pills, keep `File Path`, top-right Grid badge without double border), align Workspace Preview Modal `ASSET DETAILS` (removing header status & `GENERATED TITLE`), add dark `<input type="date">`, simplify `AI Guidance`/`Delay`/`Move / Delete Source Originals`, and add `Auto-Detect Mature / Nudity` + `Editorial Content` + mandatory Start guard.

@@ -5,7 +5,8 @@ import { ApiBridge, BridgeApiError } from '../../frontend/services/api_bridge.js
 import { BridgeWsClient } from '../../frontend/services/ws_client.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
-import { AppStore } from '../../frontend/state.js';
+import { AppStore, UI_SESSION_STORAGE_KEY } from '../../frontend/state.js';
+import { refreshBootstrapData } from '../../frontend/app.js';
 import { paginateItems } from '../../frontend/components/pagination.js';
 import { AppRouter, normalizeRoute, routeToHash } from '../../frontend/router.js';
 
@@ -415,7 +416,8 @@ test('Addendum 7: paginateItems slices/clamps bounds, ThumbnailLoader caps concu
   const store = new AppStore();
   assert.equal(store.getState().workspace.page, 1);
   assert.equal(store.getState().workspace.pageSize, 50);
-  assert.equal(store.getState().results.galleryPageSize, 50);
+  assert.equal(store.getState().results.page, 1);
+  assert.equal(store.getState().results.pageSize, 50);
   assert.equal(store.getState().logsUi.jobId, 'all');
 
   store.setActiveJob({ id: 10, job_uid: 'uid-10', status: 'running' }, []);
@@ -467,4 +469,114 @@ test('Addendum 7: paginateItems slices/clamps bounds, ThumbnailLoader caps concu
   assert.equal(bulkCalls[0].body.patch.title, 'Shared Title');
   assert.equal(bulkCalls[1].url, 'http://127.0.0.1:8777/api/assets/bulk-reembed-exif');
   assert.deepEqual(bulkCalls[1].body.item_ids, [10, 11]);
+});
+
+test('AppStore persists UI session prefs and refreshBootstrapData restores lastDisplayedJobId or prunes staged sourcePaths', async () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v))
+  };
+
+  // Corrupt JSON degrades gracefully to defaults
+  mem.set(UI_SESSION_STORAGE_KEY, '{corrupt-json');
+  const store1 = new AppStore({ storage: mockStorage });
+  assert.equal(store1.getState().workspace.viewMode, 'list');
+  assert.equal(store1.getState().results.csvPlatform, 'adobe_stock');
+
+  store1.patchWorkspace({
+    openSections: { output: false, ai: true, prompt: true, pipeline: true, csv: false },
+    viewMode: 'grid',
+    pageSize: 100,
+    sourcePaths: ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg']
+  });
+  store1.patchResults({
+    viewMode: 'list',
+    pageSize: 25,
+    sortBy: 'title',
+    sortDir: 'desc',
+    activeTab: 'csv',
+    csvPlatform: 'shutterstock'
+  });
+  store1.setActiveJob({ id: 42, job_uid: 'uid-42', status: 'completed', source_paths: ['C:\\Media\\alive.jpg'] }, []);
+
+  // Fresh AppStore instance rehydrates persisted session preferences & lastDisplayedJobId
+  const store2 = new AppStore({ storage: mockStorage });
+  assert.deepEqual(store2.getState().workspace.openSections, {
+    output: false,
+    ai: true,
+    prompt: true,
+    pipeline: true,
+    csv: false
+  });
+  assert.equal(store2.getState().workspace.viewMode, 'grid');
+  assert.equal(store2.getState().workspace.pageSize, 100);
+  assert.equal(store2.getState().workspace.lastDisplayedJobId, 42);
+  assert.deepEqual(store2.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg']);
+  assert.equal(store2.getState().results.viewMode, 'list');
+  assert.equal(store2.getState().results.pageSize, 25);
+  assert.equal(store2.getState().results.sortBy, 'title');
+  assert.equal(store2.getState().results.sortDir, 'desc');
+  assert.equal(store2.getState().results.activeTab, 'csv');
+  assert.equal(store2.getState().results.csvPlatform, 'shutterstock');
+
+  // refreshBootstrapData restores saved completed job #42 + items
+  const mockApiJob = {
+    getSettings: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['shutterstock'] }),
+    getProviders: async () => ({ providers: [] }),
+    getDependencies: async () => ({}),
+    getDownloadStatus: async () => ({}),
+    listJobs: async () => ({
+      jobs: [{ id: 42, job_uid: 'uid-42', status: 'completed', output_dir: 'C:\\Out', source_paths: ['C:\\Media\\alive.jpg'], completed_items: 1, total_items: 1 }]
+    }),
+    listJobItems: async (jid) => ({
+      items: [{ id: 901, job_id: jid, filename: 'alive.jpg', status: 'completed' }],
+      total: 1
+    })
+  };
+  await refreshBootstrapData(mockApiJob, store2);
+  assert.equal(store2.getState().activeJob?.id, 42);
+  assert.equal(store2.getState().activeItems.length, 1);
+
+  // Reset returns to Ready while keeping sourcePaths and clearing lastDisplayedJobId
+  store2.resetWorkspaceQueueToReady();
+  assert.equal(store2.getState().activeJob, null);
+  assert.equal(store2.getState().workspace.lastDisplayedJobId, null);
+  assert.deepEqual(store2.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg']);
+
+  // Reload with staged missing + alive file -> silently prunes missing path
+  store2.patchWorkspace({ sourcePaths: ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg'] });
+  const store3 = new AppStore({ storage: mockStorage });
+  const inspectCalls = [];
+  const mockApiInspect = {
+    getSettings: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['shutterstock'] }),
+    getProviders: async () => ({ providers: [] }),
+    getDependencies: async () => ({}),
+    getDownloadStatus: async () => ({}),
+    listJobs: async () => ({ jobs: [] }),
+    inspectSources: async (body) => {
+      inspectCalls.push(body.source_paths);
+      if (body.source_paths.includes('C:\\Media\\missing.jpg')) {
+        return {
+          valid: false,
+          errors: ['Source path does not exist: C:\\Media\\missing.jpg'],
+          files: [{ path: 'C:\\Media\\alive.jpg', filename: 'alive.jpg', extension: '.jpg', media_type: 'image', size_bytes: 120 }]
+        };
+      }
+      return {
+        valid: true,
+        errors: [],
+        files: [{ path: 'C:\\Media\\alive.jpg', filename: 'alive.jpg', extension: '.jpg', media_type: 'image', size_bytes: 120 }]
+      };
+    }
+  };
+  await refreshBootstrapData(mockApiInspect, store3);
+  assert.equal(inspectCalls.length, 2);
+  assert.deepEqual(store3.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg']);
+  assert.equal(store3.getState().workspace.stagedFiles.length, 1);
+  assert.equal(store3.getState().workspace.inspection?.valid, true);
+
+  store3.clearWorkspaceQueue();
+  assert.equal(store3.getState().workspace.lastDisplayedJobId, null);
+  assert.deepEqual(store3.getState().workspace.sourcePaths, []);
 });

@@ -85,7 +85,6 @@ export function mountPaginationBar(
           <span class="rc-ac-page-size-label">Per page</span>
           <div class="rc-ac-page-size-select" data-role="page-size-host"></div>
         </div>
-        <span class="rc-ac-page-indicator">Page <strong>${safePage}</strong> of ${safeTotalPages}</span>
         <div class="rc-ac-page-info">Showing <strong>${startHuman}-${endHuman}</strong> of <strong>${count}</strong></div>
       </div>
       <div class="rc-ac-page-controls">
@@ -95,6 +94,7 @@ export function mountPaginationBar(
         <button type="button" class="btn btn--xs rc-ac-page-btn" data-page-action="prev" title="Previous page" aria-label="Previous page" ${safePage <= 1 ? 'disabled' : ''}>
           ${renderIcon('chevronLeft')}
         </button>
+        <span class="rc-ac-page-indicator">Page <strong>${safePage}</strong> of ${safeTotalPages}</span>
         <button type="button" class="btn btn--xs rc-ac-page-btn" data-page-action="next" title="Next page" aria-label="Next page" ${safePage >= safeTotalPages ? 'disabled' : ''}>
           ${renderIcon('chevronRight')}
         </button>

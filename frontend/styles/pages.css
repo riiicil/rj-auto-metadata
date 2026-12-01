@@ -812,6 +812,10 @@
     flex-shrink: 0;
   }
 
+  .rc-ac-page-controls .rc-ac-page-indicator {
+    padding: 0 6px;
+  }
+
   .rc-ac-page-btn {
     width: 24px;
     height: 24px;

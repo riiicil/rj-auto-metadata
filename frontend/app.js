@@ -111,23 +111,96 @@ export async function refreshBootstrapData(api, store) {
       store.patchResults({ selectedPlatforms: [...mergedSettings.csv_export_platforms] });
     }
   }
+  let restoredJob = null;
+  const savedJobId = store.getState().workspace?.lastDisplayedJobId ?? null;
   if (jobsRes?.jobs) {
     patch.jobs = jobsRes.jobs;
-    const runningOrRecent =
+    restoredJob =
       jobsRes.jobs.find((job) => isActiveJobStatus(job.status)) ||
+      (savedJobId !== null ? jobsRes.jobs.find((job) => Number(job.id) === Number(savedJobId)) : null) ||
       store.getState().activeJob ||
       null;
-    if (runningOrRecent) {
-      const itemsPayload = await api.listJobItems(runningOrRecent.id, { limit: 5000, offset: 0 }).catch(
+    if (!restoredJob && savedJobId !== null && typeof api.getJob === 'function') {
+      restoredJob = await api.getJob(savedJobId).catch(() => null);
+    }
+    if (restoredJob) {
+      const itemsPayload = await api.listJobItems(restoredJob.id, { limit: 5000, offset: 0 }).catch(
         () => null
       );
-      patch.activeJob = runningOrRecent;
+      patch.activeJob = restoredJob;
       if (itemsPayload?.items) {
         patch.activeItems = itemsPayload.items;
       }
+    } else if (savedJobId !== null) {
+      patch.workspace = {
+        ...(store.getState().workspace || {}),
+        lastDisplayedJobId: null
+      };
     }
     if (!store.getState().results.selectedJobId && jobsRes.jobs.length > 0) {
       store.patchResults({ selectedJobId: jobsRes.jobs[0].id });
+    }
+  }
+
+  const wsSnapshot = patch.workspace || store.getState().workspace || {};
+  const savedSources = Array.isArray(wsSnapshot.sourcePaths) ? wsSnapshot.sourcePaths : [];
+  if (!restoredJob && savedSources.length > 0 && (wsSnapshot.stagedFiles || []).length === 0) {
+    const outDir = String((patch.settings || store.getState().settings)?.output_dir || '').trim();
+    const inspected = await api
+      .inspectSources({
+        source_paths: savedSources,
+        output_dir: outDir,
+        recursive: Boolean(wsSnapshot.recursive)
+      })
+      .catch(() => null);
+    if (inspected && Array.isArray(inspected.files) && inspected.files.length > 0) {
+      const fileList = inspected.files;
+      let survivingSources = savedSources;
+      let cleanInspection = inspected;
+      if (Array.isArray(inspected.errors) && inspected.errors.length > 0) {
+        const norm = (p) => String(p || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+        const fileNorms = fileList.map((f) => norm(f.path));
+        survivingSources = savedSources.filter((sp) => {
+          const spNorm = norm(sp);
+          if (!spNorm) return false;
+          return fileNorms.some((fp) => fp === spNorm || fp.startsWith(`${spNorm}\\`) || fp.startsWith(`${spNorm}/`));
+        });
+        if (survivingSources.length === 0) {
+          survivingSources = fileList.map((f) => f.path).filter(Boolean);
+        }
+        if (survivingSources.length > 0 && survivingSources.length < savedSources.length) {
+          const reInspected = await api
+            .inspectSources({
+              source_paths: survivingSources,
+              output_dir: outDir,
+              recursive: Boolean(wsSnapshot.recursive)
+            })
+            .catch(() => null);
+          if (reInspected && Array.isArray(reInspected.files)) {
+            cleanInspection = reInspected;
+          }
+        }
+      }
+      const hydratedFiles = (cleanInspection.files || fileList).map((f) => ({
+        ...f,
+        source_path: f.path,
+        status: 'ready'
+      }));
+      patch.workspace = {
+        ...wsSnapshot,
+        sourcePaths: survivingSources,
+        stagedFiles: hydratedFiles,
+        inspection: cleanInspection,
+        page: 1
+      };
+    } else if (inspected !== null) {
+      patch.workspace = {
+        ...wsSnapshot,
+        sourcePaths: [],
+        stagedFiles: [],
+        inspection: null,
+        page: 1
+      };
     }
   }
   store.patch(patch);

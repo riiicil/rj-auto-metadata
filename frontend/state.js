@@ -1,8 +1,63 @@
 import { DEFAULT_SETTINGS, EXPORT_PLATFORMS } from './services/validators.js';
 
 const MAX_LOG_ENTRIES = 500;
+export const UI_SESSION_STORAGE_KEY = 'rjam.ui.session.v1';
 
-function createInitialState() {
+const DEFAULT_OPEN_SECTIONS = Object.freeze({
+  output: true,
+  ai: true,
+  prompt: false,
+  pipeline: false,
+  csv: false
+});
+const VALID_RESULT_SORTS = new Set(['order', 'filename', 'status', 'media_type', 'size_bytes', 'title']);
+const VALID_EXPORT_PLATFORMS = new Set(EXPORT_PLATFORMS.map((p) => p.id));
+
+function resolveDefaultStorage() {
+  try {
+    if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Ignore restricted storage contexts
+  }
+  return null;
+}
+
+function sanitizePositiveInt(raw, fallback = 50, max = 500) {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) {
+    return fallback;
+  }
+  return Math.min(Math.max(1, Math.round(num)), max);
+}
+
+function sanitizePositiveId(raw) {
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function readPersistedSession(storage, storageKey = UI_SESSION_STORAGE_KEY) {
+  if (!storage || typeof storage.getItem !== 'function') {
+    return null;
+  }
+  try {
+    const raw = storage.getItem(storageKey);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function createInitialState(persisted = null) {
+  const rawWs = persisted?.workspace && typeof persisted.workspace === 'object' ? persisted.workspace : {};
+  const rawRes = persisted?.results && typeof persisted.results === 'object' ? persisted.results : {};
+  const openSecRaw = rawWs.openSections && typeof rawWs.openSections === 'object' ? rawWs.openSections : {};
+
   return {
     route: 'workspace',
     appVersion: '4.0.0',
@@ -25,40 +80,41 @@ function createInitialState() {
     lastCsvExport: null,
     lastJobFinished: null,
     workspace: {
-      sourcePaths: [],
+      sourcePaths: Array.isArray(rawWs.sourcePaths)
+        ? rawWs.sourcePaths.map((p) => String(p || '').trim()).filter(Boolean)
+        : [],
+      lastDisplayedJobId: sanitizePositiveId(rawWs.lastDisplayedJobId),
       stagedFiles: [],
       inspection: null,
-      viewMode: 'list',
+      viewMode: rawWs.viewMode === 'grid' ? 'grid' : 'list',
       search: '',
       page: 1,
-      pageSize: 50,
+      pageSize: sanitizePositiveInt(rawWs.pageSize, 50),
       recursive: false,
       selectedIds: [],
       checkedIds: [],
       openSections: {
-        output: true,
-        ai: true,
-        prompt: false,
-        pipeline: false,
-        csv: false
+        output: typeof openSecRaw.output === 'boolean' ? openSecRaw.output : DEFAULT_OPEN_SECTIONS.output,
+        ai: typeof openSecRaw.ai === 'boolean' ? openSecRaw.ai : DEFAULT_OPEN_SECTIONS.ai,
+        prompt: typeof openSecRaw.prompt === 'boolean' ? openSecRaw.prompt : DEFAULT_OPEN_SECTIONS.prompt,
+        pipeline: typeof openSecRaw.pipeline === 'boolean' ? openSecRaw.pipeline : DEFAULT_OPEN_SECTIONS.pipeline,
+        csv: typeof openSecRaw.csv === 'boolean' ? openSecRaw.csv : DEFAULT_OPEN_SECTIONS.csv
       }
     },
     results: {
       selectedJobId: null,
-      activeTab: 'gallery',
-      viewMode: 'grid',
-      sortBy: 'order',
-      sortDir: 'asc',
-      galleryPage: 1,
-      galleryPageSize: 50,
-      csvPage: 1,
-      csvPageSize: 50,
+      activeTab: rawRes.activeTab === 'csv' ? 'csv' : 'gallery',
+      viewMode: rawRes.viewMode === 'list' ? 'list' : 'grid',
+      sortBy: VALID_RESULT_SORTS.has(rawRes.sortBy) ? rawRes.sortBy : 'order',
+      sortDir: rawRes.sortDir === 'desc' ? 'desc' : 'asc',
+      page: 1,
+      pageSize: sanitizePositiveInt(rawRes.pageSize, 50),
       items: [],
       total: 0,
       filters: { search: '', status: '', media_type: '' },
       exports: [],
       selectedPlatforms: EXPORT_PLATFORMS.map((p) => p.id),
-      csvPlatform: 'adobe_stock',
+      csvPlatform: VALID_EXPORT_PLATFORMS.has(rawRes.csvPlatform) ? rawRes.csvPlatform : 'adobe_stock',
       selectedItemIds: [],
       checkedItemIds: [],
       focusItemId: null
@@ -76,9 +132,44 @@ function createInitialState() {
  * Lightweight reactive application store coordinating UI pages and live bridge events.
  */
 export class AppStore {
-  constructor() {
-    this._state = createInitialState();
+  constructor(options = {}) {
+    this._storage = Object.prototype.hasOwnProperty.call(options, 'storage')
+      ? options.storage
+      : resolveDefaultStorage();
+    this._storageKey = options.storageKey || UI_SESSION_STORAGE_KEY;
+    this._state = createInitialState(readPersistedSession(this._storage, this._storageKey));
     this._listeners = new Set();
+  }
+
+  _persistSession() {
+    if (!this._storage || typeof this._storage.setItem !== 'function') {
+      return;
+    }
+    try {
+      const ws = this._state.workspace || {};
+      const res = this._state.results || {};
+      const payload = {
+        version: 1,
+        workspace: {
+          openSections: { ...(ws.openSections || DEFAULT_OPEN_SECTIONS) },
+          viewMode: ws.viewMode === 'grid' ? 'grid' : 'list',
+          pageSize: sanitizePositiveInt(ws.pageSize, 50),
+          sourcePaths: Array.isArray(ws.sourcePaths) ? [...ws.sourcePaths] : [],
+          lastDisplayedJobId: sanitizePositiveId(ws.lastDisplayedJobId)
+        },
+        results: {
+          viewMode: res.viewMode === 'list' ? 'list' : 'grid',
+          pageSize: sanitizePositiveInt(res.pageSize, 50),
+          sortBy: VALID_RESULT_SORTS.has(res.sortBy) ? res.sortBy : 'order',
+          sortDir: res.sortDir === 'desc' ? 'desc' : 'asc',
+          activeTab: res.activeTab === 'csv' ? 'csv' : 'gallery',
+          csvPlatform: VALID_EXPORT_PLATFORMS.has(res.csvPlatform) ? res.csvPlatform : 'adobe_stock'
+        }
+      };
+      this._storage.setItem(this._storageKey, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or serialization errors
+    }
   }
 
   getState() {
@@ -107,6 +198,23 @@ export class AppStore {
 
   patch(partial) {
     this._state = { ...this._state, ...partial };
+    if (
+      partial &&
+      (Object.prototype.hasOwnProperty.call(partial, 'workspace') ||
+        Object.prototype.hasOwnProperty.call(partial, 'results') ||
+        Object.prototype.hasOwnProperty.call(partial, 'activeJob'))
+    ) {
+      if (Object.prototype.hasOwnProperty.call(partial, 'activeJob') && !partial.workspace) {
+        const jobId = sanitizePositiveId(partial.activeJob?.id);
+        if (jobId !== null) {
+          this._state = {
+            ...this._state,
+            workspace: { ...this._state.workspace, lastDisplayedJobId: jobId }
+          };
+        }
+      }
+      this._persistSession();
+    }
     this._notify();
   }
 
@@ -115,6 +223,7 @@ export class AppStore {
       ...this._state,
       workspace: { ...this._state.workspace, ...partial }
     };
+    this._persistSession();
     this._notify();
   }
 
@@ -123,6 +232,7 @@ export class AppStore {
       ...this._state,
       results: { ...this._state.results, ...partial }
     };
+    this._persistSession();
     this._notify();
   }
 
@@ -148,11 +258,20 @@ export class AppStore {
   }
 
   setActiveJob(job, items = null) {
-    const next = { ...this._state, activeJob: job || null };
+    const jobId = sanitizePositiveId(job?.id);
+    const next = {
+      ...this._state,
+      activeJob: job || null,
+      workspace: {
+        ...this._state.workspace,
+        lastDisplayedJobId: jobId
+      }
+    };
     if (Array.isArray(items)) {
       next.activeItems = items;
     }
     this._state = next;
+    this._persistSession();
     this._notify();
   }
 
@@ -166,6 +285,7 @@ export class AppStore {
       lastJobFinished: null,
       workspace: {
         ...this._state.workspace,
+        lastDisplayedJobId: null,
         sourcePaths: [],
         stagedFiles: [],
         inspection: null,
@@ -174,6 +294,7 @@ export class AppStore {
         checkedIds: []
       }
     };
+    this._persistSession();
     this._notify();
   }
 
@@ -207,6 +328,7 @@ export class AppStore {
       lastJobFinished: null,
       workspace: {
         ...this._state.workspace,
+        lastDisplayedJobId: null,
         sourcePaths: restoredSources,
         stagedFiles: restoredFiles,
         page: 1,
@@ -214,6 +336,7 @@ export class AppStore {
         checkedIds: []
       }
     };
+    this._persistSession();
     this._notify();
   }
 
@@ -268,9 +391,10 @@ export class AppStore {
     }
 
     if (type === 'job_started') {
+      const resolvedId = evt.job_id ?? this._state.activeJob?.id;
       const nextJob = {
         ...(this._state.activeJob || {}),
-        id: evt.job_id ?? this._state.activeJob?.id,
+        id: resolvedId,
         job_uid: evt.job_uid ?? this._state.activeJob?.job_uid,
         status: 'running',
         total_items: evt.total_items ?? this._state.activeJob?.total_items ?? 0,
@@ -281,8 +405,13 @@ export class AppStore {
         activeJob: nextJob,
         circuitBreaker: null,
         lastCsvExport: null,
-        lastJobFinished: null
+        lastJobFinished: null,
+        workspace: {
+          ...this._state.workspace,
+          lastDisplayedJobId: sanitizePositiveId(resolvedId) ?? this._state.workspace?.lastDisplayedJobId ?? null
+        }
       };
+      this._persistSession();
       this._notify();
       return;
     }
