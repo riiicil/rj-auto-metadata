@@ -1591,6 +1591,11 @@
     height: min(760px, calc(100vh - 48px));
   }
 
+  .modal-dialog--bulk {
+    width: min(760px, 100%);
+    height: min(760px, calc(100vh - 48px));
+  }
+
   .modal-header {
     padding: 12px 16px;
     background: var(--bg-surface);

@@ -3001,3 +3001,240 @@ test('Addendum 7 Sub-Phase 5.25: Results Gallery 5-col List & Grid cards, pagina
     dom.cleanup();
   }
 });
+
+test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk Metadata Editor mixed values, All/Some keywords, pristine guard, and batch EXIF re-embed', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const bulkPatchCalls = [];
+    const bulkExifCalls = [];
+
+    let liveItems = [
+      {
+        id: 801,
+        job_id: 99,
+        filename: 'one.jpg',
+        extension: '.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        output_path: 'C:\\Out\\one.jpg',
+        size_bytes: 2048,
+        title: 'Alpha Title',
+        description: 'Same Caption',
+        keywords: ['shared', 'alpha'],
+        adobe_category_id: '11',
+        shutterstock_category: 'Technology',
+        platform_meta: {
+          adobe_releases: 'Rel A',
+          country_123rf: 'ID',
+          miricanvas_tier: 'Premium',
+          miricanvas_content_type: 'Photo'
+        }
+      },
+      {
+        id: 802,
+        job_id: 99,
+        filename: 'two.jpg',
+        extension: '.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        output_path: 'C:\\Out\\two.jpg',
+        size_bytes: 4096,
+        title: 'Beta Title',
+        description: 'Same Caption',
+        keywords: ['shared', 'beta'],
+        adobe_category_id: '14',
+        shutterstock_category: 'Technology',
+        platform_meta: {
+          adobe_releases: 'Rel A',
+          country_123rf: 'JP',
+          miricanvas_tier: 'Premium',
+          miricanvas_content_type: 'SVG element'
+        }
+      },
+      {
+        id: 803,
+        job_id: 99,
+        filename: 'three.jpg',
+        extension: '.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        output_path: 'C:\\Out\\three.jpg',
+        size_bytes: 1024,
+        title: 'Third Title',
+        description: 'Third Desc',
+        keywords: ['unrelated'],
+        adobe_category_id: '3',
+        shutterstock_category: 'Business',
+        platform_meta: { adobe_releases: '' }
+      }
+    ];
+
+    const ctx = createMockCtx(dom, {
+      api: {
+        async listJobs() {
+          return {
+            jobs: [{ id: 99, job_uid: 'uid-99', status: 'completed', total_items: 3, completed_items: 3, output_dir: 'C:\\Out' }]
+          };
+        },
+        async listJobItems() {
+          return { items: liveItems.map((it) => ({ ...it })), total: liveItems.length };
+        },
+        async bulkPatchAssets(itemIds, patch) {
+          bulkPatchCalls.push({ itemIds: [...itemIds], patch });
+          const idSet = new Set(itemIds);
+          const updated = [];
+          liveItems = liveItems.map((it) => {
+            if (!idSet.has(it.id)) {
+              return it;
+            }
+            let nextKws = [...(it.keywords || [])];
+            if (Array.isArray(patch.replace_keywords)) {
+              nextKws = [...patch.replace_keywords];
+            } else {
+              if (Array.isArray(patch.remove_keywords)) {
+                const rem = new Set(patch.remove_keywords.map((k) => k.toLowerCase()));
+                nextKws = nextKws.filter((k) => !rem.has(k.toLowerCase()));
+              }
+              if (Array.isArray(patch.add_keywords)) {
+                for (const addKw of patch.add_keywords) {
+                  if (!nextKws.some((k) => k.toLowerCase() === addKw.toLowerCase())) {
+                    nextKws.push(addKw);
+                  }
+                }
+              }
+            }
+            const next = {
+              ...it,
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.description !== undefined ? { description: patch.description } : {}),
+              ...(patch.adobe_category_id !== undefined ? { adobe_category_id: patch.adobe_category_id } : {}),
+              ...(patch.platform_meta ? { platform_meta: { ...(it.platform_meta || {}), ...patch.platform_meta } } : {}),
+              keywords: nextKws
+            };
+            updated.push(next);
+            return next;
+          });
+          return { updated_ids: [...itemIds], updated_count: updated.length, items: updated };
+        },
+        async bulkReEmbedAssetsExif(itemIds) {
+          bulkExifCalls.push([...itemIds]);
+          return {
+            total: itemIds.length,
+            embedded: itemIds.length,
+            skipped: 0,
+            failed: 0,
+            items: liveItems.filter((it) => itemIds.includes(it.id))
+          };
+        }
+      }
+    });
+    ctx.store.patch({
+      jobs: [{ id: 99, job_uid: 'uid-99', status: 'completed', total_items: 3, completed_items: 3, output_dir: 'C:\\Out' }]
+    });
+    ctx.store.patchResults({ selectedJobId: 99 });
+
+    const unmount = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Check items 801 and 802 in Gallery
+    doc.querySelector('#resGalleryViewHost [data-row-select][data-item-id="801"]').click();
+    doc.querySelector('#resGalleryViewHost [data-row-select][data-item-id="802"]').click();
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, [801, 802]);
+
+    // 1. Clicking Edit on UNCHECKED item 803 still opens Single-Item modal with anchored Re-embed EXIF
+    doc.querySelector('#resGalleryViewHost [data-edit-item-id="803"]').click();
+    assert.equal(doc.getElementById('modalItemTitle').textContent, 'Metadata Editor — three.jpg');
+    assert.ok((doc.getElementById('modalReEmbedBtn').getAttribute('style') || '').includes('margin-left:auto'));
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // 2. Clicking Edit on CHECKED item 801 (or Edit (2)) opens Single-Column Bulk Metadata Editor
+    doc.querySelector('#resGalleryViewHost [data-edit-item-id="801"]').click();
+    assert.equal(doc.getElementById('modalPreviewBox'), null);
+    assert.equal(doc.getElementById('bulkModalTitle').textContent, 'Metadata Editor — Multiple Items (2 selected)');
+    assert.ok(doc.getElementById('bulkModalInfoBanner').textContent.includes('2 selected assets'));
+
+    // Mixed vs Uniform values & Pristine initial Apply button disabled
+    assert.equal(doc.getElementById('bulkModalTitleInput').value, '');
+    assert.equal(doc.getElementById('bulkModalTitleInput').getAttribute('placeholder'), 'Multiple values');
+    assert.equal(doc.getElementById('bulkModalDescInput').value, 'Same Caption');
+    assert.equal(doc.getElementById('bulkModalAdobeReleasesInput').value, 'Rel A');
+    assert.equal(doc.querySelector('#bulkModalAdobeCatHost .custom-select-value').textContent, 'Multiple values');
+    assert.equal(doc.querySelector('#bulkModalCountry123rfHost .custom-select-value').textContent, 'Multiple values');
+    assert.equal(doc.querySelector('#bulkModalMiriTierHost .custom-select-value').textContent, 'Premium');
+    assert.equal(doc.getElementById('bulkModalApplyBtn').disabled, true);
+
+    // 3. All vs Some keyword chips + promote + remove + add
+    assert.equal(doc.getElementById('bulkKwAllCount').textContent, '1');
+    assert.equal(doc.getElementById('bulkKwSomeCount').textContent, '2');
+    assert.ok(doc.getElementById('bulkKwAllChips').textContent.includes('shared'));
+    assert.ok(doc.getElementById('bulkKwSomeChips').textContent.includes('1/2'));
+
+    doc.querySelector('[data-promote-some-kw="alpha"]').click();
+    doc.querySelector('[data-remove-some-kw="beta"]').click();
+    const bulkChipIn = doc.getElementById('bulkModalKwChipInput');
+    bulkChipIn.value = 'studio';
+    bulkChipIn.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true });
+    assert.equal(doc.getElementById('bulkKwAllCount').textContent, '3');
+    assert.equal(doc.getElementById('bulkKwSomeCount').textContent, '0');
+
+    // Edit ONLY Title -> untouched Description, Releases, Categories stay pristine!
+    const bulkTitleIn = doc.getElementById('bulkModalTitleInput');
+    bulkTitleIn.value = 'Unified Bulk Title';
+    bulkTitleIn.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(doc.getElementById('bulkModalApplyBtn').disabled, false);
+
+    doc.getElementById('bulkModalApplyBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(bulkPatchCalls.length, 1);
+    assert.deepEqual(bulkPatchCalls[0].itemIds, [801, 802]);
+    assert.equal(bulkPatchCalls[0].patch.title, 'Unified Bulk Title');
+    assert.equal(bulkPatchCalls[0].patch.description, undefined);
+    assert.equal(bulkPatchCalls[0].patch.adobe_category_id, undefined);
+    assert.equal(bulkPatchCalls[0].patch.platform_meta, undefined);
+    assert.deepEqual(bulkPatchCalls[0].patch.add_keywords.sort(), ['alpha', 'studio']);
+    assert.deepEqual(bulkPatchCalls[0].patch.remove_keywords, ['beta']);
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+
+    // 4. CSV tab Edit button on checked row opens Bulk Mode -> Raw CSV Replace + Batch Re-embed EXIF
+    doc.getElementById('resTabCsvBtn').click();
+    doc.querySelector('#resCsvTbody tr[data-csv-row-id="802"] [data-csv-open-modal="802"]').click();
+    assert.equal(doc.getElementById('bulkModalTitle').textContent, 'Metadata Editor — Multiple Items (2 selected)');
+
+    doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
+    assert.ok(doc.getElementById('bulkKwRawWarnBadge').textContent.includes('Replace all keywords'));
+    const rawIn = doc.getElementById('bulkModalKwRawInput');
+    rawIn.value = 'replaced one, replaced two';
+    rawIn.dispatchEvent({ type: 'input', bubbles: true });
+
+    doc.getElementById('bulkModalReEmbedBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(bulkExifCalls, [[801, 802]]);
+    assert.equal(doc.getElementById('bulkModalExifBannerHost').hidden, false);
+    assert.ok(doc.getElementById('bulkModalExifBannerHost').textContent.includes('2 embedded'));
+
+    doc.getElementById('bulkModalApplyBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(bulkPatchCalls.length, 2);
+    assert.deepEqual(bulkPatchCalls[1].patch.replace_keywords, ['replaced one', 'replaced two']);
+
+    // 5. Cancel discards pending bulk edits without calling bulkPatchAssets
+    doc.getElementById('resEditCheckedBtn').click();
+    const t2 = doc.getElementById('bulkModalTitleInput');
+    t2.value = 'Discarded';
+    t2.dispatchEvent({ type: 'input', bubbles: true });
+    doc.getElementById('bulkModalCancelBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(bulkPatchCalls.length, 2);
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});

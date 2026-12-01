@@ -7,7 +7,7 @@ import {
   mountPaginationBar,
   paginateItems
 } from '../components/pagination.js';
-import { openItemDetailModal } from '../components/item_detail_modal.js';
+import { openBulkItemDetailModal, openItemDetailModal } from '../components/item_detail_modal.js';
 import { openConfirmDialog, openCsvLockModal } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
 import {
@@ -538,6 +538,27 @@ export function mountResultsPage(container, ctx) {
     const cur = store.getState();
     const job = getSelectedJob(cur);
     const jobLocked = isJobExecuting(job);
+    const checkedIds = (cur.results?.checkedItemIds || []).filter((id) => id !== undefined && id !== null);
+    const checkedSet = new Set(checkedIds);
+    if (checkedSet.size >= 2 && checkedSet.has(item.id)) {
+      const checkedItems = (cur.results?.items || []).filter((entry) => checkedSet.has(entry.id));
+      if (checkedItems.length >= 2) {
+        openBulkItemDetailModal({
+          items: checkedItems,
+          settings: cur.settings || {},
+          api,
+          thumbnailLoader,
+          jobLocked,
+          onApplied: (updatedItems) => {
+            applyUpdatedItemsToStore(updatedItems);
+          },
+          onReEmbedded: (updatedItems) => {
+            applyUpdatedItemsToStore(updatedItems);
+          }
+        });
+        return;
+      }
+    }
     openItemDetailModal({
       item,
       settings: cur.settings || {},

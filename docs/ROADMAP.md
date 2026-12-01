@@ -206,9 +206,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Raise `listJobItems` UI fetch `limit` to `5000`, wire `bulkPatchAssets`/`bulkReEmbedAssetsExif`, redesign Results Gallery Grid/List cards + docked pagination, and upgrade Results CSV table (header alignment, leading `.rj-checkbox` column, inline MiriCanvas `CustomSelect`, `Ctrl`/`Shift` selection, multi-row bulk inline edit, video CSV note).
 - [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`[CDP_SMOKE_525_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
-#### Sub-Phase 5.26 — `feat(ui): refine Metadata Editor modal and add multi-select bulk mode` `[PLANNED]`
-- [ ] Polish Single-Item Metadata Editor split layout (wider 44% preview + flexible container, compact platform groups, right-aligned `Re-embed EXIF`) and implement Multi-Select Bulk Metadata Editor (`openBulkItemDetailModal()` with pristine/dirty fields, All/Some keyword pills + Raw CSV, explicit `Apply to N Items` & optional batch EXIF re-embed).
-- [ ] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`0` console/CSP errors) + inline docs updated & committed.
+#### Sub-Phase 5.26 — `feat(ui): refine Metadata Editor modal and add multi-select bulk mode` `[COMPLETE]`
+- [x] Polish Single-Item Metadata Editor split layout (wider 44% preview + flexible container, compact platform groups, right-aligned `Re-embed EXIF`) and implement Multi-Select Bulk Metadata Editor (`openBulkItemDetailModal()` with pristine/dirty fields, All/Some keyword pills + Raw CSV, explicit `Apply to N Items` & optional batch EXIF re-embed).
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`[CDP_SMOKE_526_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
 #### Sub-Phase 5.27 — `test(ui): expand Addendum 7 suites and verify dev and dist builds` `[PLANNED]`
 - [ ] Expand backend/frontend Addendum 7 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` & `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via CDP (`0` console/CSP errors).

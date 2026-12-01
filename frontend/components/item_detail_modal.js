@@ -20,6 +20,173 @@ const YES_NO_OPTIONS = [
   { value: 'yes', label: 'yes' }
 ];
 
+const MIXED_SENTINEL = '__RJAM_MIXED__';
+const CSV_ONLY_EXIF_EXTENSIONS = new Set([
+  '.png',
+  '.svg',
+  '.gif',
+  '.mkv',
+  '.avi',
+  '.webm',
+  '.mpg',
+  '.mpeg',
+  '.m2ts',
+  '.asf',
+  '.dv'
+]);
+
+function summarizeBulkText(values) {
+  const normalized = values.map((v) => String(v ?? ''));
+  if (normalized.length === 0) {
+    return { mixed: false, value: '' };
+  }
+  const first = normalized[0];
+  const allSame = normalized.every((val) => val === first);
+  return { mixed: !allSame, value: allSame ? first : '' };
+}
+
+function buildBulkKeywordBuckets(items) {
+  const total = items.length;
+  const presence = new Map();
+  for (const item of items) {
+    const rawList = Array.isArray(item?.keywords)
+      ? addUniqueKeywords([], item.keywords).list
+      : parseKeywordsText(item?.keywords_text || '');
+    const seenInItem = new Set();
+    for (const kw of rawList) {
+      const clean = String(kw || '').trim();
+      if (!clean) {
+        continue;
+      }
+      const lower = clean.toLowerCase();
+      if (seenInItem.has(lower)) {
+        continue;
+      }
+      seenInItem.add(lower);
+      const prev = presence.get(lower);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        presence.set(lower, { label: clean, lower, count: 1 });
+      }
+    }
+  }
+  const allKeywords = [];
+  const someKeywords = [];
+  for (const entry of presence.values()) {
+    if (entry.count >= total) {
+      allKeywords.push(entry.label);
+    } else {
+      someKeywords.push({ label: entry.label, lower: entry.lower, count: entry.count });
+    }
+  }
+  return { presence, allKeywords, someKeywords };
+}
+
+function buildPlatformMetaSectionHtml({
+  prefix = 'modal',
+  adobeReleases = '',
+  adobeReleasesMixed = false,
+  jobLocked = false
+}) {
+  const releasesPlaceholder = adobeReleasesMixed ? 'Multiple values' : 'Optional release name(s)...';
+  const releasesMixedClass = adobeReleasesMixed ? ' is-mixed' : '';
+  return `
+    <div class="platform-meta-section">
+      <div class="platform-meta-group">
+        <span class="platform-meta-group-title">Adobe Stock</span>
+        <div class="settings-two-col">
+          <div class="field-group">
+            <span class="field-label">Category</span>
+            <div id="${prefix}AdobeCatHost"></div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="${prefix}AdobeReleasesInput">Releases</label>
+            <input
+              type="text"
+              class="input-control${releasesMixedClass}"
+              id="${prefix}AdobeReleasesInput"
+              placeholder="${escapeHtml(releasesPlaceholder)}"
+              value="${escapeHtml(adobeReleases)}"
+              ${jobLocked ? 'disabled' : ''}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div class="platform-meta-group">
+        <span class="platform-meta-group-title">Shutterstock</span>
+        <div class="field-group">
+          <span class="field-label">Category</span>
+          <div id="${prefix}SsCatHost"></div>
+        </div>
+        <div class="platform-meta-three-col">
+          <div class="field-group">
+            <span class="field-label">Editorial</span>
+            <div id="${prefix}SsEditorialHost"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Mature content</span>
+            <div id="${prefix}SsMatureHost"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Illustration</span>
+            <div id="${prefix}SsIllustrationHost"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="platform-meta-pair">
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">123RF</span>
+          <div class="field-group">
+            <span class="field-label">Country</span>
+            <div id="${prefix}Country123rfHost"></div>
+          </div>
+        </div>
+
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">Vecteezy</span>
+          <div class="field-group">
+            <span class="field-label">License</span>
+            <div id="${prefix}VecteezyLicenseHost"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="platform-meta-pair">
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">Depositphotos</span>
+          <div class="settings-two-col">
+            <div class="field-group">
+              <span class="field-label">Nudity</span>
+              <div id="${prefix}DpNudityHost"></div>
+            </div>
+            <div class="field-group">
+              <span class="field-label">Editorial</span>
+              <div id="${prefix}DpEditorialHost"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">MiriCanvas</span>
+          <div class="settings-two-col">
+            <div class="field-group">
+              <span class="field-label">Tier</span>
+              <div id="${prefix}MiriTierHost"></div>
+            </div>
+            <div class="field-group">
+              <span class="field-label">Content Type</span>
+              <div id="${prefix}MiriContentTypeHost"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function getMediaPlaceholderIcon(mediaType) {
   if (mediaType === 'video') {
     return renderIcon('film');
@@ -217,98 +384,12 @@ export function openItemDetailModal({
               </div>
             </div>
 
-            <div class="platform-meta-section">
-              <div class="platform-meta-group">
-                <span class="platform-meta-group-title">Adobe Stock</span>
-                <div class="settings-two-col">
-                  <div class="field-group">
-                    <span class="field-label">Category</span>
-                    <div id="modalAdobeCatHost"></div>
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="modalAdobeReleasesInput">Releases</label>
-                    <input
-                      type="text"
-                      class="input-control"
-                      id="modalAdobeReleasesInput"
-                      placeholder="Optional release name(s)..."
-                      value="${escapeHtml(platformMeta.adobe_releases)}"
-                      ${jobLocked ? 'disabled' : ''}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div class="platform-meta-group">
-                <span class="platform-meta-group-title">Shutterstock</span>
-                <div class="field-group">
-                  <span class="field-label">Category</span>
-                  <div id="modalSsCatHost"></div>
-                </div>
-                <div class="platform-meta-three-col">
-                  <div class="field-group">
-                    <span class="field-label">Editorial</span>
-                    <div id="modalSsEditorialHost"></div>
-                  </div>
-                  <div class="field-group">
-                    <span class="field-label">Mature content</span>
-                    <div id="modalSsMatureHost"></div>
-                  </div>
-                  <div class="field-group">
-                    <span class="field-label">Illustration</span>
-                    <div id="modalSsIllustrationHost"></div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="platform-meta-pair">
-                <div class="platform-meta-group">
-                  <span class="platform-meta-group-title">123RF</span>
-                  <div class="field-group">
-                    <span class="field-label">Country</span>
-                    <div id="modalCountry123rfHost"></div>
-                  </div>
-                </div>
-
-                <div class="platform-meta-group">
-                  <span class="platform-meta-group-title">Vecteezy</span>
-                  <div class="field-group">
-                    <span class="field-label">License</span>
-                    <div id="modalVecteezyLicenseHost"></div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="platform-meta-pair">
-                <div class="platform-meta-group">
-                  <span class="platform-meta-group-title">Depositphotos</span>
-                  <div class="settings-two-col">
-                    <div class="field-group">
-                      <span class="field-label">Nudity</span>
-                      <div id="modalDpNudityHost"></div>
-                    </div>
-                    <div class="field-group">
-                      <span class="field-label">Editorial</span>
-                      <div id="modalDpEditorialHost"></div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="platform-meta-group">
-                  <span class="platform-meta-group-title">MiriCanvas</span>
-                  <div class="settings-two-col">
-                    <div class="field-group">
-                      <span class="field-label">Tier</span>
-                      <div id="modalMiriTierHost"></div>
-                    </div>
-                    <div class="field-group">
-                      <span class="field-label">Content Type</span>
-                      <div id="modalMiriContentTypeHost"></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            ${buildPlatformMetaSectionHtml({
+              prefix: 'modal',
+              adobeReleases: platformMeta.adobe_releases,
+              adobeReleasesMixed: false,
+              jobLocked
+            })}
           </div>
         </div>
       </div>
@@ -319,6 +400,7 @@ export function openItemDetailModal({
           type="button"
           class="btn btn--teal"
           id="modalReEmbedBtn"
+          style="margin-left:auto;"
           disabled
         >
           ${renderIcon('sparkles')}<span>Re-embed EXIF (Optional)</span>
@@ -950,5 +1032,706 @@ export function openItemDetailModal({
   return {
     close: () => requestClose(),
     flush: () => flushAutosave({ reEmbedExif: false })
+  };
+}
+
+/**
+ * Open the single-column Multi-Select Bulk Metadata Editor modal across N selected assets.
+ * Preserves untouched fields via pristine tracking, splits keywords into All vs Some groups,
+ * and requires explicit Apply confirmation instead of debounced autosave.
+ */
+export function openBulkItemDetailModal({
+  items = [],
+  settings = {},
+  api,
+  thumbnailLoader,
+  jobLocked = false,
+  onSaved,
+  onApplied,
+  onReEmbedded
+} = {}) {
+  const selectedItems = (Array.isArray(items) ? items : []).filter((it) => it && it.id !== undefined);
+  if (selectedItems.length === 0) {
+    return null;
+  }
+  if (selectedItems.length === 1) {
+    return openItemDetailModal({
+      item: selectedItems[0],
+      settings,
+      api,
+      thumbnailLoader,
+      jobLocked,
+      onSaved
+    });
+  }
+
+  const modalRoot = document.getElementById('modalRoot');
+  if (!modalRoot) {
+    return null;
+  }
+
+  const cleanupFns = [];
+  const itemIds = selectedItems.map((it) => it.id);
+  const itemCount = selectedItems.length;
+  let closed = false;
+  let applying = false;
+  let reEmbedding = false;
+  let kwMode = 'chips';
+  let rawKeywordsDirty = false;
+  const dirtyFields = new Set();
+
+  const resolvedMetas = selectedItems.map((it) => resolveItemPlatformMeta(it, settings));
+  const titleSummary = summarizeBulkText(selectedItems.map((it) => it.title || ''));
+  const descSummary = summarizeBulkText(selectedItems.map((it) => it.description || ''));
+  const adobeCatSummary = summarizeBulkText(selectedItems.map((it) => String(it.adobe_category_id || '')));
+  const ssCatSummary = summarizeBulkText(selectedItems.map((it) => String(it.shutterstock_category || '')));
+  const metaSummaries = {
+    adobe_releases: summarizeBulkText(resolvedMetas.map((m) => m.adobe_releases)),
+    shutterstock_editorial: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_editorial)),
+    shutterstock_mature: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_mature)),
+    shutterstock_illustration: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_illustration)),
+    country_123rf: summarizeBulkText(resolvedMetas.map((m) => m.country_123rf)),
+    vecteezy_license: summarizeBulkText(resolvedMetas.map((m) => m.vecteezy_license)),
+    depositphotos_nudity: summarizeBulkText(resolvedMetas.map((m) => m.depositphotos_nudity)),
+    depositphotos_editorial: summarizeBulkText(resolvedMetas.map((m) => m.depositphotos_editorial)),
+    miricanvas_tier: summarizeBulkText(resolvedMetas.map((m) => m.miricanvas_tier)),
+    miricanvas_content_type: summarizeBulkText(resolvedMetas.map((m) => m.miricanvas_content_type))
+  };
+
+  const hasVideo = selectedItems.some((it) => String(it.media_type || '').toLowerCase() === 'video');
+  const hasImageOrVector = selectedItems.some((it) => String(it.media_type || '').toLowerCase() !== 'video');
+  const mergedSsCats =
+    hasVideo && hasImageOrVector
+      ? [...new Set([...SHUTTERSTOCK_IMAGE_CATEGORIES, ...SHUTTERSTOCK_VIDEO_CATEGORIES])]
+      : hasVideo
+        ? SHUTTERSTOCK_VIDEO_CATEGORIES
+        : SHUTTERSTOCK_IMAGE_CATEGORIES;
+
+  const hasAnyExifCandidate = selectedItems.some((it) => {
+    const ext = String(it.extension || '').toLowerCase();
+    const isPngOk = ext !== '.png' || Boolean(settings?.embed_png_xmp);
+    return Boolean(it.output_path) && !CSV_ONLY_EXIF_EXTENSIONS.has(ext) && isPngOk;
+  });
+
+  const { presence: initialKwPresence, allKeywords, someKeywords } = buildBulkKeywordBuckets(selectedItems);
+  let allList = [...allKeywords];
+  let someList = someKeywords.map((entry) => ({ ...entry }));
+  const addedMap = new Map();
+  const removedMap = new Map();
+  const initialUniformRawKeywords = someKeywords.length === 0 ? allKeywords.join(', ') : '';
+
+  const selectValues = {
+    adobe_category_id: adobeCatSummary.value,
+    shutterstock_category: ssCatSummary.value,
+    shutterstock_editorial: metaSummaries.shutterstock_editorial.value,
+    shutterstock_mature: metaSummaries.shutterstock_mature.value,
+    shutterstock_illustration: metaSummaries.shutterstock_illustration.value,
+    country_123rf: metaSummaries.country_123rf.value,
+    vecteezy_license: metaSummaries.vecteezy_license.value,
+    depositphotos_nudity: metaSummaries.depositphotos_nudity.value,
+    depositphotos_editorial: metaSummaries.depositphotos_editorial.value,
+    miricanvas_tier: metaSummaries.miricanvas_tier.value,
+    miricanvas_content_type: metaSummaries.miricanvas_content_type.value
+  };
+
+  modalRoot.innerHTML = `
+    <div class="modal-dialog modal-dialog--bulk" role="dialog" aria-modal="true" aria-labelledby="bulkModalTitle">
+      <div class="modal-header">
+        <div class="modal-title" id="bulkModalTitle">Metadata Editor — Multiple Items (${itemCount} selected)</div>
+        <button type="button" class="btn--ghost btn--sm" id="bulkModalCloseBtn" aria-label="Close modal">
+          ${renderIcon('x')}
+        </button>
+      </div>
+
+      <div class="modal-body modal-body--split">
+        <div class="bulk-modal-pane">
+          <div class="banner banner--info" id="bulkModalInfoBanner">
+            ${renderIcon('info')}
+            <span>Changes made below will affect <strong>${itemCount} selected assets</strong>. Untouched fields stay unchanged per asset.</span>
+          </div>
+          ${
+            jobLocked
+              ? `
+            <div class="banner banner--warning">
+              ${renderIcon('alertTriangle')}
+              <span>This job is currently running. Stop the job before editing metadata or re-embedding EXIF.</span>
+            </div>
+          `
+              : ''
+          }
+          <div id="bulkModalExifBannerHost" hidden></div>
+
+          <div class="field-group">
+            <label class="field-label" for="bulkModalTitleInput">
+              <span>Title</span>
+              ${titleSummary.mixed ? '<span class="badge badge--neutral">Multiple values</span>' : ''}
+            </label>
+            <input
+              type="text"
+              class="input-control${titleSummary.mixed ? ' is-mixed' : ''}"
+              id="bulkModalTitleInput"
+              placeholder="${titleSummary.mixed ? 'Multiple values' : 'Enter title...'}"
+              value="${escapeHtml(titleSummary.value)}"
+              ${jobLocked ? 'disabled' : ''}
+            />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="bulkModalDescInput">
+              <span>Description</span>
+              ${descSummary.mixed ? '<span class="badge badge--neutral">Multiple values</span>' : ''}
+            </label>
+            <textarea
+              class="textarea-control${descSummary.mixed ? ' is-mixed' : ''}"
+              id="bulkModalDescInput"
+              rows="3"
+              placeholder="${descSummary.mixed ? 'Multiple values' : 'Enter description...'}"
+              ${jobLocked ? 'disabled' : ''}
+            >${escapeHtml(descSummary.value)}</textarea>
+          </div>
+
+          <div class="field-group">
+            <div class="field-label">
+              <span>Keywords</span>
+              <div id="bulkModalKwModeHost" style="width:185px;"></div>
+            </div>
+            <div id="bulkModalKwChipsMode">
+              <input
+                type="text"
+                class="input-control"
+                id="bulkModalKwChipInput"
+                placeholder="Add keyword to all ${itemCount} selected items..."
+                ${jobLocked ? 'disabled' : ''}
+              />
+              <div class="bulk-kw-groups">
+                <div class="bulk-kw-group" id="bulkKwAllGroup">
+                  <div class="bulk-kw-group-head">
+                    <span>All selected items have</span>
+                    <span class="badge badge--neutral tabular-nums" id="bulkKwAllCount">${allList.length}</span>
+                  </div>
+                  <div class="bulk-kw-chips-list" id="bulkKwAllChips"></div>
+                </div>
+                <div class="bulk-kw-group" id="bulkKwSomeGroup">
+                  <div class="bulk-kw-group-head">
+                    <span>Some selected items have</span>
+                    <span class="badge badge--neutral tabular-nums" id="bulkKwSomeCount">${someList.length}</span>
+                  </div>
+                  <div class="bulk-kw-chips-list" id="bulkKwSomeChips"></div>
+                </div>
+              </div>
+            </div>
+            <div id="bulkModalKwRawMode" hidden>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                <span class="badge badge--amber" id="bulkKwRawWarnBadge">Replace all keywords across ${itemCount} items</span>
+                <span class="field-hint">Only applied if modified below</span>
+              </div>
+              <textarea
+                class="textarea-control mono${someKeywords.length > 0 ? ' is-mixed' : ''}"
+                id="bulkModalKwRawInput"
+                rows="4"
+                placeholder="Enter comma-separated keywords to replace existing keywords across all ${itemCount} items..."
+                ${jobLocked ? 'disabled' : ''}
+              >${escapeHtml(initialUniformRawKeywords)}</textarea>
+            </div>
+          </div>
+
+          ${buildPlatformMetaSectionHtml({
+            prefix: 'bulkModal',
+            adobeReleases: metaSummaries.adobe_releases.value,
+            adobeReleasesMixed: metaSummaries.adobe_releases.mixed,
+            jobLocked
+          })}
+        </div>
+      </div>
+
+      <div class="modal-footer" style="justify-content:flex-end;">
+        <button
+          type="button"
+          class="btn"
+          id="bulkModalReEmbedBtn"
+          style="margin-right:auto;"
+          ${jobLocked || !hasAnyExifCandidate ? 'disabled' : ''}
+        >
+          ${renderIcon('sparkles')}<span>Re-embed EXIF (Optional)</span>
+        </button>
+        <button type="button" class="btn" id="bulkModalCancelBtn">Cancel</button>
+        <button type="button" class="btn btn--teal" id="bulkModalApplyBtn" disabled>
+          Apply to ${itemCount} Items
+        </button>
+      </div>
+    </div>
+  `;
+
+  modalRoot.hidden = false;
+
+  const titleInput = modalRoot.querySelector('#bulkModalTitleInput');
+  const descInput = modalRoot.querySelector('#bulkModalDescInput');
+  const adobeReleasesInput = modalRoot.querySelector('#bulkModalAdobeReleasesInput');
+  const chipInput = modalRoot.querySelector('#bulkModalKwChipInput');
+  const rawInput = modalRoot.querySelector('#bulkModalKwRawInput');
+  const chipsModeEl = modalRoot.querySelector('#bulkModalKwChipsMode');
+  const rawModeEl = modalRoot.querySelector('#bulkModalKwRawMode');
+  const allChipsEl = modalRoot.querySelector('#bulkKwAllChips');
+  const someChipsEl = modalRoot.querySelector('#bulkKwSomeChips');
+  const allCountEl = modalRoot.querySelector('#bulkKwAllCount');
+  const someCountEl = modalRoot.querySelector('#bulkKwSomeCount');
+  const applyBtn = modalRoot.querySelector('#bulkModalApplyBtn');
+  const cancelBtn = modalRoot.querySelector('#bulkModalCancelBtn');
+  const reEmbedBtn = modalRoot.querySelector('#bulkModalReEmbedBtn');
+  const exifBannerHost = modalRoot.querySelector('#bulkModalExifBannerHost');
+
+  function buildDirtyBulkPatch() {
+    const patch = {};
+    if (dirtyFields.has('title')) {
+      patch.title = titleInput?.value ?? '';
+    }
+    if (dirtyFields.has('description')) {
+      patch.description = descInput?.value ?? '';
+    }
+    if (dirtyFields.has('adobe_category_id')) {
+      patch.adobe_category_id = selectValues.adobe_category_id;
+    }
+    if (dirtyFields.has('shutterstock_category')) {
+      patch.shutterstock_category = selectValues.shutterstock_category;
+    }
+    const platformMetaPatch = {};
+    if (dirtyFields.has('adobe_releases')) {
+      platformMetaPatch.adobe_releases = adobeReleasesInput?.value ?? '';
+    }
+    for (const metaKey of [
+      'shutterstock_editorial',
+      'shutterstock_mature',
+      'shutterstock_illustration',
+      'country_123rf',
+      'vecteezy_license',
+      'depositphotos_nudity',
+      'depositphotos_editorial',
+      'miricanvas_tier',
+      'miricanvas_content_type'
+    ]) {
+      if (dirtyFields.has(metaKey)) {
+        platformMetaPatch[metaKey] = selectValues[metaKey];
+      }
+    }
+    if (Object.keys(platformMetaPatch).length > 0) {
+      patch.platform_meta = platformMetaPatch;
+    }
+    if (kwMode === 'raw') {
+      if (rawKeywordsDirty) {
+        patch.replace_keywords = parseKeywordsText(rawInput?.value || '');
+      }
+    } else {
+      const removeList = Array.from(removedMap.values());
+      const addList = Array.from(addedMap.values());
+      if (removeList.length > 0) {
+        patch.remove_keywords = removeList;
+      }
+      if (addList.length > 0) {
+        patch.add_keywords = addList;
+      }
+    }
+    return patch;
+  }
+
+  function syncFooterButtons() {
+    const patch = buildDirtyBulkPatch();
+    const hasPendingChipText = kwMode === 'chips' && Boolean(chipInput?.value?.trim());
+    const hasDirty = Object.keys(patch).length > 0 || hasPendingChipText;
+    if (applyBtn) {
+      applyBtn.disabled = jobLocked || applying || reEmbedding || !hasDirty;
+      applyBtn.textContent = applying ? 'Applying...' : `Apply to ${itemCount} Items`;
+    }
+    if (reEmbedBtn) {
+      reEmbedBtn.disabled = jobLocked || applying || reEmbedding || !hasAnyExifCandidate;
+      reEmbedBtn.innerHTML = `${renderIcon('sparkles')}<span>${
+        reEmbedding ? 'Re-embedding EXIF...' : 'Re-embed EXIF (Optional)'
+      }</span>`;
+    }
+  }
+
+  function promoteOrAddKeyword(rawValue) {
+    const tokens = String(rawValue || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      return false;
+    }
+    let changed = false;
+    for (const token of tokens) {
+      const lower = token.toLowerCase();
+      removedMap.delete(lower);
+      const prevSomeIdx = someList.findIndex((entry) => entry.lower === lower);
+      if (prevSomeIdx >= 0) {
+        someList.splice(prevSomeIdx, 1);
+      }
+      if (!allList.some((existing) => existing.toLowerCase() === lower)) {
+        allList.push(token);
+      }
+      addedMap.set(lower, token);
+      changed = true;
+    }
+    return changed;
+  }
+
+  function removeBulkKeyword(label, bucket) {
+    const lower = String(label || '').trim().toLowerCase();
+    if (!lower) {
+      return;
+    }
+    if (bucket === 'all') {
+      allList = allList.filter((kw) => kw.toLowerCase() !== lower);
+    } else {
+      someList = someList.filter((entry) => entry.lower !== lower);
+    }
+    addedMap.delete(lower);
+    if (initialKwPresence.has(lower)) {
+      removedMap.set(lower, label);
+    }
+    renderBulkKeywordGroups();
+    syncFooterButtons();
+  }
+
+  function renderBulkKeywordGroups() {
+    if (allCountEl) {
+      allCountEl.textContent = String(allList.length);
+    }
+    if (someCountEl) {
+      someCountEl.textContent = String(someList.length);
+    }
+    if (allChipsEl) {
+      if (allList.length === 0) {
+        allChipsEl.innerHTML = '<span class="field-hint">None</span>';
+      } else {
+        allChipsEl.innerHTML = allList
+          .map(
+            (kw) => `
+          <span class="kw-chip" data-bulk-kw-all="${escapeHtml(kw)}">
+            <span>${escapeHtml(kw)}</span>
+            ${
+              jobLocked
+                ? ''
+                : `<button type="button" class="kw-chip-remove" data-remove-all-kw="${escapeHtml(kw)}" aria-label="Remove ${escapeHtml(kw)} from all items">x</button>`
+            }
+          </span>
+        `
+          )
+          .join('');
+        allChipsEl.querySelectorAll('[data-remove-all-kw]').forEach((btn) => {
+          btn.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            removeBulkKeyword(btn.dataset.removeAllKw || '', 'all');
+          });
+        });
+      }
+    }
+    if (someChipsEl) {
+      if (someList.length === 0) {
+        someChipsEl.innerHTML = '<span class="field-hint">None</span>';
+      } else {
+        someChipsEl.innerHTML = someList
+          .map(
+            (entry) => `
+          <span class="kw-chip kw-chip--partial" data-bulk-kw-some="${escapeHtml(entry.label)}">
+            <span>${escapeHtml(entry.label)}</span>
+            <span class="kw-chip-count tabular-nums">${entry.count}/${itemCount}</span>
+            ${
+              jobLocked
+                ? ''
+                : `<button type="button" class="kw-chip-promote" data-promote-some-kw="${escapeHtml(entry.label)}" title="Apply to all ${itemCount} items" aria-label="Apply ${escapeHtml(entry.label)} to all items">+</button><button type="button" class="kw-chip-remove" data-remove-some-kw="${escapeHtml(entry.label)}" aria-label="Remove ${escapeHtml(entry.label)} from containing items">x</button>`
+            }
+          </span>
+        `
+          )
+          .join('');
+        someChipsEl.querySelectorAll('[data-promote-some-kw]').forEach((btn) => {
+          btn.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            if (promoteOrAddKeyword(btn.dataset.promoteSomeKw || '')) {
+              renderBulkKeywordGroups();
+              syncFooterButtons();
+            }
+          });
+        });
+        someChipsEl.querySelectorAll('[data-remove-some-kw]').forEach((btn) => {
+          btn.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            removeBulkKeyword(btn.dataset.removeSomeKw || '', 'some');
+          });
+        });
+      }
+    }
+  }
+
+  function flushPendingChipInput() {
+    if (kwMode !== 'chips' || !chipInput) {
+      return false;
+    }
+    const val = chipInput.value.trim();
+    if (!val) {
+      return false;
+    }
+    const added = promoteOrAddKeyword(val);
+    chipInput.value = '';
+    if (added) {
+      renderBulkKeywordGroups();
+    }
+    syncFooterButtons();
+    return added;
+  }
+
+  const kwModeSeg = mountSegmentedControl(modalRoot.querySelector('#bulkModalKwModeHost'), {
+    items: [
+      { value: 'chips', label: 'Chips' },
+      { value: 'raw', label: 'Raw CSV' }
+    ],
+    value: 'chips',
+    ariaLabel: 'Bulk keyword editor mode',
+    onChange: (nextMode) => {
+      kwMode = nextMode === 'raw' ? 'raw' : 'chips';
+      if (chipsModeEl) {
+        chipsModeEl.hidden = kwMode !== 'chips';
+      }
+      if (rawModeEl) {
+        rawModeEl.hidden = kwMode !== 'raw';
+      }
+      syncFooterButtons();
+    }
+  });
+  cleanupFns.push(() => kwModeSeg.destroy());
+
+  function mountBulkPlatformSelect(hostSelector, fieldKey, baseOptions, summary, extra = {}) {
+    const host = modalRoot.querySelector(hostSelector);
+    if (!host) {
+      return null;
+    }
+    const itemsList = summary.mixed
+      ? [{ value: MIXED_SENTINEL, label: 'Multiple values', disabled: true }, ...baseOptions]
+      : [...baseOptions];
+    const sel = new CustomSelect(host, {
+      items: itemsList,
+      value: summary.mixed ? MIXED_SENTINEL : summary.value,
+      placeholder: extra.placeholder || 'Select...',
+      searchPlaceholder: extra.searchPlaceholder || 'Filter...',
+      searchable: Boolean(extra.searchable),
+      disabled: jobLocked,
+      overlay: Boolean(extra.overlay),
+      onChange: (nextVal) => {
+        if (nextVal === MIXED_SENTINEL) {
+          return;
+        }
+        selectValues[fieldKey] = extra.uppercase
+          ? String(nextVal || '').toUpperCase()
+          : String(nextVal ?? '');
+        dirtyFields.add(fieldKey);
+        sel.root?.classList.remove('is-mixed');
+        syncFooterButtons();
+      }
+    });
+    if (summary.mixed) {
+      sel.root?.classList.add('is-mixed');
+    }
+    cleanupFns.push(() => sel.destroy());
+    return sel;
+  }
+
+  mountBulkPlatformSelect(
+    '#bulkModalAdobeCatHost',
+    'adobe_category_id',
+    [{ value: '', label: 'None' }, ...ADOBE_CATEGORIES],
+    adobeCatSummary,
+    { searchable: true, searchPlaceholder: 'Filter category...', placeholder: 'None' }
+  );
+  mountBulkPlatformSelect(
+    '#bulkModalSsCatHost',
+    'shutterstock_category',
+    [{ value: '', label: 'None' }, ...mergedSsCats.map((c) => ({ value: c, label: c }))],
+    ssCatSummary,
+    { searchable: true, searchPlaceholder: 'Filter category...', placeholder: 'None' }
+  );
+  mountBulkPlatformSelect('#bulkModalSsEditorialHost', 'shutterstock_editorial', YES_NO_OPTIONS, metaSummaries.shutterstock_editorial);
+  mountBulkPlatformSelect('#bulkModalSsMatureHost', 'shutterstock_mature', YES_NO_OPTIONS, metaSummaries.shutterstock_mature);
+  mountBulkPlatformSelect('#bulkModalSsIllustrationHost', 'shutterstock_illustration', YES_NO_OPTIONS, metaSummaries.shutterstock_illustration);
+
+  const curCountry = metaSummaries.country_123rf.value;
+  const countryOptions =
+    !metaSummaries.country_123rf.mixed && curCountry && !ISO_3166_COUNTRIES.some((c) => c.value === curCountry)
+      ? [{ value: curCountry, label: curCountry }, ...ISO_3166_COUNTRIES]
+      : ISO_3166_COUNTRIES;
+  mountBulkPlatformSelect(
+    '#bulkModalCountry123rfHost',
+    'country_123rf',
+    countryOptions,
+    metaSummaries.country_123rf,
+    { searchable: true, searchPlaceholder: 'Search country or code...', placeholder: 'ID', uppercase: true }
+  );
+  mountBulkPlatformSelect(
+    '#bulkModalVecteezyLicenseHost',
+    'vecteezy_license',
+    VECTEEZY_LICENSES.map((v) => ({ value: v, label: v })),
+    metaSummaries.vecteezy_license
+  );
+  mountBulkPlatformSelect('#bulkModalDpNudityHost', 'depositphotos_nudity', YES_NO_OPTIONS, metaSummaries.depositphotos_nudity);
+  mountBulkPlatformSelect('#bulkModalDpEditorialHost', 'depositphotos_editorial', YES_NO_OPTIONS, metaSummaries.depositphotos_editorial);
+  mountBulkPlatformSelect(
+    '#bulkModalMiriTierHost',
+    'miricanvas_tier',
+    MIRICANVAS_TIERS.map((t) => ({ value: t, label: t })),
+    metaSummaries.miricanvas_tier
+  );
+  mountBulkPlatformSelect(
+    '#bulkModalMiriContentTypeHost',
+    'miricanvas_content_type',
+    MIRICANVAS_CONTENT_TYPES.map((ct) => ({ value: ct, label: ct })),
+    metaSummaries.miricanvas_content_type
+  );
+
+  renderBulkKeywordGroups();
+  syncFooterButtons();
+
+  titleInput?.addEventListener('input', () => {
+    dirtyFields.add('title');
+    titleInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+  descInput?.addEventListener('input', () => {
+    dirtyFields.add('description');
+    descInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+  adobeReleasesInput?.addEventListener('input', () => {
+    dirtyFields.add('adobe_releases');
+    adobeReleasesInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+
+  chipInput?.addEventListener('keydown', (evt) => {
+    if (evt.key === 'Enter' || evt.key === ',') {
+      evt.preventDefault();
+      flushPendingChipInput();
+    }
+  });
+  chipInput?.addEventListener('input', () => {
+    if (chipInput.value.includes(',')) {
+      flushPendingChipInput();
+    } else {
+      syncFooterButtons();
+    }
+  });
+
+  rawInput?.addEventListener('input', () => {
+    rawKeywordsDirty = true;
+    rawInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+
+  function finalizeClose() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    CustomSelect.closeAll();
+    cleanupFns.forEach((fn) => fn());
+    document.removeEventListener('keydown', onKeyDown);
+    modalRoot.removeEventListener('click', onBackdropClick);
+    modalRoot.innerHTML = '';
+    modalRoot.hidden = true;
+  }
+
+  const onKeyDown = (evt) => {
+    if (evt.key !== 'Escape' || evt.defaultPrevented || applying || reEmbedding) {
+      return;
+    }
+    if ([...CustomSelect.instances].some((inst) => inst.isOpen)) {
+      CustomSelect.closeAll();
+      return;
+    }
+    finalizeClose();
+  };
+
+  const onBackdropClick = (evt) => {
+    if (evt.target === modalRoot && !applying && !reEmbedding) {
+      finalizeClose();
+    }
+  };
+
+  document.addEventListener('keydown', onKeyDown);
+  modalRoot.addEventListener('click', onBackdropClick);
+  modalRoot.querySelector('#bulkModalCloseBtn')?.addEventListener('click', () => {
+    if (!applying && !reEmbedding) {
+      finalizeClose();
+    }
+  });
+  cancelBtn?.addEventListener('click', () => {
+    if (!applying && !reEmbedding) {
+      finalizeClose();
+    }
+  });
+
+  applyBtn?.addEventListener('click', async () => {
+    if (closed || applying || reEmbedding || jobLocked) {
+      return;
+    }
+    flushPendingChipInput();
+    const patch = buildDirtyBulkPatch();
+    if (Object.keys(patch).length === 0) {
+      return;
+    }
+    applying = true;
+    syncFooterButtons();
+    try {
+      const res = await api.bulkPatchAssets(itemIds, patch);
+      const updatedItems = Array.isArray(res?.items) ? res.items : [];
+      onApplied?.(updatedItems);
+      onSaved?.(updatedItems);
+      const count = res?.updated_count ?? itemCount;
+      showToast(`Applied changes to ${count} selected item(s)`, 'success');
+      applying = false;
+      finalizeClose();
+    } catch (err) {
+      applying = false;
+      showToast(err?.detail || err?.message || 'Failed to apply bulk metadata changes', 'error');
+      syncFooterButtons();
+    }
+  });
+
+  reEmbedBtn?.addEventListener('click', async () => {
+    if (closed || applying || reEmbedding || jobLocked || !hasAnyExifCandidate) {
+      return;
+    }
+    reEmbedding = true;
+    syncFooterButtons();
+    try {
+      const res = await api.bulkReEmbedAssetsExif(itemIds);
+      const embedded = Number(res?.embedded || 0);
+      const skipped = Number(res?.skipped || 0);
+      const failed = Number(res?.failed || 0);
+      const updatedItems = Array.isArray(res?.items) ? res.items : [];
+      onReEmbedded?.(updatedItems);
+      if (exifBannerHost) {
+        const tone = failed > 0 ? 'banner--warning' : 'banner--success';
+        exifBannerHost.hidden = false;
+        exifBannerHost.innerHTML = `
+          <div class="banner ${tone}">
+            ${renderIcon(failed > 0 ? 'alertTriangle' : 'check')}
+            <span>Batch EXIF re-embed finished: <strong>${embedded}</strong> embedded, <strong>${skipped}</strong> skipped, <strong>${failed}</strong> failed.</span>
+          </div>
+        `;
+      }
+      showToast(
+        `Batch EXIF complete: ${embedded} embedded, ${skipped} skipped, ${failed} failed`,
+        failed > 0 ? 'warning' : 'success'
+      );
+    } catch (err) {
+      showToast(err?.detail || err?.message || 'Batch EXIF re-embedding failed', 'error');
+    } finally {
+      reEmbedding = false;
+      syncFooterButtons();
+    }
+  });
+
+  return {
+    close: () => finalizeClose(),
+    getDirtyPatch: () => buildDirtyBulkPatch()
   };
 }

@@ -94,7 +94,8 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.rc-explorer-menu\s*\{/);
   assert.match(compCss, /\.platform-meta-pair:has\(\.custom-select\.is-open\)/);
   assert.match(compCss, /\.platform-meta-group:has\(\.custom-select\.is-open\)/);
-  assert.match(compCss, /\.modal-dialog--studio\s*\{/);
+  assert.match(compCss, /\.modal-dialog--studio\s*\{[^}]*width:\s*min\(980px,\s*100%\)/s);
+  assert.match(compCss, /\.modal-dialog--bulk\s*\{[^}]*width:\s*min\(760px,\s*100%\)/s);
   assert.match(compCss, /\.modal-dialog--preview\s*\{/);
   assert.match(compCss, /\.btn--teal\s*\{/);
   assert.match(compCss, /\.btn--dep-installed/);
@@ -113,7 +114,12 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.gallery-thumb-badges\s*\{/);
   assert.match(pagesCss, /\.rc-clip-card-keywords-col\s*\{/);
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);
-  assert.match(pagesCss, /\.item-modal-grid--split\s*\{/);
+  assert.match(pagesCss, /\.item-modal-grid--split\s*\{[^}]*minmax\(380px,\s*44%\)/s);
+  assert.match(pagesCss, /\.item-modal-preview-pane\s+\.item-preview-box\s*\{[^}]*max-height:\s*none;/s);
+  assert.match(pagesCss, /#modalReEmbedBtn\s*\{[^}]*margin-left:\s*auto;/s);
+  assert.match(pagesCss, /\.bulk-modal-pane\s*\{/);
+  assert.match(pagesCss, /\.bulk-kw-groups\s*\{/);
+  assert.match(pagesCss, /\.kw-chip--partial\s*\{/);
   assert.match(pagesCss, /\.item-modal-editor-pane\s*\{/);
   assert.match(pagesCss, /\.platform-meta-pair\s*\{/);
   assert.match(pagesCss, /\.platform-meta-three-col\s*\{/);

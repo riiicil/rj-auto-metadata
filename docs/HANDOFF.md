@@ -6,27 +6,25 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI`) — Sub-Phase `5.25` `[COMPLETE]` on `task/electron-vanilla-ui` (`5.26`-`5.27` `[PLANNED]`)
+- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI`) — Sub-Phase `5.26` `[COMPLETE]` on `task/electron-vanilla-ui` (`5.27` `[PLANNED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `feat(ui): redesign Results Gallery, CSV checkboxes, and bulk inline edit` (`5cd0a5a` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.25` commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `37` frontend `node --test`, `157` backend `pytest`, Ruff clean, git tracked-ignored clean) + `[CDP_SMOKE_525_OK]` (`0` console/runtime/CSP errors)
+- **Latest Commit**: *(this commit)* `feat(ui): refine Metadata Editor modal and add multi-select bulk mode` (`38c3a0b` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.26` commit
+- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `38` frontend `node --test`, `157` backend `pytest`, Ruff clean, git tracked-ignored clean) + `[CDP_SMOKE_526_OK]` (`0` console/runtime/CSP errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.25` (Results Gallery Grid/List redesign, Gallery & CSV pagination, >200-item retrieval fix, CSV alignment, leading checkboxes + Gallery-parity row selection, inline MiriCanvas `contentType` `CustomSelect`, bulk inline edit, and video CSV note on `task/electron-vanilla-ui`) is complete and verified:
-- **Frontend >200-Item Ceiling & Bulk Asset Client (`frontend/app.js`, `frontend/pages/results.js`, `frontend/services/api_bridge.js`)**: Raised `listJobItems` `limit` from `200` to `5000` in `app.js` and `results.js`, and added `bulkPatchAssets()` + `bulkReEmbedAssetsExif()` on `ApiBridge`.
-- **Results Gallery Redesign & Pagination (`frontend/pages/results.js`, `frontend/styles/pages.css`)**: Upgraded Grid cards (`minmax(230px, 1fr)`, `.gallery-thumb-wrap` overlay badges, `.gallery-card-head` + compact/hover `Edit`) and 5-column List rows (`Checkbox | 84x58px Thumb | Filename + Title | Keywords + kw pill | Status + Edit`), docked `#resPaginationHost` above `.hud-footer` across Gallery and CSV (`galleryPageSize`/`csvPageSize`), and wired `IntersectionObserver` lazy thumbnails.
-- **Results CSV Alignment, Checkboxes & Bulk Inline Edit (`frontend/pages/results.js`, `frontend/styles/pages.css`)**: Added leading `.rj-checkbox` column + `#resCsvSelectAll`, left-aligned text columns (`.csv-col-left`) vs center-aligned controls/action (`.csv-col-center`), interactive MiriCanvas `miricanvas_content_type` inline `CustomSelect` (`overlay: true`), Gallery-parity `Ctrl/Shift/Click` `<tr data-csv-row-id>` row selection + `#resSelectionBar` (`Select All`/`Deselect All`, `Edit (N)`, `Delete (N)`, `Clear`), atomic multi-row inline propagation via `bulkPatchAssets()`, and non-blocking `#resVideoCsvNote`.
+Sub-Phase `5.26` (Single-Item `Metadata Editor` modal proportions & `#modalReEmbedBtn` anchor plus Multi-Select Bulk `Metadata Editor` on `task/electron-vanilla-ui`) is complete and verified:
+- **Single-Item Modal Proportions & Button Anchor (`frontend/styles/pages.css`, `frontend/components/item_detail_modal.js`)**: Kept `.modal-dialog--studio` at `min(980px, 100%)`, widened the preview column to `minmax(380px, 44%) minmax(0, 1fr)`, removed the `280px` max-height clamp on `.item-preview-box` (`flex: 1 1 auto; min-height: 280px; max-height: none; aspect-ratio: auto;`), compacted `.platform-meta-*` padding, and locked `#modalReEmbedBtn` to `margin-left: auto;` so hiding `#modalAutosavePill` never shifts it.
+- **Multi-Select Bulk `Metadata Editor` (`frontend/components/item_detail_modal.js`, `frontend/pages/results.js`, `frontend/styles/components.css`)**: Added `openBulkItemDetailModal()` (single-column `.modal-dialog--bulk`, header `Metadata Editor — Multiple Items (N selected)`, info banner, mixed `"Multiple values"` detection + strict pristine/dirty guard, `All selected items have` / `Some selected items have` keyword chips w/ promote & remove + `Raw CSV (Replace all)`, disabled autosave with explicit `Cancel` & `Apply to N Items` via `bulkPatchAssets()`, plus batch `Re-embed EXIF (Optional)` via `bulkReEmbedAssetsExif()`). Wired Gallery & CSV checked triggers (`Edit (N)`, `Edit` on checked item, double-click on checked card/row) while keeping `Edit` on unchecked items in Single-Item mode.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Execute Sub-Phase 5.26**: Polish Single-Item `Metadata Editor` modal (`minmax(380px, 44%) minmax(0, 1fr)`, flexible preview box without `280px` max-height clamp, compact platform groups, permanent right-anchored `#modalReEmbedBtn`), and implement Multi-Select Bulk `Metadata Editor` (`openBulkItemDetailModal()` with single-column layout, `"Multiple values"` mixed detection, pristine/dirty field guard, `All selected items have`/`Some selected items have` + `Raw CSV` keywords, disabled autosave, explicit `Apply to N Items` + batch `Re-embed EXIF`) wired from Gallery and CSV.
-2. **Execute Sub-Phase 5.27**: Expand backend/frontend suites covering `5.23`-`5.26`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke test.
+1. **Execute Sub-Phase 5.27**: Audit & expand `tests/backend/` and `tests/frontend/*.test.mjs` covering `5.23`-`5.26`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild clean installer/portable via `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke test (`0` console/runtime/CSP errors).
 
 ---
 
@@ -43,7 +41,7 @@ Sub-Phase `5.25` (Results Gallery Grid/List redesign, Gallery & CSV pagination, 
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `37` frontend tests, `157` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `38` frontend tests, `157` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -54,7 +52,8 @@ Sub-Phase `5.25` (Results Gallery Grid/List redesign, Gallery & CSV pagination, 
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 45 | 2026-12-01 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.25`: Added `bulkPatchAssets`/`bulkReEmbedAssetsExif` in `api_bridge.js`, raised `listJobItems` limit to `5000`, redesigned Results Gallery Grid (`minmax(230px, 1fr)`) & 5-column List rows + `IntersectionObserver` lazy thumbs, mounted docked `#resPaginationHost` on Gallery & CSV, aligned CSV columns (`left` vs `center`), added leading CSV checkbox column + Gallery-parity selection + `Edit (N)`, replaced static MiriCanvas `contentType` badge with inline `CustomSelect`, wired multi-row `bulkPatchAssets` propagation, added `#resVideoCsvNote` (`37` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_525_OK]`) | Sub-Phase `5.26`: Single-Item modal polish & Multi-Select Bulk Metadata Editor modal |
+| 46 | 2026-12-01 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.26`: Widened Single-Item preview pane (`minmax(380px, 44%)`), removed `280px` `.item-preview-box` clamp, compacted platform cards, anchored `#modalReEmbedBtn` (`margin-left: auto`), implemented `openBulkItemDetailModal()` (`Multiple Items (N selected)`, `"Multiple values"` mixed detection w/ pristine guard, `All`/`Some` keyword chips + `Raw CSV`, explicit `Apply to N Items` + batch `Re-embed EXIF`), and wired Gallery & CSV bulk triggers (`38` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_526_OK]`) | Sub-Phase `5.27`: Final Addendum 7 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
+| 45 | 2026-12-01 | `task/electron-vanilla-ui` | `38c3a0b` | Sub-Phase `5.25`: Added `bulkPatchAssets`/`bulkReEmbedAssetsExif` in `api_bridge.js`, raised `listJobItems` limit to `5000`, redesigned Results Gallery Grid (`minmax(230px, 1fr)`) & 5-column List rows + `IntersectionObserver` lazy thumbs, mounted docked `#resPaginationHost` on Gallery & CSV, aligned CSV columns (`left` vs `center`), added leading CSV checkbox column + Gallery-parity selection + `Edit (N)`, replaced static MiriCanvas `contentType` badge with inline `CustomSelect`, wired multi-row `bulkPatchAssets` propagation, added `#resVideoCsvNote` (`37` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_525_OK]`) | Sub-Phase `5.26`: Single-Item modal polish & Multi-Select Bulk Metadata Editor modal |
 | 44 | 2026-12-01 | `task/electron-vanilla-ui` | `5cd0a5a` | Sub-Phase `5.24`: Added `pagination.js` (`Per page` 25/50/100/200 + Workspace `#wsPaginationHost`), `ThumbnailLoader` 4-slot / 400-entry queue + `IntersectionObserver` lazy loading, `Workers (1-100)`, neutral dark `#wsDropAddFilesBtn`/`#wsResetBtn`, disabled `Start` on 0-platform CSV, removed `<Output Folder>/output_csv` hint, added Logs `db_job_id` filter + clean rows (`36` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_524_OK]`) | Sub-Phase `5.25`: Results Gallery redesign, CSV alignment, checkboxes & bulk inline edit |
 | 43 | 2026-12-01 | `task/electron-vanilla-ui` | `51bfbd3` | Sub-Phase `5.23`: Verified `5.22` (`08307b5`, `0` findings); hardened `xmp_iptc`/`video_quicktime_xmp` EXIF tags, added per-loop async media semaphores + FFmpeg `-threads 2` + 1-pass video thumbnails, raised `workers` 1-100 & item pagination limit 5000, added `/api/assets/bulk-patch` & `/bulk-reembed-exif`, wired `db_job_id` WS logs & collapsed cancellation logs (`157` pytest, `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.24`: Pagination, lazy thumbnails, Workspace guards, clean Logs view |
 | 42 | 2026-11-30 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.22`: Audited `5.21` (`9e15464`, `0` findings), expanded backend (`153` pytest) & frontend (`34` tests) Addendum 6 suites, caught & fixed `SettingsAutosave.flush()` no-op timer-cancellation bug, synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` + `-SkipBackendBundle`, and verified packaged `RJ Auto Metadata.exe` (`[CDP_SMOKE_522_DIST_OK]`) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
