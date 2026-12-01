@@ -74,7 +74,7 @@ class AppSettingsSchema(BaseModel):
     input_dir: str = ""
     output_dir: str = ""
     delay: int = Field(default=10, ge=0, le=3600)
-    workers: int = Field(default=3, ge=1, le=32)
+    workers: int = Field(default=3, ge=1, le=100)
     rename: bool = False
     auto_kategori: bool = True
     auto_foldering: bool = False
@@ -550,6 +550,58 @@ class BulkDeleteAssetsResponse(BaseModel):
     missing_ids: list[int] = Field(default_factory=list)
     deleted_count: int = 0
     updated_jobs: list[JobOut] = Field(default_factory=list)
+
+
+class BulkPatchPayload(BaseModel):
+    """Partial metadata updates applied atomically across multiple ``JobItem`` rows."""
+
+    title: str | None = None
+    description: str | None = None
+    keywords: list[str] | str | None = None
+    replace_keywords: list[str] | str | None = None
+    add_keywords: list[str] | str | None = None
+    remove_keywords: list[str] | str | None = None
+    adobe_category_id: str | None = None
+    shutterstock_category: str | None = None
+    platform_meta: dict[str, str | None] | None = None
+
+    @field_validator("platform_meta", mode="before")
+    @classmethod
+    def _clean_platform_meta(cls, value: Any) -> dict[str, str | None] | None:
+        return JobItemPatchRequest._clean_platform_meta(value)
+
+
+class BulkPatchAssetsRequest(BaseModel):
+    """Request payload for POST /api/assets/bulk-patch."""
+
+    item_ids: list[int] = Field(default_factory=list)
+    patch: BulkPatchPayload = Field(default_factory=BulkPatchPayload)
+
+
+class BulkPatchAssetsResponse(BaseModel):
+    """Response payload for POST /api/assets/bulk-patch."""
+
+    updated_ids: list[int] = Field(default_factory=list)
+    missing_ids: list[int] = Field(default_factory=list)
+    updated_count: int = 0
+    items: list[JobItemOut] = Field(default_factory=list)
+
+
+class BulkReEmbedExifRequest(BaseModel):
+    """Request payload for POST /api/assets/bulk-reembed-exif."""
+
+    item_ids: list[int] = Field(default_factory=list)
+
+
+class BulkReEmbedExifResponse(BaseModel):
+    """Response payload for POST /api/assets/bulk-reembed-exif."""
+
+    total: int = 0
+    embedded: int = 0
+    skipped: int = 0
+    failed: int = 0
+    missing_ids: list[int] = Field(default_factory=list)
+    items: list[JobItemOut] = Field(default_factory=list)
 
 
 class ReEmbedExifResponse(BaseModel):

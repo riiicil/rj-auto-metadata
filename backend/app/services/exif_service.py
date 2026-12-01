@@ -428,22 +428,39 @@ def build_exiftool_args(
                 "-XMP-dc:Description=",
                 "-XMP-dc:Subject=",
                 "-IPTC:ObjectName=",
+                "-IPTC:Headline=",
                 "-IPTC:Caption-Abstract=",
                 "-IPTC:Keywords=",
+                "-XMP-photoshop:Headline=",
+                "-EXIF:ImageDescription=",
+                "-EXIF:XPTitle=",
+                "-EXIF:XPSubject=",
+                "-EXIF:XPKeywords=",
+                "-EXIF:XPComment=",
             ]
         )
         if proc_title:
-            args.append(f"-XMP-dc:Title={proc_title}")
+            args.extend(
+                [
+                    f"-XMP-dc:Title={proc_title}",
+                    f"-IPTC:ObjectName={proc_title[:64]}",
+                    f"-IPTC:Headline={proc_title[:200]}",
+                    f"-XMP-photoshop:Headline={proc_title}",
+                ]
+            )
         if proc_desc:
-            args.append(f"-XMP-dc:Description={proc_desc}")
+            args.extend(
+                [
+                    f"-XMP-dc:Description={proc_desc}",
+                    f"-IPTC:Caption-Abstract={proc_desc[:2000]}",
+                    f"-EXIF:ImageDescription={proc_desc[:2000]}",
+                    f"-EXIF:XPComment={proc_desc[:2000]}",
+                ]
+            )
         for tag in proc_tags:
             args.append(f"-XMP-dc:Subject+={tag}")
-        if proc_title:
-            args.append(f"-IPTC:ObjectName={proc_title[:64]}")
-        if proc_desc:
-            args.append(f"-IPTC:Caption-Abstract={proc_desc[:2000]}")
-        for tag in proc_tags:
             args.append(f"-IPTC:Keywords+={tag[:64]}")
+        args.append("-Photoshop:IPTCDigest=new")
 
     elif pname == "png_xmp":
         args.extend(["-XMP-dc:Title=", "-XMP-dc:Description=", "-XMP-dc:Subject="])
@@ -521,44 +538,53 @@ def build_exiftool_args(
     elif pname == "video_quicktime_xmp":
         args.extend(
             [
-                "-Keywords=",
-                "-Subject=",
+                "-XMP-dc:Title=",
+                "-XMP-dc:Description=",
                 "-XMP-dc:Subject=",
                 "-XMP:Subject=",
                 "-XMP:Keywords=",
+                "-QuickTime:Title=",
+                "-QuickTime:Description=",
+                "-ItemList:Title=",
+                "-ItemList:Comment=",
+                "-ItemList:Keywords=",
+                "-Keys:Title=",
+                "-Keys:Description=",
+                "-Keys:Keywords=",
+                "-Microsoft:Category=",
+                "-Microsoft:Subtitle=",
+                "-Keywords=",
+                "-Subject=",
             ]
         )
         if proc_title:
             args.extend(
                 [
-                    f"-Title={proc_title}",
-                    f"-XMP:Title={proc_title}",
                     f"-XMP-dc:Title={proc_title}",
                     f"-QuickTime:Title={proc_title}",
+                    f"-ItemList:Title={proc_title}",
+                    f"-Keys:Title={proc_title}",
                 ]
             )
         if proc_desc:
             args.extend(
                 [
-                    f"-Description={proc_desc}",
-                    f"-XMP:Description={proc_desc}",
                     f"-XMP-dc:Description={proc_desc}",
-                    f"-Comment={proc_desc}",
                     f"-QuickTime:Description={proc_desc}",
+                    f"-ItemList:Comment={proc_desc}",
+                    f"-Keys:Description={proc_desc}",
                 ]
             )
         if proc_tags:
-            joined = ",".join(proc_tags)
-            args.extend(
-                [
-                    f"-Keywords={joined}",
-                    f"-Subject={joined}",
-                    f"-XMP:Keywords={joined}",
-                    f"-XMP:Subject={joined}",
-                ]
-            )
             for tag in proc_tags:
-                args.append(f"-XMP-dc:Subject+={tag}")
+                args.extend(
+                    [
+                        f"-XMP-dc:Subject+={tag}",
+                        f"-ItemList:Keywords+={tag}",
+                        f"-Keys:Keywords+={tag}",
+                    ]
+                )
+            args.append(f"-Microsoft:Category={'; '.join(proc_tags)}")
 
     args.extend(["--", str(Path(target_path).resolve())])
     return args
@@ -584,17 +610,17 @@ def build_minimal_video_exiftool_args(
     if proc_title:
         args.extend(
             [
-                f"-Title={proc_title}",
-                f"-XMP:Title={proc_title}",
+                f"-XMP-dc:Title={proc_title}",
                 f"-QuickTime:Title={proc_title}",
+                f"-ItemList:Title={proc_title}",
             ]
         )
     if proc_desc:
         args.extend(
             [
-                f"-Description={proc_desc}",
-                f"-XMP:Description={proc_desc}",
+                f"-XMP-dc:Description={proc_desc}",
                 f"-QuickTime:Description={proc_desc}",
+                f"-ItemList:Comment={proc_desc}",
             ]
         )
     args.extend(["--", str(Path(target_path).resolve())])

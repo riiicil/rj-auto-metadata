@@ -31,6 +31,11 @@ from app.schemas.schemas import (
     AssetListResponse,
     BulkDeleteAssetsRequest,
     BulkDeleteAssetsResponse,
+    BulkPatchAssetsRequest,
+    BulkPatchAssetsResponse,
+    BulkPatchPayload,
+    BulkReEmbedExifRequest,
+    BulkReEmbedExifResponse,
     CreateJobRequest,
     DeleteAssetResponse,
     JobCountsOut,
@@ -49,7 +54,8 @@ from app.services.category_service import (
     normalize_shutterstock_ai_category,
 )
 from app.services.csv_service import mark_job_csvs_dirty
-from app.services.exif_service import ExifMetadata, embed_metadata
+from app.services.dependency_service import get_tool_path
+from app.services.exif_service import ExifMetadata, ExifStatus, ExifToolWorker, embed_metadata
 from app.services.pipeline_service import build_pipeline_config
 from app.services.queue_service import (
     JobConflictError,
@@ -190,18 +196,55 @@ def _job_to_out(session: Session, job: Job) -> JobOut:
     )
 
 
-def _apply_item_patch(
-    db: Session,
-    item: JobItem,
-    payload: JobItemPatchRequest,
-) -> JobItem:
-    parent_job = db.get(Job, item.job_id)
-    if parent_job is not None and parent_job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot edit asset metadata while its job is running or stopping.",
-        )
+def _emit_item_update_event(item: JobItem, parent_job: Job | None) -> None:
+    if parent_job is None:
+        return
+    emit_job_event(
+        "jobs",
+        {
+            "type": "item_update",
+            "job_id": item.job_id,
+            "job_uid": parent_job.job_uid,
+            "item_id": item.id,
+            "filename": item.filename,
+            "output_path": item.output_path,
+            "media_type": item.media_type,
+            "size_bytes": _compute_item_size_bytes(item),
+            "status": item.status.value,
+            "exif_status": item.exif_status,
+            "retry_count": item.retry_count,
+            "error_code": item.error_code,
+            "error_message": item.error_message,
+            "title": item.title,
+            "description": item.description,
+            "keywords": _decode_keywords(item.keywords_json),
+            "adobe_category_id": item.adobe_category_id,
+            "shutterstock_category": item.shutterstock_category,
+            "platform_meta": _decode_platform_meta(getattr(item, "platform_meta_json", "{}")),
+            "timestamp": format_utc_iso(utc_now()),
+        },
+    )
 
+
+def _split_keyword_tokens(raw_value: list[str] | str) -> list[str]:
+    tokens: list[str] = []
+    if isinstance(raw_value, str):
+        parts = raw_value.replace(";", ",").replace("\n", ",").replace("\r", ",").split(",")
+        tokens.extend(part.strip() for part in parts if part.strip())
+    elif isinstance(raw_value, list):
+        for entry in raw_value:
+            if entry is None:
+                continue
+            parts = str(entry).replace(";", ",").replace("\n", ",").replace("\r", ",").split(",")
+            tokens.extend(part.strip() for part in parts if part.strip())
+    return tokens
+
+
+def _mutate_item_fields(
+    item: JobItem,
+    payload: JobItemPatchRequest | BulkPatchPayload,
+) -> bool:
+    """Apply partial metadata fields onto ``item`` while leaving ``None`` fields untouched."""
     metadata_changed = False
     if payload.title is not None:
         item.title = sanitize_title(
@@ -218,10 +261,50 @@ def _apply_item_patch(
             ensure_trailing_period=False,
         )
         metadata_changed = True
-    if payload.keywords is not None:
-        cleaned_kws = sanitize_keywords(payload.keywords, target_count=50, platform="default")
-        item.keywords_json = json.dumps(cleaned_kws)
-        metadata_changed = True
+
+    replace_kws = getattr(payload, "replace_keywords", None)
+    direct_kws = getattr(payload, "keywords", None)
+    remove_kws = getattr(payload, "remove_keywords", None)
+    add_kws = getattr(payload, "add_keywords", None)
+
+    if (
+        replace_kws is not None
+        or direct_kws is not None
+        or remove_kws is not None
+        or add_kws is not None
+    ):
+        kws_changed = False
+        if replace_kws is not None:
+            current_kws = sanitize_keywords(replace_kws, target_count=50, platform="default")
+            kws_changed = True
+        elif direct_kws is not None:
+            current_kws = sanitize_keywords(direct_kws, target_count=50, platform="default")
+            kws_changed = True
+        else:
+            current_kws = _decode_keywords(item.keywords_json)
+
+        if remove_kws is not None:
+            remove_set = {tok.casefold() for tok in _split_keyword_tokens(remove_kws)}
+            if remove_set:
+                filtered = [kw for kw in current_kws if kw.strip().casefold() not in remove_set]
+                if len(filtered) != len(current_kws):
+                    current_kws = filtered
+                    kws_changed = True
+
+        if add_kws is not None:
+            add_tokens = _split_keyword_tokens(add_kws)
+            if add_tokens:
+                current_kws = sanitize_keywords(
+                    [*current_kws, *add_tokens],
+                    target_count=50,
+                    platform="default",
+                )
+                kws_changed = True
+
+        if kws_changed:
+            item.keywords_json = json.dumps(current_kws)
+            metadata_changed = True
+
     if payload.adobe_category_id is not None:
         raw_as = payload.adobe_category_id.strip()
         item.adobe_category_id = normalize_adobe_stock_ai_category(raw_as) or raw_as if raw_as else ""
@@ -248,6 +331,22 @@ def _apply_item_patch(
         item.platform_meta_json = json.dumps(current_meta)
         metadata_changed = True
 
+    return metadata_changed
+
+
+def _apply_item_patch(
+    db: Session,
+    item: JobItem,
+    payload: JobItemPatchRequest,
+) -> JobItem:
+    parent_job = db.get(Job, item.job_id)
+    if parent_job is not None and parent_job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot edit asset metadata while its job is running or stopping.",
+        )
+
+    metadata_changed = _mutate_item_fields(item, payload)
     item.updated_at = utc_now()
     db.add(item)
     if parent_job is not None and metadata_changed and mark_job_csvs_dirty(parent_job):
@@ -256,31 +355,32 @@ def _apply_item_patch(
     db.commit()
     db.refresh(item)
 
-    if parent_job is not None:
-        emit_job_event(
-            "jobs",
-            {
-                "type": "item_update",
-                "job_id": item.job_id,
-                "job_uid": parent_job.job_uid,
-                "item_id": item.id,
-                "filename": item.filename,
-                "output_path": item.output_path,
-                "media_type": item.media_type,
-                "size_bytes": _compute_item_size_bytes(item),
-                "status": item.status.value,
-                "exif_status": item.exif_status,
-                "retry_count": item.retry_count,
-                "title": item.title,
-                "description": item.description,
-                "keywords": _decode_keywords(item.keywords_json),
-                "adobe_category_id": item.adobe_category_id,
-                "shutterstock_category": item.shutterstock_category,
-                "platform_meta": _decode_platform_meta(getattr(item, "platform_meta_json", "{}")),
-                "timestamp": format_utc_iso(utc_now()),
-            },
-        )
+    _emit_item_update_event(item, parent_job)
     return item
+
+
+def _apply_exif_result_to_item(item: JobItem, exif_res: Any) -> str:
+    """Update ``item`` EXIF fields from ``ExifWriteResult`` and return outcome bucket."""
+    item.exif_status = exif_res.status.value
+    if exif_res.ok:
+        if item.error_code in ("exif_failed", "exif_timeout", "exiftool_not_found"):
+            item.error_code = None
+            item.error_message = None
+    else:
+        item.error_code = exif_res.status.value
+        item.error_message = exif_res.error
+    item.updated_at = utc_now()
+
+    if not exif_res.ok:
+        return "failed"
+    if exif_res.status in (
+        ExifStatus.SKIPPED_DISABLED,
+        ExifStatus.SKIPPED_CSV_ONLY,
+        ExifStatus.SKIPPED_UNSUPPORTED,
+        ExifStatus.NO_METADATA,
+    ):
+        return "skipped"
+    return "embedded"
 
 
 async def _re_embed_item_exif(
@@ -319,45 +419,13 @@ async def _re_embed_item_exif(
         embedding_enabled=True,
         embed_png_xmp=embed_png_xmp,
     )
-    item.exif_status = exif_res.status.value
-    if exif_res.ok:
-        if item.error_code in ("exif_failed", "exif_timeout", "exiftool_not_found"):
-            item.error_code = None
-            item.error_message = None
-    else:
-        item.error_code = exif_res.status.value
-        item.error_message = exif_res.error
-    item.updated_at = utc_now()
+    _apply_exif_result_to_item(item, exif_res)
     db.add(item)
     db.commit()
     db.refresh(item)
 
     if parent_job is not None:
-        emit_job_event(
-            "jobs",
-            {
-                "type": "item_update",
-                "job_id": item.job_id,
-                "job_uid": parent_job.job_uid,
-                "item_id": item.id,
-                "filename": item.filename,
-                "output_path": item.output_path,
-                "media_type": item.media_type,
-                "size_bytes": _compute_item_size_bytes(item),
-                "status": item.status.value,
-                "exif_status": item.exif_status,
-                "retry_count": item.retry_count,
-                "error_code": item.error_code,
-                "error_message": item.error_message,
-                "title": item.title,
-                "description": item.description,
-                "keywords": _decode_keywords(item.keywords_json),
-                "adobe_category_id": item.adobe_category_id,
-                "shutterstock_category": item.shutterstock_category,
-                "platform_meta": _decode_platform_meta(getattr(item, "platform_meta_json", "{}")),
-                "timestamp": format_utc_iso(utc_now()),
-            },
-        )
+        _emit_item_update_event(item, parent_job)
         log_msg = f"Re-embedded EXIF for '{item.filename}' (status={item.exif_status})"
         if not exif_res.ok and exif_res.error:
             log_msg = f"{log_msg}: {exif_res.error}"
@@ -366,6 +434,7 @@ async def _re_embed_item_exif(
             log_msg,
             level="INFO" if exif_res.ok else "WARNING",
             label=parent_job.label,
+            db_job_id=parent_job.id,
         )
 
     return item, exif_res.ok, exif_res.status.value, exif_res.error
@@ -552,7 +621,7 @@ def list_job_items_endpoint(
     status: str | None = Query(default=None),
     media_type: str | None = Query(default=None),
     search: str | None = Query(default=None),
-    limit: int = Query(default=200, ge=1, le=1000),
+    limit: int = Query(default=1000, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
 ) -> AssetListResponse:
     """Return paginated ``JobItem`` rows for ``job_id`` with optional filters."""
@@ -705,7 +774,7 @@ def list_assets_endpoint(
     status: str | None = Query(default=None),
     media_type: str | None = Query(default=None),
     search: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
 ) -> AssetListResponse:
     """List persisted ``JobItem`` assets across jobs for the Results inspector."""
@@ -744,41 +813,44 @@ def list_assets_endpoint(
     )
 
 
-def _assert_job_not_active_for_asset_delete(
+def _assert_job_not_active_for_asset_edit(
     queue: Any,
     job_id: int,
     parent_job: Job | None,
+    *,
+    action: str = "delete asset",
 ) -> None:
     if queue.active_job_id == job_id:
         raise HTTPException(
             status_code=409,
-            detail=f"Cannot delete asset while job {job_id} is currently active.",
+            detail=f"Cannot {action} while job {job_id} is currently active.",
             headers={"X-Error-Code": "JOB_ACTIVE"},
         )
     if parent_job is not None and parent_job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
         raise HTTPException(
             status_code=409,
-            detail=f"Cannot delete asset while job {job_id} is currently {parent_job.status}.",
+            detail=f"Cannot {action} while job {job_id} is currently {parent_job.status}.",
             headers={"X-Error-Code": "JOB_ACTIVE"},
         )
 
 
-@assets_router.post("/bulk-delete", response_model=BulkDeleteAssetsResponse)
-def bulk_delete_assets_endpoint(
-    payload: BulkDeleteAssetsRequest,
-    db: Annotated[Session, Depends(get_session)],
-) -> BulkDeleteAssetsResponse:
-    """Delete multiple persisted ``JobItem`` rows from SQLite while preserving files on disk."""
+def _prepare_bulk_items_and_jobs(
+    db: Session,
+    raw_item_ids: list[int],
+    *,
+    action: str,
+    empty_detail: str,
+) -> tuple[list[int], dict[int, JobItem], list[int], list[int], dict[int, Job | None]]:
     dedup_ids: list[int] = []
     seen_ids: set[int] = set()
-    for raw_id in payload.item_ids:
+    for raw_id in raw_item_ids:
         if raw_id not in seen_ids:
             seen_ids.add(raw_id)
             dedup_ids.append(raw_id)
     if not dedup_ids:
         raise HTTPException(
             status_code=400,
-            detail="At least one asset item_id is required for bulk deletion.",
+            detail=empty_detail,
             headers={"X-Error-Code": "EMPTY_ITEM_IDS"},
         )
 
@@ -798,8 +870,24 @@ def bulk_delete_assets_endpoint(
     parent_jobs: dict[int, Job | None] = {}
     for jid in touched_job_ids:
         parent_job = db.get(Job, jid)
-        _assert_job_not_active_for_asset_delete(queue, jid, parent_job)
+        _assert_job_not_active_for_asset_edit(queue, jid, parent_job, action=action)
         parent_jobs[jid] = parent_job
+
+    return dedup_ids, items_by_id, missing_ids, touched_job_ids, parent_jobs
+
+
+@assets_router.post("/bulk-delete", response_model=BulkDeleteAssetsResponse)
+def bulk_delete_assets_endpoint(
+    payload: BulkDeleteAssetsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> BulkDeleteAssetsResponse:
+    """Delete multiple persisted ``JobItem`` rows from SQLite while preserving files on disk."""
+    dedup_ids, items_by_id, missing_ids, touched_job_ids, parent_jobs = _prepare_bulk_items_and_jobs(
+        db,
+        payload.item_ids,
+        action="delete asset",
+        empty_detail="At least one asset item_id is required for bulk deletion.",
+    )
 
     deleted_ids: list[int] = []
     for iid in dedup_ids:
@@ -838,6 +926,169 @@ def bulk_delete_assets_endpoint(
     )
 
 
+@assets_router.post("/bulk-patch", response_model=BulkPatchAssetsResponse)
+def bulk_patch_assets_endpoint(
+    payload: BulkPatchAssetsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> BulkPatchAssetsResponse:
+    """Atomically patch selected metadata fields across multiple ``JobItem`` rows."""
+    dedup_ids, items_by_id, missing_ids, touched_job_ids, parent_jobs = _prepare_bulk_items_and_jobs(
+        db,
+        payload.item_ids,
+        action="bulk edit asset metadata",
+        empty_detail="At least one asset item_id is required for bulk metadata editing.",
+    )
+
+    now = utc_now()
+    updated_items: list[JobItem] = []
+    dirty_jobs: set[int] = set()
+    for iid in dedup_ids:
+        item = items_by_id.get(iid)
+        if item is None:
+            continue
+        changed = _mutate_item_fields(item, payload.patch)
+        item.updated_at = now
+        db.add(item)
+        updated_items.append(item)
+        if changed:
+            dirty_jobs.add(item.job_id)
+
+    for jid in touched_job_ids:
+        if jid not in dirty_jobs:
+            continue
+        parent_job = parent_jobs.get(jid)
+        if parent_job is not None and mark_job_csvs_dirty(parent_job):
+            parent_job.updated_at = now
+            db.add(parent_job)
+
+    if updated_items:
+        db.commit()
+        for item in updated_items:
+            db.refresh(item)
+            _emit_item_update_event(item, parent_jobs.get(item.job_id))
+
+    return BulkPatchAssetsResponse(
+        updated_ids=[item.id for item in updated_items if item.id is not None],
+        missing_ids=missing_ids,
+        updated_count=len(updated_items),
+        items=[_item_to_out(item) for item in updated_items],
+    )
+
+
+@assets_router.post("/bulk-reembed-exif", response_model=BulkReEmbedExifResponse)
+async def bulk_reembed_exif_endpoint(
+    payload: BulkReEmbedExifRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> BulkReEmbedExifResponse:
+    """Re-embed persisted SQLite metadata across multiple assets using one shared ExifTool worker."""
+    dedup_ids, items_by_id, missing_ids, touched_job_ids, parent_jobs = _prepare_bulk_items_and_jobs(
+        db,
+        payload.item_ids,
+        action="bulk re-embed EXIF metadata",
+        empty_detail="At least one asset item_id is required for bulk EXIF re-embedding.",
+    )
+
+    settings = load_merged_settings(db, decrypt=False)
+    embed_png_xmp = bool(settings.get("embed_png_xmp", False))
+    keyword_count = int(settings.get("keyword_count") or 49)
+    inject_keywords = str(settings.get("inject_keywords") or "")
+    exiftool_exe = (get_tool_path("exiftool") or "").strip()
+    exif_worker = ExifToolWorker(exiftool_path=exiftool_exe) if exiftool_exe else None
+
+    embedded = 0
+    skipped = 0
+    failed = 0
+    processed_items: list[JobItem] = []
+    per_job_counts: dict[int, dict[str, int]] = {
+        jid: {"embedded": 0, "skipped": 0, "failed": 0} for jid in touched_job_ids
+    }
+
+    try:
+        for iid in dedup_ids:
+            item = items_by_id.get(iid)
+            if item is None:
+                continue
+            out_path_str = str(item.output_path or "").strip()
+            if not out_path_str or not Path(out_path_str).is_file():
+                item.exif_status = ExifStatus.FAILED.value
+                item.error_code = ExifStatus.FAILED.value
+                item.error_message = "Output asset file does not exist on disk for EXIF re-embedding."
+                item.updated_at = utc_now()
+                db.add(item)
+                processed_items.append(item)
+                failed += 1
+                per_job_counts[item.job_id]["failed"] += 1
+                continue
+
+            exif_res = await embed_metadata(
+                Path(out_path_str),
+                ExifMetadata(
+                    title=item.title,
+                    description=item.description,
+                    keywords=_decode_keywords(item.keywords_json),
+                    keyword_count=keyword_count,
+                    inject_keywords=inject_keywords,
+                ),
+                embedding_enabled=True,
+                embed_png_xmp=embed_png_xmp,
+                exiftool_path=exiftool_exe or None,
+                worker=exif_worker,
+            )
+            bucket = _apply_exif_result_to_item(item, exif_res)
+            db.add(item)
+            processed_items.append(item)
+            if bucket == "embedded":
+                embedded += 1
+                per_job_counts[item.job_id]["embedded"] += 1
+            elif bucket == "skipped":
+                skipped += 1
+                per_job_counts[item.job_id]["skipped"] += 1
+            else:
+                failed += 1
+                per_job_counts[item.job_id]["failed"] += 1
+
+        if processed_items:
+            db.commit()
+            for item in processed_items:
+                db.refresh(item)
+                _emit_item_update_event(item, parent_jobs.get(item.job_id))
+            for jid in touched_job_ids:
+                parent_job = parent_jobs.get(jid)
+                if parent_job is None:
+                    continue
+                counts = per_job_counts[jid]
+                total_job = counts["embedded"] + counts["skipped"] + counts["failed"]
+                if total_job <= 0:
+                    continue
+                level = (
+                    "WARNING"
+                    if counts["failed"] > 0
+                    else ("SUCCESS" if counts["embedded"] > 0 else "INFO")
+                )
+                emit_log(
+                    parent_job.job_uid,
+                    (
+                        f"Bulk EXIF re-embed finished for {total_job} asset(s): "
+                        f"{counts['embedded']} embedded, {counts['skipped']} skipped, {counts['failed']} failed."
+                    ),
+                    level=level,
+                    label=parent_job.label,
+                    db_job_id=parent_job.id,
+                )
+    finally:
+        if exif_worker is not None:
+            await exif_worker.close()
+
+    return BulkReEmbedExifResponse(
+        total=len(processed_items),
+        embedded=embedded,
+        skipped=skipped,
+        failed=failed,
+        missing_ids=missing_ids,
+        items=[_item_to_out(item) for item in processed_items],
+    )
+
+
 @assets_router.get("/{item_id}", response_model=JobItemOut)
 def get_asset_endpoint(
     item_id: int,
@@ -862,7 +1113,7 @@ def delete_asset_endpoint(
 
     job_id = item.job_id
     parent_job = db.get(Job, job_id)
-    _assert_job_not_active_for_asset_delete(get_queue_service(), job_id, parent_job)
+    _assert_job_not_active_for_asset_edit(get_queue_service(), job_id, parent_job, action="delete asset")
 
     db.delete(item)
     db.flush()

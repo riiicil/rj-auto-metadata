@@ -193,6 +193,27 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Expand `tests/frontend/*.test.mjs` and `tests/backend/` covering all Addendum 6 behaviors; sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`; run `scripts/check.ps1` and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
 - [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
 
+#### Sub-Phase 5.23 — `fix(backend): harden EXIF tags, add bulk asset APIs, speed video thumbs` `[COMPLETE]`
+- [x] Harden EXIF `xmp_iptc` (`Headline`/`ImageDescription`/`XPComment`/`IPTCDigest=new`) & `video_quicktime_xmp` (`ItemList`/`Keys`/`Microsoft:Category`, removing conflicting comma-joined subject/keyword writes); add verified platform x format support matrix in `docs/references/exiftool_format_matrix.md`.
+- [x] Add per-event-loop async semaphores & FFmpeg `-threads 2` in `media_prep_service.py`; switch video thumbnails to 1-pass `0.500s`/`0.000s` FFmpeg extraction (`<= 4` concurrent); raise `workers` max `1-100` & item pagination `limit` `le=5000`; add `POST /api/assets/bulk-patch` and `/bulk-reembed-exif`; emit `db_job_id` on WS `log` events & collapse cancelled item spam.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`157 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 5.24 — `feat(ui): add pagination, lazy thumbs, Workspace guards, Logs filter` `[PLANNED]`
+- [ ] Add reusable `pagination.js` (`25/50/100/200`), 4-slot / 400-entry `ThumbnailLoader` + `IntersectionObserver` lazy hydration, Workspace `Workers (1-100)` / neutral dark secondary buttons / disabled Start guard when 0-platform CSV auto-export is enabled / `<Output Folder>/output_csv` hint removal, and `Logs` page `db_job_id` job selector + clean timestamp/message rows.
+- [ ] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.25 — `feat(ui): redesign Results Gallery, CSV checkboxes, and bulk inline edit` `[PLANNED]`
+- [ ] Raise `listJobItems` UI fetch `limit` to `5000`, wire `bulkPatchAssets`/`bulkReEmbedAssetsExif`, redesign Results Gallery Grid/List cards + docked pagination, and upgrade Results CSV table (header alignment, leading `.rj-checkbox` column, inline MiriCanvas `CustomSelect`, `Ctrl`/`Shift` selection, multi-row bulk inline edit, video CSV note).
+- [ ] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.26 — `feat(ui): refine Metadata Editor modal and add multi-select bulk mode` `[PLANNED]`
+- [ ] Polish Single-Item Metadata Editor split layout (wider 44% preview + flexible container, compact platform groups, right-aligned `Re-embed EXIF`) and implement Multi-Select Bulk Metadata Editor (`openBulkItemDetailModal()` with pristine/dirty fields, All/Some keyword pills + Raw CSV, explicit `Apply to N Items` & optional batch EXIF re-embed).
+- [ ] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.27 — `test(ui): expand Addendum 7 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Expand backend/frontend Addendum 7 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` & `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via CDP (`0` console/CSP errors).
+- [ ] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+
 ---
 
 ### Phase TBD: Unscheduled Release Readiness (`task/packaging-release-v4`) `[DEFERRED]`

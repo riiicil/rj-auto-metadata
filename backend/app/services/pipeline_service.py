@@ -285,7 +285,7 @@ def build_pipeline_config(
         vision_jpeg_quality=_to_int(
             merged.get("vision_jpeg_quality"), DEFAULT_VISION_JPEG_QUALITY, 50, 95
         ),
-        workers=_to_int(merged.get("workers"), 3, 1, 32),
+        workers=_to_int(merged.get("workers"), 3, 1, 100),
         delay_seconds=_to_float(delay_raw, 0.0, 0.0, 3600.0),
         language=str(merged.get("language") or "en").strip() or "en",
         exiftool_path=merged.get("exiftool_path"),

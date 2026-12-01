@@ -18,6 +18,7 @@ from app.core.config import reset_settings_cache
 from app.core.logger import (
     clear_event_history,
     clear_job_log_cache,
+    get_debug_log_path,
     get_job_log_path,
     get_recent_events,
 )
@@ -854,6 +855,116 @@ async def test_auto_export_csv_with_zero_platforms_emits_warning_and_ws_event(
         log_text = log_path.read_text(encoding="utf-8")
         assert "[WARNING]" in log_text
         assert "0 platforms are selected" in log_text
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum7_workers_100_db_job_id_logs_and_cancelled_collapse(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        from app.services.pipeline_service import build_pipeline_config
+
+        cfg_max = build_pipeline_config({"workers": 100})
+        assert cfg_max.workers == 100
+        cfg_clamped = build_pipeline_config({"workers": 999})
+        assert cfg_clamped.workers == 100
+
+        _seed_provider_settings(extra={"workers": 100, "auto_retry": False, "auto_export_csv": False})
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_log_collapse"
+        out_dir = tmp_path / "out_log_collapse"
+        for idx in range(4):
+            _create_sample_jpg(in_dir / f"shot_{idx}.jpg")
+
+        queue = QueueService(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json=_chat_completion_payload("Log Polish Studio"), request=req)
+            ),
+            max_auto_retries=0,
+        )
+        job1 = queue.create_job(str(in_dir), str(out_dir))
+        assert job1.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job1.id)
+        assert done_job.status == JobStatus.COMPLETED
+
+        log_events = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job1.id
+        ]
+        assert any(
+            evt.get("level") == "SUCCESS" and "(metadata + EXIF embedded)." in str(evt.get("message", ""))
+            for evt in log_events
+        )
+        assert any(
+            evt.get("level") == "SUCCESS"
+            and str(evt.get("message", "")).startswith(f"Job #{job1.id} completed successfully (4/4 completed).")
+            for evt in log_events
+        )
+
+        # Second job: simulate graceful stop after 1st AI completion so remaining queued items collapse
+        in_dir2 = tmp_path / "in_stop_collapse"
+        out_dir2 = tmp_path / "out_stop_collapse"
+        for idx in range(5):
+            _create_sample_jpg(in_dir2 / f"stop_{idx}.jpg")
+
+        with Session(get_engine()) as session:
+            row = session.exec(select(AppSetting).where(AppSetting.key == "workers")).one()
+            row.value = "1"
+            session.add(row)
+            session.commit()
+
+        job2 = queue.create_job(str(in_dir2), str(out_dir2))
+        assert job2.id is not None
+
+        stop_triggered = False
+
+        def stop_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal stop_triggered
+            if not stop_triggered:
+                stop_triggered = True
+                runtime = queue2._active_runtime
+                if runtime is not None and runtime.job_id == job2.id:
+                    runtime.stop_mode = "graceful"
+                    runtime.graceful_stop_event.set()
+            return httpx.Response(200, json=_chat_completion_payload("Stopped Shot"), request=req)
+
+        queue2 = QueueService(transport=httpx.MockTransport(stop_handler), max_auto_retries=0)
+        clear_event_history()
+        stopped_job = await queue2.run_job(job2.id)
+        assert stopped_job.status == JobStatus.STOPPED
+        assert stopped_job.cancelled_items >= 1
+
+        job2_logs = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job2.id
+        ]
+        cancelled_ui_logs = [
+            evt for evt in job2_logs if "Cancelled " in str(evt.get("message", ""))
+        ]
+        assert len(cancelled_ui_logs) == 1
+        assert f"pending/in-flight item(s) for job #{job2.id}" in str(cancelled_ui_logs[0].get("message", ""))
+        assert any(
+            f"Job #{job2.id} stopped (" in str(evt.get("message", ""))
+            for evt in job2_logs
+        )
+
+        debug_log = get_debug_log_path()
+        assert debug_log.is_file()
+        assert "Cancelled queued item" in debug_log.read_text(encoding="utf-8")
     finally:
         reset_engine()
         reset_settings_cache()

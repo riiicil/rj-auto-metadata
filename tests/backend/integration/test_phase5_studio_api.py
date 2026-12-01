@@ -17,10 +17,15 @@ from sqlmodel import Session
 
 from app.api import jobs as jobs_api
 from app.core.config import get_settings, reset_settings_cache
-from app.core.logger import clear_event_history, clear_job_log_cache, emit_system_log
+from app.core.logger import (
+    clear_event_history,
+    clear_job_log_cache,
+    emit_system_log,
+    get_recent_events,
+)
 from app.core.security import get_bridge_token
 from app.db.database import get_engine, init_db, reset_engine
-from app.db.models import Job, JobItem, JobStatus
+from app.db.models import ItemStatus, Job, JobItem, JobStatus
 from app.main import app
 from app.services.csv_service import DEFAULT_CSV_SUBDIR, PLATFORM_FILENAMES, check_csv_files_locked
 from app.services.exif_service import ExifStatus, ExifWriteResult
@@ -1264,6 +1269,210 @@ def test_api_reveal_keys_and_unfiltered_daily_disk_logs(
                 content = log_file.read_text(encoding="utf-8")
                 assert gemini_secret not in content
                 assert openai_secret not in content
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_addendum7_bulk_patch_bulk_reembed_large_limit_and_workers_100(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        out_dir = tmp_path / "bulk_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        with TestClient(app, headers={"X-Bridge-Token": "studio-56-bridge-token"}) as tc:
+            # 1. workers=100 is accepted while >100 fails schema validation
+            put_100 = tc.put("/api/settings", json={"workers": 100})
+            assert put_100.status_code == 200
+            assert put_100.json()["settings"]["workers"] == 100
+
+            put_101 = tc.put("/api/settings", json={"workers": 101})
+            assert put_101.status_code == 422
+
+            # 2. Seed >200 JobItems and verify limit=5000 returns all rows
+            with Session(get_engine()) as session:
+                job = Job(
+                    job_uid="job-addendum7-bulk",
+                    label="Bulk Test Job",
+                    input_dir=str(tmp_path / "in_bulk"),
+                    output_dir=str(out_dir),
+                    provider="OpenAI",
+                    model="test-vision-model",
+                    status=JobStatus.COMPLETED,
+                    total_items=205,
+                    completed_items=205,
+                    csv_export_state_json=json.dumps(
+                        {
+                            "adobe_stock": {
+                                "exported_at": "2026-12-01T12:00:00Z",
+                                "needs_reexport": False,
+                            }
+                        }
+                    ),
+                )
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+                assert job.id is not None
+                job_id = int(job.id)
+
+                created_ids: list[int] = []
+                for idx in range(205):
+                    is_vid = idx == 1
+                    fname = f"clip_{idx}.mp4" if is_vid else f"photo_{idx}.jpg"
+                    out_file = out_dir / fname
+                    if idx in (0, 1):
+                        if is_vid:
+                            out_file.write_bytes(b"fake-mp4")
+                        else:
+                            _make_jpg(out_file)
+                    item = JobItem(
+                        job_id=job_id,
+                        source_path=str(tmp_path / "in_bulk" / fname),
+                        output_path=str(out_file),
+                        filename=fname,
+                        media_type="video" if is_vid else "image",
+                        status=ItemStatus.COMPLETED,
+                        title=f"Title {idx}",
+                        description=f"Original desc {idx}",
+                        keywords_json=json.dumps(["common", f"item{idx}", "remove_me"]),
+                        adobe_category_id="8",
+                        shutterstock_category="Technology",
+                        platform_meta_json=json.dumps({"miricanvas_content_type": "photo", "existing_flag": "yes"}),
+                        exif_status="exif_ok",
+                    )
+                    session.add(item)
+                    session.flush()
+                    assert item.id is not None
+                    created_ids.append(item.id)
+                session.commit()
+
+            items_5k = tc.get(f"/api/jobs/{job_id}/items?limit=5000")
+            assert items_5k.status_code == 200
+            assert items_5k.headers.get("x-total-count") == "205"
+            assert len(items_5k.json()["items"]) == 205
+
+            assets_5k = tc.get("/api/assets?limit=5000")
+            assert assets_5k.status_code == 200
+            assert len(assets_5k.json()["items"]) == 205
+
+            # 3. Bulk patch validation + partial updates + pristine None preservation
+            empty_patch = tc.post("/api/assets/bulk-patch", json={"item_ids": [], "patch": {"title": "X"}})
+            assert empty_patch.status_code == 400
+            assert empty_patch.headers.get("x-error-code") == "EMPTY_ITEM_IDS"
+
+            target_ids = [created_ids[0], created_ids[1], 999999]
+            clear_event_history()
+            patch_res = tc.post(
+                "/api/assets/bulk-patch",
+                json={
+                    "item_ids": target_ids,
+                    "patch": {
+                        "description": "Unified batch description",
+                        "remove_keywords": ["REMOVE_ME"],
+                        "add_keywords": ["fresh tag", "studio"],
+                        "platform_meta": {"miricanvas_content_type": "illustration", "drop_me": None},
+                    },
+                },
+            )
+            assert patch_res.status_code == 200
+            patch_body = patch_res.json()
+            assert patch_body["updated_ids"] == [created_ids[0], created_ids[1]]
+            assert patch_body["missing_ids"] == [999999]
+            assert patch_body["updated_count"] == 2
+
+            # Pristine title remained distinct across items while description & keywords updated
+            by_id = {it["id"]: it for it in patch_body["items"]}
+            assert by_id[created_ids[0]]["title"] == "Title 0"
+            assert by_id[created_ids[1]]["title"] == "Title 1"
+            assert by_id[created_ids[0]]["description"] == "Unified batch description"
+            assert "remove_me" not in by_id[created_ids[0]]["keywords"]
+            assert "fresh tag" in by_id[created_ids[0]]["keywords"]
+            assert by_id[created_ids[0]]["platform_meta"] == {
+                "miricanvas_content_type": "illustration",
+                "existing_flag": "yes",
+            }
+            with Session(get_engine()) as session:
+                refreshed_job = session.get(Job, job_id)
+                assert refreshed_job is not None
+                state_map = json.loads(refreshed_job.csv_export_state_json)
+                assert state_map["adobe_stock"]["needs_reexport"] is True
+
+            ws_updates = [evt for evt in get_recent_events("jobs") if evt.get("type") == "item_update"]
+            assert {evt["item_id"] for evt in ws_updates} >= {created_ids[0], created_ids[1]}
+
+            # 4. Bulk EXIF re-embed reuses one ExifToolWorker and closes it cleanly
+            worker_instances: list[Any] = []
+            seen_workers: list[Any] = []
+
+            class FakeWorker:
+                def __init__(self, exiftool_path: str | None = None) -> None:
+                    self.exiftool_path = exiftool_path
+                    self.closed = False
+                    worker_instances.append(self)
+
+                async def close(self) -> None:
+                    self.closed = True
+
+            async def fake_bulk_embed(file_path: Path | str, _meta, **kwargs) -> ExifWriteResult:
+                seen_workers.append(kwargs.get("worker"))
+                if Path(file_path).suffix == ".mp4":
+                    return ExifWriteResult(ok=True, status=ExifStatus.SKIPPED_UNSUPPORTED, profile="video_stub")
+                return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+            monkeypatch.setattr(jobs_api, "get_tool_path", lambda t: "C:/tools/exiftool.exe" if t == "exiftool" else None)
+            monkeypatch.setattr(jobs_api, "ExifToolWorker", FakeWorker)
+            monkeypatch.setattr(jobs_api, "embed_metadata", fake_bulk_embed)
+
+            clear_event_history()
+            reembed_res = tc.post(
+                "/api/assets/bulk-reembed-exif",
+                json={"item_ids": [created_ids[0], created_ids[1], created_ids[2], 888888]},
+            )
+            assert reembed_res.status_code == 200
+            re_body = reembed_res.json()
+            assert re_body["total"] == 3
+            assert re_body["embedded"] == 1
+            assert re_body["skipped"] == 1
+            assert re_body["failed"] == 1
+            assert re_body["missing_ids"] == [888888]
+            assert len(worker_instances) == 1
+            assert worker_instances[0].closed is True
+            assert len(seen_workers) == 2
+            assert all(w is worker_instances[0] for w in seen_workers)
+
+            bulk_logs = [
+                evt
+                for evt in get_recent_events("jobs")
+                if evt.get("type") == "log" and evt.get("db_job_id") == job_id
+            ]
+            assert any("Bulk EXIF re-embed finished" in str(evt.get("message", "")) for evt in bulk_logs)
+
+            # 5. Active job blocks bulk-patch & bulk-reembed with 409 JOB_ACTIVE
+            with Session(get_engine()) as session:
+                active_job = session.get(Job, job_id)
+                assert active_job is not None
+                active_job.status = JobStatus.RUNNING
+                session.add(active_job)
+                session.commit()
+
+            blocked_patch = tc.post(
+                "/api/assets/bulk-patch",
+                json={"item_ids": [created_ids[0]], "patch": {"title": "Blocked"}},
+            )
+            assert blocked_patch.status_code == 409
+            assert blocked_patch.headers.get("x-error-code") == "JOB_ACTIVE"
+
+            blocked_reembed = tc.post(
+                "/api/assets/bulk-reembed-exif",
+                json={"item_ids": [created_ids[0]]},
+            )
+            assert blocked_reembed.status_code == 409
+            assert blocked_reembed.headers.get("x-error-code") == "JOB_ACTIVE"
     finally:
         reset_queue_service()
         reset_engine()

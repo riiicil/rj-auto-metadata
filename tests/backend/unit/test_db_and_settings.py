@@ -330,12 +330,12 @@ def test_opt_in_legacy_config_importer(
         assert with_overwrite.status_code == 200
         assert with_overwrite.json()["settings"]["hint"] == "studio product shot"
 
-        # Legacy out-of-range numeric fields (e.g. v3 workers=64, keyword_count=3) clamp to v4 bounds
+        # Legacy out-of-range numeric fields (e.g. v3 workers=150, keyword_count=3) clamp to v4 bounds
         clamped_file = tmp_path / "legacy_clamped_config.json"
         clamped_file.write_text(
             json.dumps(
                 {
-                    "workers": "64",
+                    "workers": "150",
                     "keyword_count": "3",
                     "delay": "-5",
                     "title_max_chars": 999,
@@ -349,7 +349,7 @@ def test_opt_in_legacy_config_importer(
         )
         assert clamped_resp.status_code == 200
         clamped_settings = clamped_resp.json()["settings"]
-        assert clamped_settings["workers"] == 32
+        assert clamped_settings["workers"] == 100
         assert clamped_settings["keyword_count"] == 5
         assert clamped_settings["delay"] == 0
         assert clamped_settings["title_max_chars"] == 300

@@ -11,20 +11,30 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from PIL import Image
 
-from app.services import media_prep_service
+from app.services import media_prep_service, thumbnail_service
 from app.services.media_prep_service import (
     DEFAULT_VISION_JPEG_QUALITY,
     DEFAULT_VISION_MAX_EDGE_PX,
     MediaPrepError,
+    build_ffmpeg_frame_args,
     build_ghostscript_args,
     classify_media_type,
     cleanup_stale_temp_dirs,
+    compute_heavy_subprocess_limit,
+    compute_light_media_limit,
     compute_sample_timestamps,
+    get_heavy_subprocess_semaphore,
+    get_light_media_semaphore,
     job_temp_dir,
     prepare_media,
     rasterize_eps_ai_to_vision_jpg,
     rasterize_svg_to_vision_jpg,
     strip_external_svg_references,
+)
+from app.services.thumbnail_service import (
+    build_ffmpeg_thumbnail_args,
+    get_or_create_thumbnail,
+    get_video_thumbnail_semaphore,
 )
 
 
@@ -481,3 +491,107 @@ async def test_prepare_tiff_and_gif_pillow_fallbacks(
         with Image.open(frame_path) as out_anim:
             assert out_anim.format == "JPEG"
             assert out_anim.size == (400, 200)
+
+
+@pytest.mark.asyncio
+async def test_media_prep_semaphores_ffmpeg_threads_and_one_pass_video_thumbs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    frame_cmd = build_ffmpeg_frame_args(
+        "C:/tools/ffmpeg.exe",
+        tmp_path / "clip.mp4",
+        1.25,
+        tmp_path / "frame.png",
+    )
+    assert "-threads" in frame_cmd
+    threads_idx = frame_cmd.index("-threads")
+    assert frame_cmd[threads_idx + 1] == "2"
+
+    heavy_limit = compute_heavy_subprocess_limit()
+    light_limit = compute_light_media_limit()
+    assert 2 <= heavy_limit <= 4
+    assert 1 <= light_limit <= 6
+    assert get_heavy_subprocess_semaphore() is get_heavy_subprocess_semaphore()
+    assert get_light_media_semaphore() is get_light_media_semaphore()
+    assert get_video_thumbnail_semaphore() is get_video_thumbnail_semaphore()
+
+    thumb_cmd = build_ffmpeg_thumbnail_args(
+        "C:/tools/ffmpeg.exe",
+        tmp_path / "clip.mp4",
+        tmp_path / "thumb.jpg",
+        320,
+        seek_seconds=0.5,
+    )
+    assert "-threads" in thumb_cmd
+    assert thumb_cmd[thumb_cmd.index("-threads") + 1] == "2"
+    assert thumb_cmd[thumb_cmd.index("-ss") + 1] == "0.500"
+    assert thumb_cmd[thumb_cmd.index("-frames:v") + 1] == "1"
+    assert thumb_cmd[thumb_cmd.index("-vf") + 1] == "scale=320:-2"
+
+    from app.core.config import reset_settings_cache
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "thumb_data"))
+    reset_settings_cache()
+    try:
+        monkeypatch.setattr(thumbnail_service, "get_tool_path", lambda t: "C:/tools/ffmpeg.exe" if t == "ffmpeg" else None)
+
+        seek_calls: list[tuple[str, str]] = []
+        active_now = 0
+        max_active = 0
+
+        class ThumbProc:
+            pid = 4242
+
+            def __init__(self, out_file: Path, seek_val: str, fail_half: bool) -> None:
+                self._out_file = out_file
+                self._seek_val = seek_val
+                self._fail = fail_half and seek_val.startswith("0.5")
+                self.returncode = 1 if self._fail else 0
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                nonlocal active_now, max_active
+                active_now += 1
+                max_active = max(max_active, active_now)
+                try:
+                    await asyncio.sleep(0.02)
+                    if not self._fail:
+                        self._out_file.parent.mkdir(parents=True, exist_ok=True)
+                        img = Image.new("RGB", (320, 180), color=(10, 140, 130))
+                        try:
+                            img.save(self._out_file, format="JPEG")
+                        finally:
+                            img.close()
+                        return b"", b""
+                    return b"", b"seek past eof"
+                finally:
+                    active_now -= 1
+
+        async def fake_exec(*cmd: str, **_kwargs):
+            cmd_list = list(cmd)
+            seek_val = cmd_list[cmd_list.index("-ss") + 1]
+            in_name = Path(cmd_list[cmd_list.index("-i") + 1]).name
+            out_path = Path(cmd_list[-1])
+            seek_calls.append((in_name, seek_val))
+            return ThumbProc(out_path, seek_val, fail_half=(in_name == "short.mp4"))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+        # Short clip falls back from 0.500s to 0.000s; remaining clips finish in 1 pass at 0.500s.
+        clips: list[Path] = []
+        for idx, name in enumerate(["short.mp4", "c1.mp4", "c2.mp4", "c3.mp4", "c4.mp4", "c5.mp4"]):
+            p = tmp_path / "clips" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(f"mp4-{idx}".encode())
+            clips.append(p)
+
+        results = await asyncio.gather(*(get_or_create_thumbnail(c, max_size=320) for c in clips))
+        assert all(res.is_file() and res.stat().st_size > 0 for res in results)
+        assert max_active <= 4
+        assert ("short.mp4", "0.500") in seek_calls
+        assert ("short.mp4", "0.000") in seek_calls
+        for idx in range(1, 6):
+            clip_seeks = [s for fname, s in seek_calls if fname == f"c{idx}.mp4"]
+            assert clip_seeks == ["0.500"]
+    finally:
+        reset_settings_cache()

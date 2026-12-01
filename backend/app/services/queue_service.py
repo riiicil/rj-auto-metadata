@@ -22,7 +22,7 @@ from app.api.settings import load_merged_settings
 from app.core.ai_client import AsyncAiClient, is_allowed_local_llm_url
 from app.core.ai_prompt import sync_custom_bounds_override
 from app.core.errors import AiClientError
-from app.core.logger import emit_job_event, emit_log, emit_system_log
+from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_system_log
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import mask_settings_secrets, validate_ai_base_url
 from app.db.database import get_engine
@@ -766,6 +766,7 @@ class QueueService:
             f"Started job #{job_id} ({job_label}) with {len(target_item_ids)} pending item(s) using {config.provider} / {config.model or '(none)'}",
             level="INFO",
             label=job_label,
+            db_job_id=job_id,
         )
 
         exif_worker: ExifToolWorker | None = None
@@ -774,7 +775,13 @@ class QueueService:
             if not preflight_ok:
                 runtime.breaker_tripped = True
                 runtime.breaker_reason = f"{pre_code}: {pre_msg}"
-                emit_log(job_uid, f"Preflight failed: {runtime.breaker_reason}", level="ERROR", label=job_label)
+                emit_log(
+                    job_uid,
+                    f"Preflight failed: {runtime.breaker_reason}",
+                    level="ERROR",
+                    label=job_label,
+                    db_job_id=job_id,
+                )
                 emit_job_event(
                     "jobs",
                     {
@@ -840,6 +847,7 @@ class QueueService:
             breaker_lock = asyncio.Lock()
             work_queue: asyncio.Queue[int] = asyncio.Queue()
             local_retries: dict[int, int] = {}
+            inflight_cancelled_count = 0
 
             for iid in target_item_ids:
                 work_queue.put_nowait(iid)
@@ -973,6 +981,7 @@ class QueueService:
                                 f"Retrying '{filename}' automatically after {result.error_code} (retry #{local_retries[item_id]})",
                                 level="WARNING",
                                 label=job_label,
+                                db_job_id=job_id,
                             )
                             work_queue.put_nowait(item_id)
                             return
@@ -1047,13 +1056,26 @@ class QueueService:
                                 f"Completed '{filename}' with EXIF warning (exif={result.exif_status}): {result.error_message}",
                                 level="WARNING",
                                 label=job_label,
+                                db_job_id=job_id,
+                            )
+                        elif (
+                            str(result.exif_status or "").startswith("skipped_")
+                            or result.exif_status == "no_metadata"
+                        ):
+                            emit_log(
+                                job_uid,
+                                f"Completed '{filename}' (metadata saved; EXIF {result.exif_status}).",
+                                level="SUCCESS",
+                                label=job_label,
+                                db_job_id=job_id,
                             )
                         else:
                             emit_log(
                                 job_uid,
-                                f"Completed '{filename}' (exif={result.exif_status})",
-                                level="INFO",
+                                f"Completed '{filename}' (metadata + EXIF embedded).",
+                                level="SUCCESS",
                                 label=job_label,
+                                db_job_id=job_id,
                             )
                     elif result.status == ItemStatus.FAILED:
                         emit_log(
@@ -1061,17 +1083,25 @@ class QueueService:
                             f"Failed '{filename}' [{result.error_code}]: {result.error_message}",
                             level="ERROR",
                             label=job_label,
+                            db_job_id=job_id,
                         )
                     elif result.status == ItemStatus.CANCELLED:
-                        emit_log(
-                            job_uid,
-                            f"Cancelled '{filename}': {result.error_message}",
+                        nonlocal inflight_cancelled_count
+                        inflight_cancelled_count += 1
+                        emit_raw_debug_log(
+                            f"job:{job_id}",
+                            f"Cancelled in-flight item '{filename}' ({result.error_code}): {result.error_message}",
                             level="WARNING",
-                            label=job_label,
                         )
 
                     if trip_payload is not None:
-                        emit_log(job_uid, runtime.breaker_reason, level="ERROR", label=job_label)
+                        emit_log(
+                            job_uid,
+                            runtime.breaker_reason,
+                            level="ERROR",
+                            label=job_label,
+                            db_job_id=job_id,
+                        )
                         emit_job_event("jobs", trip_payload)
 
                 async def _worker_loop(worker_slot: int) -> None:
@@ -1145,6 +1175,20 @@ class QueueService:
                         for rem in remaining_items:
                             session.refresh(rem)
                             self._emit_item_update(job_uid, rem)
+                            emit_raw_debug_log(
+                                f"job:{job_id}",
+                                f"Cancelled queued item '{rem.filename}' ({cancelled_reason_code}): {cancelled_reason_msg}",
+                                level="WARNING",
+                            )
+                total_cancelled = inflight_cancelled_count + len(remaining_items)
+                if total_cancelled > 0:
+                    emit_log(
+                        job_uid,
+                        f"Cancelled {total_cancelled} pending/in-flight item(s) for job #{job_id} ({cancelled_reason_code}).",
+                        level="WARNING",
+                        label=job_label,
+                        db_job_id=job_id,
+                    )
 
             # Export CSVs from SQLite completed items when auto-export is enabled and at least one item completed.
             csv_result: CsvExportResult | None = None
@@ -1187,6 +1231,7 @@ class QueueService:
                         "Auto-export CSV is enabled but 0 platforms are selected; skipped automatic CSV generation.",
                         level="WARNING",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                     emit_job_event(
                         "jobs",
@@ -1210,6 +1255,7 @@ class QueueService:
                         "Auto-export CSV is disabled; skipped automatic CSV generation after batch completion.",
                         level="INFO",
                         label=job_label,
+                        db_job_id=job_id,
                     )
 
             if csv_result is not None:
@@ -1236,6 +1282,7 @@ class QueueService:
                         f"CSV export failed for platform(s): {', '.join(csv_result.failed_platforms)}",
                         level="ERROR",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                 elif csv_result.exported_files and skipped_plats:
                     emit_log(
@@ -1244,15 +1291,17 @@ class QueueService:
                             f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}' "
                             f"(skipped 0-compatible: {', '.join(skipped_plats)})"
                         ),
-                        level="INFO",
+                        level="SUCCESS",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                 elif csv_result.exported_files:
                     emit_log(
                         job_uid,
                         f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}'",
-                        level="INFO",
+                        level="SUCCESS",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                 else:
                     emit_log(
@@ -1260,6 +1309,7 @@ class QueueService:
                         f"Skipped automatic CSV export for job #{job_id}: 0 compatible completed assets.",
                         level="INFO",
                         label=job_label,
+                        db_job_id=job_id,
                     )
 
             # Opt-in original file deletion runs STRICTLY after copy, EXIF, DB, and CSV verification.
@@ -1271,6 +1321,7 @@ class QueueService:
                     "Preserved original source files because CSV export verification did not pass.",
                     level="WARNING",
                     label=job_label,
+                    db_job_id=job_id,
                 )
 
             with Session(get_engine()) as session:
@@ -1314,15 +1365,40 @@ class QueueService:
                         "timestamp": format_utc_iso(now),
                     },
                 )
+                if job_final.status == JobStatus.COMPLETED:
+                    summary_msg = (
+                        f"Job #{job_id} completed successfully "
+                        f"({job_final.completed_items}/{job_final.total_items} completed)."
+                    )
+                    summary_level = "SUCCESS"
+                elif job_final.status == JobStatus.STOPPED:
+                    summary_msg = (
+                        f"Job #{job_id} stopped "
+                        f"({job_final.completed_items}/{job_final.total_items} completed, "
+                        f"{job_final.cancelled_items} cancelled)."
+                    )
+                    summary_level = "WARNING"
+                elif job_final.status == JobStatus.PARTIAL_FAILED:
+                    summary_msg = (
+                        f"Job #{job_id} completed with errors "
+                        f"({job_final.completed_items}/{job_final.total_items} completed, "
+                        f"{job_final.failed_items} failed)."
+                    )
+                    summary_level = "WARNING"
+                else:
+                    summary_msg = (
+                        f"Job #{job_id} failed "
+                        f"({job_final.completed_items}/{job_final.total_items} completed, "
+                        f"{job_final.failed_items} failed, "
+                        f"{job_final.cancelled_items} cancelled)."
+                    )
+                    summary_level = "ERROR"
                 emit_log(
                     job_uid,
-                    (
-                        f"Finished job #{job_id} status={job_final.status.value} "
-                        f"completed={job_final.completed_items} failed={job_final.failed_items} "
-                        f"skipped={job_final.skipped_items} cancelled={job_final.cancelled_items}"
-                    ),
-                    level="INFO",
+                    summary_msg,
+                    level=summary_level,
                     label=job_label,
+                    db_job_id=job_id,
                 )
                 return job_final
 
@@ -1361,6 +1437,7 @@ class QueueService:
                         f"Kept original '{item.filename}' because EXIF verification status is '{item.exif_status}'.",
                         level="WARNING",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                     continue
                 try:
@@ -1370,6 +1447,7 @@ class QueueService:
                         f"Removed verified original source '{item.filename}' after DB and CSV verification.",
                         level="INFO",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                 except OSError as exc:
                     emit_log(
@@ -1377,6 +1455,7 @@ class QueueService:
                         f"Warning: could not remove original '{item.filename}': {exc}",
                         level="WARNING",
                         label=job_label,
+                        db_job_id=job_id,
                     )
 
     async def stop_job(
@@ -1419,6 +1498,7 @@ class QueueService:
             f"Stop requested ({normalized_mode}) for job #{job_id}.",
             level="WARNING",
             label=runtime.label,
+            db_job_id=job_id,
         )
         emit_job_event(
             "jobs",
@@ -1497,6 +1577,7 @@ class QueueService:
             f"Retrying {count} failed item(s) for job #{job_id}.",
             level="INFO",
             label=job.label,
+            db_job_id=job_id,
         )
         task = self.start_job(job_id, settings_override=settings_override)
         if wait:

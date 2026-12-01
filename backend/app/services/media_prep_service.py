@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import resvg_py
 from PIL import Image, ImageOps
@@ -50,6 +51,43 @@ SUPPORTED_MEDIA_EXTENSIONS: frozenset[str] = (
 DEFAULT_VISION_MAX_EDGE_PX = 1024
 DEFAULT_VISION_JPEG_QUALITY = 82
 DEFAULT_VIDEO_FRAME_COUNT = 3
+
+_HEAVY_SUBPROCESS_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = WeakKeyDictionary()
+_LIGHT_MEDIA_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = WeakKeyDictionary()
+
+
+def compute_heavy_subprocess_limit() -> int:
+    """Return adaptive heavy-subprocess cap ``max(2, min(4, cpu_count // 2))``."""
+    return max(2, min(4, (os.cpu_count() or 4) // 2))
+
+
+def compute_light_media_limit() -> int:
+    """Return lightweight threadpool prep cap ``min(6, cpu_count)``."""
+    return max(1, min(6, os.cpu_count() or 4))
+
+
+def get_heavy_subprocess_semaphore() -> asyncio.Semaphore:
+    """Return an event-loop-scoped semaphore protecting CPU-heavy FFmpeg/Ghostscript runs."""
+    loop = asyncio.get_running_loop()
+    sem = _HEAVY_SUBPROCESS_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(compute_heavy_subprocess_limit())
+        _HEAVY_SUBPROCESS_SEMAPHORES[loop] = sem
+    return sem
+
+
+def get_light_media_semaphore() -> asyncio.Semaphore:
+    """Return an event-loop-scoped semaphore for threaded Pillow/SVG preprocessing."""
+    loop = asyncio.get_running_loop()
+    sem = _LIGHT_MEDIA_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(compute_light_media_limit())
+        _LIGHT_MEDIA_SEMAPHORES[loop] = sem
+    return sem
 
 _DOCTYPE_RE = re.compile(r"<!DOCTYPE[^>\[]*(?:\[[\s\S]*?\])?>", re.IGNORECASE)
 _ENTITY_RE = re.compile(r"<!ENTITY[\s\S]*?>", re.IGNORECASE)
@@ -497,34 +535,36 @@ async def rasterize_eps_ai_to_vision_jpg(
     raw_png = work_dir / f"{uuid.uuid4().hex}_gs_raw.png"
     cmd = build_ghostscript_args(gs_exe, src, raw_png)
 
-    try:
-        rc, _stdout, stderr = await _run_bounded_subprocess(
-            cmd,
-            timeout_seconds=timeout_seconds,
-            cancel_event=cancel_event,
-            timeout_code="GHOSTSCRIPT_TIMEOUT",
-            error_code="GHOSTSCRIPT_FAILED",
-            label=f"Ghostscript ({src.name})",
-        )
-        if rc != 0:
-            err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
-            raise MediaPrepError(
-                f"Ghostscript failed (code {rc}) for '{src.name}': {err_msg}",
-                code="GHOSTSCRIPT_FAILED",
+    async with get_heavy_subprocess_semaphore():
+        try:
+            rc, _stdout, stderr = await _run_bounded_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                timeout_code="GHOSTSCRIPT_TIMEOUT",
+                error_code="GHOSTSCRIPT_FAILED",
+                label=f"Ghostscript ({src.name})",
             )
-        if not raw_png.is_file() or raw_png.stat().st_size == 0:
-            raise MediaPrepError(
-                f"Ghostscript completed without producing output for '{src.name}'.",
-                code="GHOSTSCRIPT_FAILED",
+            if rc != 0:
+                err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                raise MediaPrepError(
+                    f"Ghostscript failed (code {rc}) for '{src.name}': {err_msg}",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+            if not raw_png.is_file() or raw_png.stat().st_size == 0:
+                raise MediaPrepError(
+                    f"Ghostscript completed without producing output for '{src.name}'.",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+            return await asyncio.to_thread(
+                prepare_image_for_vision,
+                raw_png,
+                dest_path,
+                max_edge_px=max_edge_px,
+                jpeg_quality=jpeg_quality,
             )
-        return prepare_image_for_vision(
-            raw_png,
-            dest_path,
-            max_edge_px=max_edge_px,
-            jpeg_quality=jpeg_quality,
-        )
-    finally:
-        raw_png.unlink(missing_ok=True)
+        finally:
+            raw_png.unlink(missing_ok=True)
 
 
 def compute_sample_timestamps(
@@ -616,13 +656,15 @@ def build_ffmpeg_frame_args(
     timestamp_seconds: float,
     raw_png_path: Path | str,
 ) -> list[str]:
-    """Build single-frame FFmpeg extraction arguments."""
+    """Build single-frame FFmpeg extraction arguments capped to 2 decoder threads."""
     return [
         ffmpeg_exe,
         "-nostdin",
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        "2",
         "-ss",
         f"{max(0.0, float(timestamp_seconds)):.3f}",
         "-i",
@@ -804,68 +846,70 @@ async def extract_video_frames(
 
     ffmpeg_exe = (ffmpeg_path or get_tool_path("ffmpeg") or "").strip()
     if ffmpeg_exe:
-        try:
-            duration = await probe_video_duration_seconds(
-                src,
-                ffprobe_path=ffprobe_path,
-                ffmpeg_path=ffmpeg_exe,
-                timeout_seconds=min(15.0, float(timeout_seconds)),
-                cancel_event=cancel_event,
-            )
-            timestamps = (
-                compute_sample_timestamps(duration, num_frames)
-                if duration is not None and duration > 0.0
-                else [0.0]
-            )
-
-            stem = slugify_label(src.stem, max_length=40)
-            extracted: list[Path] = []
+        async with get_heavy_subprocess_semaphore():
             try:
-                for idx, ts in enumerate(timestamps, start=1):
-                    raw_png = work_dir / f"{uuid.uuid4().hex}_frame_{idx}.png"
-                    dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
-                    cmd = build_ffmpeg_frame_args(ffmpeg_exe, src, ts, raw_png)
-                    try:
-                        rc, _stdout, stderr = await _run_bounded_subprocess(
-                            cmd,
-                            timeout_seconds=timeout_seconds,
-                            cancel_event=cancel_event,
-                            timeout_code="VIDEO_EXTRACT_TIMEOUT",
-                            error_code="VIDEO_EXTRACT_FAILED",
-                            label=f"FFmpeg ({src.name})",
-                        )
-                        if rc != 0 or not raw_png.is_file() or raw_png.stat().st_size == 0:
-                            err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
-                            raise MediaPrepError(
-                                f"FFmpeg failed extracting frame {idx} from '{src.name}': {err_msg}",
-                                code="VIDEO_EXTRACT_FAILED",
-                            )
-                        prepare_image_for_vision(
-                            raw_png,
-                            dest_jpg,
-                            max_edge_px=max_edge_px,
-                            jpeg_quality=jpeg_quality,
-                        )
-                        extracted.append(dest_jpg)
-                    finally:
-                        raw_png.unlink(missing_ok=True)
-                return extracted
-            except Exception:
-                for path in extracted:
-                    path.unlink(missing_ok=True)
-                raise
-        except MediaPrepError as exc:
-            if is_gif and exc.code != "MEDIA_PREP_CANCELLED":
-                return await asyncio.to_thread(
-                    _extract_gif_frames_pillow_sync,
+                duration = await probe_video_duration_seconds(
                     src,
-                    work_dir,
-                    num_frames=num_frames,
-                    max_edge_px=max_edge_px,
-                    jpeg_quality=jpeg_quality,
+                    ffprobe_path=ffprobe_path,
+                    ffmpeg_path=ffmpeg_exe,
+                    timeout_seconds=min(15.0, float(timeout_seconds)),
                     cancel_event=cancel_event,
                 )
-            raise
+                timestamps = (
+                    compute_sample_timestamps(duration, num_frames)
+                    if duration is not None and duration > 0.0
+                    else [0.0]
+                )
+
+                stem = slugify_label(src.stem, max_length=40)
+                extracted: list[Path] = []
+                try:
+                    for idx, ts in enumerate(timestamps, start=1):
+                        raw_png = work_dir / f"{uuid.uuid4().hex}_frame_{idx}.png"
+                        dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
+                        cmd = build_ffmpeg_frame_args(ffmpeg_exe, src, ts, raw_png)
+                        try:
+                            rc, _stdout, stderr = await _run_bounded_subprocess(
+                                cmd,
+                                timeout_seconds=timeout_seconds,
+                                cancel_event=cancel_event,
+                                timeout_code="VIDEO_EXTRACT_TIMEOUT",
+                                error_code="VIDEO_EXTRACT_FAILED",
+                                label=f"FFmpeg ({src.name})",
+                            )
+                            if rc != 0 or not raw_png.is_file() or raw_png.stat().st_size == 0:
+                                err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                                raise MediaPrepError(
+                                    f"FFmpeg failed extracting frame {idx} from '{src.name}': {err_msg}",
+                                    code="VIDEO_EXTRACT_FAILED",
+                                )
+                            await asyncio.to_thread(
+                                prepare_image_for_vision,
+                                raw_png,
+                                dest_jpg,
+                                max_edge_px=max_edge_px,
+                                jpeg_quality=jpeg_quality,
+                            )
+                            extracted.append(dest_jpg)
+                        finally:
+                            raw_png.unlink(missing_ok=True)
+                    return extracted
+                except Exception:
+                    for path in extracted:
+                        path.unlink(missing_ok=True)
+                    raise
+            except MediaPrepError as exc:
+                if is_gif and exc.code != "MEDIA_PREP_CANCELLED":
+                    return await asyncio.to_thread(
+                        _extract_gif_frames_pillow_sync,
+                        src,
+                        work_dir,
+                        num_frames=num_frames,
+                        max_edge_px=max_edge_px,
+                        jpeg_quality=jpeg_quality,
+                        cancel_event=cancel_event,
+                    )
+                raise
 
     if is_gif:
         return await asyncio.to_thread(
@@ -929,12 +973,14 @@ async def prepare_media(
     dest_jpg = scratch / f"{stem}_{uuid.uuid4().hex[:6]}_vision.jpg"
 
     if media_type == "image":
-        out_jpg = prepare_image_for_vision(
-            src,
-            dest_jpg,
-            max_edge_px=max_edge_px,
-            jpeg_quality=jpeg_quality,
-        )
+        async with get_light_media_semaphore():
+            out_jpg = await asyncio.to_thread(
+                prepare_image_for_vision,
+                src,
+                dest_jpg,
+                max_edge_px=max_edge_px,
+                jpeg_quality=jpeg_quality,
+            )
         return PreparedMedia(
             source_path=src,
             media_type="image",
@@ -948,12 +994,14 @@ async def prepare_media(
 
     if media_type == "vector":
         if ext == ".svg":
-            out_jpg, _blocked = rasterize_svg_to_vision_jpg(
-                src,
-                dest_jpg,
-                max_edge_px=max_edge_px,
-                jpeg_quality=jpeg_quality,
-            )
+            async with get_light_media_semaphore():
+                out_jpg, _blocked = await asyncio.to_thread(
+                    rasterize_svg_to_vision_jpg,
+                    src,
+                    dest_jpg,
+                    max_edge_px=max_edge_px,
+                    jpeg_quality=jpeg_quality,
+                )
         else:
             out_jpg = await rasterize_eps_ai_to_vision_jpg(
                 src,

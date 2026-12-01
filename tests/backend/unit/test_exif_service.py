@@ -20,6 +20,7 @@ from app.services.exif_service import (
     ExifToolWorker,
     ExifWriteResult,
     build_exiftool_args,
+    build_minimal_video_exiftool_args,
     build_minor_error_retry_args,
     classify_exif_error,
     detect_format_mismatch,
@@ -98,15 +99,24 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
     assert len(eps_headline.split("=", 1)[1]) <= 64
     assert not any("XPComment" in a or "UserComment" in a or "ImageDescription" in a for a in eps_args)
 
-    # 5. MP4/MOV -> QuickTime/XMP video tags honoring keyword_count > 49 (no hardcoded [:49])
+    # 5. MP4/MOV -> QuickTime/ItemList/Keys/XMP/Microsoft tags honoring keyword_count > 49 (zero comma-joined -XMP:Subject/-Keywords)
     many_tags = [f"vtag{i}" for i in range(50)]
     vid_args = build_exiftool_args(
         tmp_path / "clip.mp4",
         ExifMetadata(title="Alpine clip", description="Drone view", keywords=many_tags, keyword_count=50),
     )
-    kw_entry = next(a for a in vid_args if a.startswith("-Keywords=") and len(a) > 10)
-    assert len(kw_entry.split("=", 1)[1].split(",")) == 50
-    assert any(a.startswith("-QuickTime:Title=") and len(a) > 17 for a in vid_args)
+    assert [a.split("+=", 1)[1] for a in vid_args if a.startswith("-XMP-dc:Subject+=")] == many_tags
+    assert [a.split("+=", 1)[1] for a in vid_args if a.startswith("-ItemList:Keywords+=")] == many_tags
+    assert [a.split("+=", 1)[1] for a in vid_args if a.startswith("-Keys:Keywords+=")] == many_tags
+    ms_cat = next(a for a in vid_args if a.startswith("-Microsoft:Category=") and len(a) > 20)
+    assert ms_cat.split("=", 1)[1].split("; ") == many_tags
+    assert "-QuickTime:Title=Alpine clip." in vid_args
+    assert "-ItemList:Title=Alpine clip." in vid_args
+    assert "-Keys:Title=Alpine clip." in vid_args
+    assert "-ItemList:Comment=Drone view" in vid_args
+    assert "-Keys:Description=Drone view" in vid_args
+    assert not any(a.startswith("-Keywords=") and len(a) > len("-Keywords=") for a in vid_args)
+    assert not any(a.startswith("-XMP:Subject=") and len(a) > len("-XMP:Subject=") for a in vid_args)
 
 
 @pytest.mark.asyncio
@@ -592,3 +602,46 @@ async def test_exif_error_classification_for_locked_and_corrupted_targets(
     assert corrupt_res.error_category == "corrupted_container"
     assert "corrupted or unreadable" in (corrupt_res.error or "").lower()
     assert call_count["n"] == 2
+
+
+def test_xmp_iptc_writes_headline_digest_and_clears_legacy_xp_tags(tmp_path: Path) -> None:
+    long_title = "Precision Studio Lighting Setup Across Glass Bottles And Reflective Metallic Surfaces"
+    meta = ExifMetadata(
+        title=long_title,
+        description="Minimalist studio composition on dark brushed stone.",
+        keywords=["studio light", "glass bottle", "commercial"],
+        keyword_count=10,
+    )
+
+    for filename in ("photo.jpg", "scan.tiff"):
+        args = build_exiftool_args(tmp_path / filename, meta)
+        for clear_tag in (
+            "-IPTC:Headline=",
+            "-XMP-photoshop:Headline=",
+            "-EXIF:ImageDescription=",
+            "-EXIF:XPComment=",
+            "-EXIF:XPKeywords=",
+            "-EXIF:XPSubject=",
+            "-EXIF:XPTitle=",
+        ):
+            assert clear_tag in args
+
+        iptc_obj_names = [a for a in args if a.startswith("-IPTC:ObjectName=") and len(a) > 17]
+        assert len(iptc_obj_names) == 1
+        assert len(iptc_obj_names[0].split("=", 1)[1]) <= 64
+        iptc_headlines = [a for a in args if a.startswith("-IPTC:Headline=") and len(a) > 15]
+        assert len(iptc_headlines) == 1
+        assert len(iptc_headlines[0].split("=", 1)[1]) <= 200
+        assert f"-XMP-photoshop:Headline={long_title}." in args
+        assert "-EXIF:ImageDescription=Minimalist studio composition on dark brushed stone." in args
+        assert "-EXIF:XPComment=Minimalist studio composition on dark brushed stone." in args
+        assert args[-3] == "-Photoshop:IPTCDigest=new"
+        assert args[-2] == "--"
+
+    min_vid = build_minimal_video_exiftool_args(tmp_path / "clip.mov", meta.title, meta.description)
+    assert f"-XMP-dc:Title={long_title}." in min_vid
+    assert f"-QuickTime:Title={long_title}." in min_vid
+    assert f"-ItemList:Title={long_title}." in min_vid
+    assert "-XMP-dc:Description=Minimalist studio composition on dark brushed stone." in min_vid
+    assert "-QuickTime:Description=Minimalist studio composition on dark brushed stone." in min_vid
+    assert "-ItemList:Comment=Minimalist studio composition on dark brushed stone." in min_vid

@@ -214,6 +214,7 @@ def emit_log(
     *,
     label: str | None = None,
     dt: datetime | None = None,
+    db_job_id: int | None = None,
 ) -> Path:
     """Write a secret-redacted log line to logs/YYYY-MM-DD/<slug>_<short_id>.log and broadcast."""
     timestamp = _format_local_timestamp(dt)
@@ -232,6 +233,7 @@ def emit_log(
         {
             "type": "log",
             "job_id": job_id,
+            "db_job_id": db_job_id,
             "level": level,
             "timestamp": timestamp,
             "message": clean_msg,

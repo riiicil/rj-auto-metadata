@@ -6,28 +6,29 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI`) — Sub-Phase `5.22` `[COMPLETE]` on `task/electron-vanilla-ui` (Phase 5 complete; Phase TBD deferred pending owner approval)
+- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI`) — Sub-Phase `5.23` `[COMPLETE]` on `task/electron-vanilla-ui` (`5.24`-`5.27` `[PLANNED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 6 suites and verify dev and dist builds` (`9e15464` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.22` commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `34` frontend `node --test`, `153` backend `pytest`, Ruff clean, git tracked-ignored clean) + `.\scripts\build.ps1 -Clean` / `-SkipBackendBundle` + `[CDP_SMOKE_522_DIST_OK]` (`0` console/runtime/CSP errors)
+- **Latest Commit**: *(this commit)* `fix(backend): harden EXIF tags, add bulk asset APIs, speed video thumbs` (`08307b5` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.23` commit
+- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `34` frontend `node --test`, `157` backend `pytest`, Ruff clean, git tracked-ignored clean)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.22` (Addendum 6 test expansion, doc synchronization, `SettingsAutosave.flush()` timer fix, clean production packaging, and packaged CDP verification on `task/electron-vanilla-ui`) is complete and verified:
-- **Sub-Phase 5.21 Audit (`9e15464`)**: Audited all `5.21` deliverables (`Tool | Path | Version | Status | Action` table, 4-state dependency download/disabled `Installed` lock, auto-hiding `#setAutosavePill`, removed `#setViewLiveLogsBtn`/`#logsWsBadge`/`#logsOpenSettingsToolsBtn`, centered `.logs-viewport.is-empty`, normalized level filtering, and `.log-line-level`/`.log-line-message` color hierarchy) against Addendum 6 and ran `.\scripts\check.ps1` (`[CHECK_OK]`). Found zero missing, partial, or non-compliant items.
-- **Test Expansion (`tests/backend/integration/test_phase5_studio_api.py`, `tests/frontend/{pages_and_controls,state_and_bridge}.test.mjs`)**: Added WS `csv_export` 0-platform warning vs multi-platform refresh + disk CSV extension checks, `POST /api/settings/reveal-keys` auth/no-store/unfiltered-disk-logs tests (`153` pytest total), and frontend Workspace banner dismiss/trash Clear, Results `Title length`/`Keywords` sorting, popover/CustomSelect mutual exclusion, active-job inline `Delete Job`, Metadata Editor `exif_timeout` + platform dropdown dirty-gating, Logs `WARN`/`CRITICAL` + search empty state, and `SettingsAutosave.flush()` regression tests (`34` frontend tests total).
-- **`SettingsAutosave.flush()` Bug Fix (`frontend/services/settings_autosave.js`)**: Packaged CDP smoke testing uncovered that calling `flush()` on route transitions (`onBeforeNavigate`) cancelled `_savedResetTimer` even when `_pendingPatch` was empty, leaving `#setAutosavePill` stuck in `Saved` on subsequent routes. Moved `this._clearSavedResetTimer()` after the empty-patch early return so no-op flushes preserve auto-hide.
-- **Doc Sync & Packaged Dist Verification (`DESIGN.md`, `docs/{ARCHITECTURE,ROADMAP}.md`, `dist/`, `releases/`)**: Synchronized Addendum 6 UI/WS specs and marked Phase 5 `[COMPLETE]`, passed `.\scripts\check.ps1` (`[CHECK_OK]`), rebuilt via `.\scripts\build.ps1 -Clean` + `-SkipBackendBundle` (`setup.exe` `104.2 MB`, Portable `96.02 MB`, `releases/v4.0.0-dev.0.zip` `104.21 MB`), and verified live packaged `dist/win-unpacked/RJ Auto Metadata.exe` via CDP (`[CDP_SMOKE_522_DIST_OK]`, `0` console/runtime/CSP errors).
+Sub-Phase `5.23` (Addendum 7 backend foundation, EXIF hardening, async semaphores, 1-pass video thumbnails, `workers` 1-100, bulk APIs, and streamlined `db_job_id` logs on `task/electron-vanilla-ui`) is complete and verified:
+- **Sub-Phase 5.22 Audit (`08307b5`)**: Verified prior Addendum 6 deliverables (`5.17`-`5.22`) against specs and ran `.\scripts\check.ps1` (`[CHECK_OK]`: `153` pytest, `34` frontend tests). Zero missing or broken items found.
+- **EXIF Embedding Hardening (`backend/app/services/exif_service.py`, `docs/references/exiftool_format_matrix.md`)**: Added explicit clear+write for `-IPTC:Headline`, `-XMP-photoshop:Headline`, `-EXIF:ImageDescription`, `-EXIF:XPComment`, stale `-EXIF:XPKeywords`/`XPSubject`/`XPTitle` clearing, and `-Photoshop:IPTCDigest=new` in `xmp_iptc`; removed comma-joined video `-XMP:Subject`/`-Keywords` in `video_quicktime_xmp` and added `-ItemList:*`, `-Keys:*`, and semicolon-joined `-Microsoft:Category`; updated `build_minimal_video_exiftool_args()` and added verified platform x format support matrix in `docs/references/exiftool_format_matrix.md`.
+- **Async Semaphores, 1-Pass Video Thumbs & Concurrency (`media_prep_service.py`, `thumbnail_service.py`, `schemas.py`, `settings.py`, `pipeline_service.py`)**: Added per-event-loop `WeakKeyDictionary` heavy/light semaphores and FFmpeg `-threads 2`, replaced 2-pass video thumbnails with 1-pass `0.500s` (fallback `0.000s`) JPEG extraction capped at 4 concurrent FFmpeg processes, and raised `workers` max from `32` to `100`.
+- **Pagination Limit, Bulk Asset APIs & Streamlined Logs (`api/jobs.py`, `core/logger.py`, `services/queue_service.py`)**: Raised `list_job_items_endpoint` limit (`default=1000, le=5000`) and `list_assets_endpoint` (`le=5000`), added `POST /api/assets/bulk-patch` and `POST /api/assets/bulk-reembed-exif` (reusing one `ExifToolWorker` closed in `finally`), added `db_job_id` to `emit_log` WS events, switched item/CSV/completion log levels to `SUCCESS`/`WARNING`/`ERROR`, and collapsed bulk cancellations into per-item debug log lines + one `WARNING` summary.
+- **Note on Repo Commit Policy Conflict**: `bahan/pre_refactor_audit_report.md` suggests commit subjects exceeding 72 chars (`75`-`80` chars) for `5.23`-`5.26`; this session enforces the strict `<= 72`-char rule from `AGENTS.md` and `docs/GIT_POLICY.md`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Await Owner Review / Merge Authorization**: Phase 5 (`Sub-Phase 5.1`-`5.22`) is complete on `task/electron-vanilla-ui`. Do NOT merge to `dev`/`main`, push to `origin`, or bump `4.0.0` release manifests without explicit owner confirmation.
-2. **Phase TBD (`4.0.0` Release Prep — Deferred)**: When explicitly approved by owner, synchronize `4.0.0` across manifests/docs, refresh `README`/`CHANGELOG`/`CONTRIBUTING`, and prepare `--no-ff` merge to `dev` and tagging on `main`.
+1. **Execute Sub-Phase 5.24**: Implement frontend `pagination.js` (`paginateItems` + `mountPaginationBar`), 4-slot / 400-entry `ThumbnailLoader` + `IntersectionObserver` lazy hydration, Workspace `Workers (1-100)` + neutral dark secondary buttons + disabled Start guard for 0-platform `auto_export_csv` + `<Output Folder>/output_csv` hint removal, and `Logs` page `db_job_id` filter + clean timestamp/message formatting.
+2. **Execute Sub-Phases 5.25–5.27**: Results Gallery redesign & CSV checkbox/bulk-inline edit (`5.25`), Single-Item Modal polish + Multi-Select Bulk Metadata Editor (`5.26`), and Addendum 7 test/doc/build/CDP verification (`5.27`).
 
 ---
 
@@ -44,7 +45,7 @@ Sub-Phase `5.22` (Addendum 6 test expansion, doc synchronization, `SettingsAutos
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `34` frontend tests, `153` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `34` frontend tests, `157` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -55,6 +56,7 @@ Sub-Phase `5.22` (Addendum 6 test expansion, doc synchronization, `SettingsAutos
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
+| 43 | 2026-12-01 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.23`: Verified `5.22` (`08307b5`, `0` findings); hardened `xmp_iptc`/`video_quicktime_xmp` EXIF tags, added per-loop async media semaphores + FFmpeg `-threads 2` + 1-pass video thumbnails, raised `workers` 1-100 & item pagination limit 5000, added `/api/assets/bulk-patch` & `/bulk-reembed-exif`, wired `db_job_id` WS logs & collapsed cancellation logs (`157` pytest, `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.24`: Pagination, lazy thumbnails, Workspace guards, clean Logs view |
 | 42 | 2026-11-30 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.22`: Audited `5.21` (`9e15464`, `0` findings), expanded backend (`153` pytest) & frontend (`34` tests) Addendum 6 suites, caught & fixed `SettingsAutosave.flush()` no-op timer-cancellation bug, synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` + `-SkipBackendBundle`, and verified packaged `RJ Auto Metadata.exe` (`[CDP_SMOKE_522_DIST_OK]`) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
 | 41 | 2026-11-30 | `task/electron-vanilla-ui` | `9e15464` | Sub-Phase `5.21`: Audited `5.20` (`730e621`, `0` findings), reordered Settings External Tools table (`Tool \| Path \| Version \| Status \| Action`), implemented 4-state dependency download lock & disabled `Installed` button, auto-hid `#setAutosavePill` & removed `#setViewLiveLogsBtn`, removed `#logsWsBadge`/`#logsOpenSettingsToolsBtn`, centered `.logs-viewport.is-empty`, sharpened level/message color hierarchy, verified `31` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_521_OK]` | Sub-Phase `5.22`: Expand Addendum 6 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
 | 40 | 2026-11-30 | `task/electron-vanilla-ui` | `730e621` | Sub-Phase `5.20`: Fixed `5.19` `.is-viewport-overlay` CSS anchor/width stretch & doc drift, upgraded `Metadata Editor` modal (~35% preview column, `.platform-meta-pair` cards, `btn--teal` dirty-gated EXIF button, dynamic error banner, auto-hiding `#modalAutosavePill`), refined Results CSV table (`table-layout: fixed` + `<colgroup>`, inline Category/Country `CustomSelect`s, uniform extensionless stems w/ tooltip, hidden `123rf_filename`, removed `Export Directory`), wired reactive `csv_export`/`job_finished` WS refresh, verified `29` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_520_OK]` | Sub-Phase `5.21`: Settings External Tools 4-state download lock & Logs viewer polish |

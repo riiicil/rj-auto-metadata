@@ -47,7 +47,7 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 _VALID_SETTING_KEYS = frozenset(AppSettingsSchema.model_fields.keys())
 _LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "delay": (0, 3600),
-    "workers": (1, 32),
+    "workers": (1, 100),
     "keyword_count": (5, 50),
     "title_min_words": (1, 50),
     "title_max_chars": (20, 300),
