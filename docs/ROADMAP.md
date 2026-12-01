@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), and Addendum 7 (`5.23`-`5.27`) | `[COMPLETE]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), and Addendum 8 (`5.28`-`5.32`) | `[COMPLETE]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -231,9 +231,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Simplify `#resFooterSummary`, clean Gallery List/Grid cards & duplicate `CSV_LEFT_HEADERS` `'filename'`, render reversible live Shutterstock CSV dateline prefix w/ prefix stripping on edit, add MiriCanvas `'Video'` + strict `'Arts'` in `validators.js`, align Single-Item `ASSET DETAILS`, and reorganize `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals.
 - [x] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
 
-#### Sub-Phase 5.32 — `test(ui): expand Addendum 8 suites and verify dev and dist builds` `[PLANNED]`
-- [ ] Audit/expand backend & frontend Addendum 8 suites (including strict zero `"The Arts"` guard), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
-- [ ] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.32 — `test(ui): expand Addendum 8 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Audit/expand backend & frontend Addendum 8 suites (including strict zero `"The Arts"` guard), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
+- [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
 
 ---
 

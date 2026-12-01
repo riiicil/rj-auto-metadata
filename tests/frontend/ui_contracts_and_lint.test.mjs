@@ -265,3 +265,23 @@ test('UI and Electron sources contain zero native emojis and zero hardcoded AI m
     assert.equal(bannedModelsRe.test(content), false, `Hardcoded AI model slug found in ${rel}`);
   }
 });
+
+test('Backend, UI, and Electron application sources contain zero legacy "The Arts" references', () => {
+  const backendAppRoot = path.join(repoRoot, 'backend', 'app');
+  const appFiles = [
+    ...walkFiles(backendAppRoot, new Set(['.py'])),
+    ...walkFiles(frontendRoot, new Set(['.html', '.css', '.js'])),
+    ...walkFiles(electronSrcRoot, new Set(['.ts', '.js']))
+  ];
+  const legacyCategoryRe = /\bThe Arts\b/i;
+
+  for (const file of appFiles) {
+    const rel = path.relative(repoRoot, file);
+    const content = fs.readFileSync(file, 'utf-8');
+    assert.equal(
+      legacyCategoryRe.test(content),
+      false,
+      `Legacy "The Arts" reference found in ${rel}; use canonical Shutterstock "Arts" instead`
+    );
+  }
+});
