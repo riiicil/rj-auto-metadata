@@ -36,6 +36,7 @@ from app.services.csv_service import (
     filter_items_for_platform,
     format_editorial_date_label,
     format_shutterstock_editorial_description,
+    mark_job_csvs_dirty,
     resolve_csv_output_dir,
     strip_shutterstock_editorial_prefix,
 )
@@ -178,13 +179,14 @@ def test_six_platform_csv_schemas_quoting_sanitizers_and_limits(tmp_path: Path) 
     assert rf_rows[1][4] == "US"
     assert len(rf_rows) == 3
 
-    # 4. Vecteezy (exact 5 columns without Id, colon -> ' -', standalone 'vector'/'vectors' stripped)
+    # 4. Vecteezy (physical 6 columns including empty Id, colon -> ' -', standalone 'vector'/'vectors' stripped)
     vz_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["vecteezy"])
-    assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License"]
-    assert len(vz_rows[1]) == 5
+    assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License", "Id"]
+    assert len(vz_rows[1]) == 6
     assert vz_rows[1][0] == 'sunset, "golden" (1).jpg'
     assert vz_rows[1][1] == "Sunset - Golden Valley Overlook."
     assert vz_rows[1][4] == "pro"
+    assert vz_rows[1][5] == ""
     vz_tags_1 = [t.strip() for t in vz_rows[1][3].split(",")]
     assert "vector" not in vz_tags_1
     assert "vectorized" in vz_tags_1
@@ -314,7 +316,7 @@ def test_platform_meta_overrides_and_miricanvas_content_type_detection(tmp_path:
     assert rf_rows[2][4] == "ID"
 
     vz_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["vecteezy"])
-    assert [r[4] for r in vz_rows[1:]] == ["editorial", "free", "pro", "pro"]
+    assert [r[4:] for r in vz_rows[1:]] == [["editorial", ""], ["free", ""], ["pro", ""], ["pro", ""]]
 
     dp_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["depositphotos"])
     assert dp_rows[1][3:] == ["yes", "yes"]
@@ -475,7 +477,7 @@ def test_export_job_csvs_from_sqlite_and_surface_permission_error(
             rf_rows = _read_csv(export_dir / PLATFORM_FILENAMES["123rf"])
             assert rf_rows[1][4] == "DE"
             vz_rows = _read_csv(export_dir / PLATFORM_FILENAMES["vecteezy"])
-            assert vz_rows[1][4] == "free"
+            assert vz_rows[1][4:] == ["free", ""]
             mc_rows = _read_csv(export_dir / PLATFORM_FILENAMES["miricanvas"])
             assert mc_rows[1][4:] == ["Standard", "Photo"]
 
@@ -579,7 +581,7 @@ def test_shutterstock_editorial_dateline_formatting_and_miri_video_csv(tmp_path:
     # Other platforms never receive Shutterstock's dateline prefix
     vz_rows = _read_csv(out_dir / PLATFORM_FILENAMES["vecteezy"])
     assert vz_rows[1][2] == "Passengers entering modern metro train during rush hour."
-    assert vz_rows[1][4] == "editorial"
+    assert vz_rows[1][4:] == ["editorial", ""]
 
     dp_rows = _read_csv(out_dir / PLATFORM_FILENAMES["depositphotos"])
     assert dp_rows[1][1] == "Passengers entering modern metro train during rush hour."
@@ -587,3 +589,39 @@ def test_shutterstock_editorial_dateline_formatting_and_miri_video_csv(tmp_path:
 
     mc_rows = _read_csv(out_dir / PLATFORM_FILENAMES["miricanvas"])
     assert mc_rows[1][5] == "Video"
+
+
+def test_mark_job_csvs_dirty_targeted_vs_all_and_empty(tmp_path: Path) -> None:
+    out_dir = tmp_path / "dirty_scope"
+    csv_dir = out_dir / DEFAULT_CSV_SUBDIR
+    csv_dir.mkdir(parents=True, exist_ok=True)
+    for plat in ("adobe_stock", "shutterstock", "miricanvas"):
+        (csv_dir / PLATFORM_FILENAMES[plat]).write_text("col\nval\n", encoding="utf-8")
+
+    initial_state = {
+        "adobe_stock": {"exported_at": "2026-12-02T00:00:00Z", "needs_reexport": False},
+        "shutterstock": {"exported_at": "2026-12-02T00:00:00Z", "needs_reexport": False},
+    }
+    job = Job(
+        job_uid="dirty-scope-job",
+        output_dir=str(out_dir),
+        csv_export_state_json=json.dumps(initial_state),
+    )
+
+    # Empty collection -> no-op, nothing marked dirty
+    assert mark_job_csvs_dirty(job, platforms=[]) is False
+    assert json.loads(job.csv_export_state_json) == initial_state
+
+    # Targeting miricanvas + non-exported vecteezy -> only on-disk miricanvas marked dirty
+    assert mark_job_csvs_dirty(job, platforms=["miricanvas", "vecteezy"]) is True
+    state_after_mc = json.loads(job.csv_export_state_json)
+    assert state_after_mc["miricanvas"]["needs_reexport"] is True
+    assert state_after_mc["adobe_stock"]["needs_reexport"] is False
+    assert state_after_mc["shutterstock"]["needs_reexport"] is False
+    assert "vecteezy" not in state_after_mc
+
+    # Passing platforms=None -> marks remaining exported platforms dirty
+    assert mark_job_csvs_dirty(job, platforms=None) is True
+    state_all = json.loads(job.csv_export_state_json)
+    assert state_all["adobe_stock"]["needs_reexport"] is True
+    assert state_all["shutterstock"]["needs_reexport"] is True

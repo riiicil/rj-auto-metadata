@@ -461,6 +461,7 @@ def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
                 "Description",
                 "Keywords",
                 "License",
+                "Id",
             ]
             assert ".mp4" in plats_by_id["depositphotos"]["supported_extensions"]
 

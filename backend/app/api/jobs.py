@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from copy import deepcopy
 from pathlib import Path
 from typing import Annotated, Any
@@ -53,9 +54,15 @@ from app.services.category_service import (
     normalize_adobe_stock_ai_category,
     normalize_shutterstock_ai_category,
 )
-from app.services.csv_service import mark_job_csvs_dirty
+from app.services.csv_service import (
+    SUPPORTED_PLATFORMS,
+    is_extension_supported_for_platform,
+    mark_job_csvs_dirty,
+    resolve_platform_meta_owner_and_value,
+)
 from app.services.dependency_service import get_tool_path
 from app.services.exif_service import ExifMetadata, ExifStatus, ExifToolWorker, embed_metadata
+from app.services.media_prep_service import VECTOR_EXTENSIONS
 from app.services.pipeline_service import build_pipeline_config
 from app.services.queue_service import (
     JobConflictError,
@@ -240,27 +247,65 @@ def _split_keyword_tokens(raw_value: list[str] | str) -> list[str]:
     return tokens
 
 
+def _get_item_extension_for_csv(item: JobItem) -> str:
+    target_name = Path(item.output_path).name if item.output_path else item.filename
+    ext = Path(str(target_name or "")).suffix.lower()
+    if ext:
+        return ext
+    raw_ext = str(item.extension or "").strip().lower()
+    if not raw_ext:
+        return ""
+    return raw_ext if raw_ext.startswith(".") else f".{raw_ext}"
+
+
+def _platforms_supporting_item(item: JobItem, candidates: Iterable[str]) -> set[str]:
+    ext = _get_item_extension_for_csv(item)
+    return {plat for plat in candidates if is_extension_supported_for_platform(plat, ext)}
+
+
 def _mutate_item_fields(
     item: JobItem,
     payload: JobItemPatchRequest | BulkPatchPayload,
-) -> bool:
-    """Apply partial metadata fields onto ``item`` while leaving ``None`` fields untouched."""
+    *,
+    default_country_123rf: str = "ID",
+) -> tuple[bool, set[str]]:
+    """Apply partial metadata fields onto ``item`` and return ``(changed, affected_platforms)``."""
     metadata_changed = False
+    raw_affected_platforms: set[str] = set()
+
     if payload.title is not None:
-        item.title = sanitize_title(
+        prev_title_norm = sanitize_title(
+            item.title or "",
+            max_chars=200,
+            keep_colon=True,
+            ensure_trailing_period=False,
+        )
+        next_title = sanitize_title(
             payload.title,
             max_chars=200,
             keep_colon=True,
             ensure_trailing_period=False,
         )
-        metadata_changed = True
+        if next_title != prev_title_norm:
+            item.title = next_title
+            metadata_changed = True
+            raw_affected_platforms.update({"adobe_stock", "vecteezy", "miricanvas"})
+
     if payload.description is not None:
-        item.description = sanitize_description(
+        prev_desc_norm = sanitize_description(
+            item.description or "",
+            max_chars=250,
+            ensure_trailing_period=False,
+        )
+        next_desc = sanitize_description(
             payload.description,
             max_chars=250,
             ensure_trailing_period=False,
         )
-        metadata_changed = True
+        if next_desc != prev_desc_norm:
+            item.description = next_desc
+            metadata_changed = True
+            raw_affected_platforms.update({"shutterstock", "123rf", "vecteezy", "depositphotos"})
 
     replace_kws = getattr(payload, "replace_keywords", None)
     direct_kws = getattr(payload, "keywords", None)
@@ -273,65 +318,115 @@ def _mutate_item_fields(
         or remove_kws is not None
         or add_kws is not None
     ):
+        prev_kws = _decode_keywords(item.keywords_json)
         kws_changed = False
         if replace_kws is not None:
             current_kws = sanitize_keywords(replace_kws, target_count=50, platform="default")
-            kws_changed = True
+            kws_changed = current_kws != prev_kws
         elif direct_kws is not None:
             current_kws = sanitize_keywords(direct_kws, target_count=50, platform="default")
-            kws_changed = True
+            kws_changed = current_kws != prev_kws
         else:
-            current_kws = _decode_keywords(item.keywords_json)
+            current_kws = list(prev_kws)
 
         if remove_kws is not None:
             remove_set = {tok.casefold() for tok in _split_keyword_tokens(remove_kws)}
             if remove_set:
                 filtered = [kw for kw in current_kws if kw.strip().casefold() not in remove_set]
-                if len(filtered) != len(current_kws):
+                if filtered != current_kws:
                     current_kws = filtered
-                    kws_changed = True
+                    kws_changed = current_kws != prev_kws
 
         if add_kws is not None:
             add_tokens = _split_keyword_tokens(add_kws)
             if add_tokens:
-                current_kws = sanitize_keywords(
+                next_kws = sanitize_keywords(
                     [*current_kws, *add_tokens],
                     target_count=50,
                     platform="default",
                 )
-                kws_changed = True
+                if next_kws != current_kws:
+                    current_kws = next_kws
+                    kws_changed = current_kws != prev_kws
 
-        if kws_changed:
+        if kws_changed and current_kws != prev_kws:
             item.keywords_json = json.dumps(current_kws)
             metadata_changed = True
+            raw_affected_platforms.update(SUPPORTED_PLATFORMS)
 
     if payload.adobe_category_id is not None:
         raw_as = payload.adobe_category_id.strip()
-        item.adobe_category_id = normalize_adobe_stock_ai_category(raw_as) or raw_as if raw_as else ""
-        metadata_changed = True
+        next_as = normalize_adobe_stock_ai_category(raw_as) or raw_as if raw_as else ""
+        prev_as_raw = str(item.adobe_category_id or "").strip()
+        prev_as_norm = (
+            normalize_adobe_stock_ai_category(prev_as_raw) or prev_as_raw if prev_as_raw else ""
+        )
+        if next_as != prev_as_raw:
+            item.adobe_category_id = next_as
+            metadata_changed = True
+        if next_as != prev_as_norm:
+            raw_affected_platforms.add("adobe_stock")
+
     if payload.shutterstock_category is not None:
         raw_ss = payload.shutterstock_category.strip()
         is_video = item.media_type == "video"
-        item.shutterstock_category = (
+        next_ss = (
             (normalize_shutterstock_ai_category(raw_ss, is_video=is_video) or raw_ss)
             if raw_ss
             else ""
         )
-        metadata_changed = True
+        prev_ss_raw = str(item.shutterstock_category or "").strip()
+        prev_ss_norm = (
+            (normalize_shutterstock_ai_category(prev_ss_raw, is_video=is_video) or prev_ss_raw)
+            if prev_ss_raw
+            else ""
+        )
+        if next_ss != prev_ss_raw:
+            item.shutterstock_category = next_ss
+            metadata_changed = True
+        if next_ss != prev_ss_norm:
+            raw_affected_platforms.add("shutterstock")
+
     if payload.platform_meta is not None:
-        current_meta = _decode_platform_meta(getattr(item, "platform_meta_json", "{}"))
+        prev_meta = _decode_platform_meta(getattr(item, "platform_meta_json", "{}"))
+        current_meta = dict(prev_meta)
+        touched_keys: list[str] = []
         for meta_key, meta_val in payload.platform_meta.items():
             clean_key = str(meta_key or "").strip()
             if not clean_key:
                 continue
+            touched_keys.append(clean_key)
             if meta_val is None:
                 current_meta.pop(clean_key, None)
             else:
                 current_meta[clean_key] = str(meta_val).strip()
-        item.platform_meta_json = json.dumps(current_meta)
-        metadata_changed = True
 
-    return metadata_changed
+        ext = _get_item_extension_for_csv(item)
+        is_vector = item.media_type == "vector" or ext in VECTOR_EXTENSIONS
+        for clean_key in touched_keys:
+            owners, prev_eff = resolve_platform_meta_owner_and_value(
+                prev_meta,
+                clean_key,
+                extension=ext,
+                is_vector=is_vector,
+                default_country_123rf=default_country_123rf,
+            )
+            _, next_eff = resolve_platform_meta_owner_and_value(
+                current_meta,
+                clean_key,
+                extension=ext,
+                is_vector=is_vector,
+                default_country_123rf=default_country_123rf,
+            )
+            if next_eff != prev_eff:
+                raw_affected_platforms.update(owners)
+
+        if current_meta != prev_meta:
+            item.platform_meta_json = json.dumps(current_meta)
+            metadata_changed = True
+
+    affected_platforms = _platforms_supporting_item(item, raw_affected_platforms)
+    return metadata_changed, affected_platforms
 
 
 def _apply_item_patch(
@@ -346,10 +441,20 @@ def _apply_item_patch(
             detail="Cannot edit asset metadata while its job is running or stopping.",
         )
 
-    metadata_changed = _mutate_item_fields(item, payload)
+    settings = load_merged_settings(db, decrypt=False)
+    default_country = str(settings.get("country_123rf") or "ID").strip().upper() or "ID"
+    _metadata_changed, affected_platforms = _mutate_item_fields(
+        item,
+        payload,
+        default_country_123rf=default_country,
+    )
     item.updated_at = utc_now()
     db.add(item)
-    if parent_job is not None and metadata_changed and mark_job_csvs_dirty(parent_job):
+    if (
+        parent_job is not None
+        and affected_platforms
+        and mark_job_csvs_dirty(parent_job, platforms=affected_platforms)
+    ):
         parent_job.updated_at = utc_now()
         db.add(parent_job)
     db.commit()
@@ -899,9 +1004,13 @@ def bulk_delete_assets_endpoint(
     )
 
     deleted_ids: list[int] = []
+    affected_by_job: dict[int, set[str]] = {}
     for iid in dedup_ids:
         item = items_by_id.get(iid)
         if item is not None:
+            affected_by_job.setdefault(item.job_id, set()).update(
+                _platforms_supporting_item(item, SUPPORTED_PLATFORMS)
+            )
             db.delete(item)
             deleted_ids.append(iid)
 
@@ -919,7 +1028,9 @@ def bulk_delete_assets_endpoint(
                 interrupted=(prev_job.status == JobStatus.INTERRUPTED),
             )
             if recomputed is not None:
-                mark_job_csvs_dirty(recomputed)
+                affected_plats = affected_by_job.get(jid)
+                if affected_plats:
+                    mark_job_csvs_dirty(recomputed, platforms=affected_plats)
                 db.add(recomputed)
         db.commit()
         for jid in touched_job_ids:
@@ -948,25 +1059,32 @@ def bulk_patch_assets_endpoint(
         empty_detail="At least one asset item_id is required for bulk metadata editing.",
     )
 
+    settings = load_merged_settings(db, decrypt=False)
+    default_country = str(settings.get("country_123rf") or "ID").strip().upper() or "ID"
     now = utc_now()
     updated_items: list[JobItem] = []
-    dirty_jobs: set[int] = set()
+    dirty_platforms_by_job: dict[int, set[str]] = {}
     for iid in dedup_ids:
         item = items_by_id.get(iid)
         if item is None:
             continue
-        changed = _mutate_item_fields(item, payload.patch)
+        _changed, affected_plats = _mutate_item_fields(
+            item,
+            payload.patch,
+            default_country_123rf=default_country,
+        )
         item.updated_at = now
         db.add(item)
         updated_items.append(item)
-        if changed:
-            dirty_jobs.add(item.job_id)
+        if affected_plats:
+            dirty_platforms_by_job.setdefault(item.job_id, set()).update(affected_plats)
 
     for jid in touched_job_ids:
-        if jid not in dirty_jobs:
+        affected_plats = dirty_platforms_by_job.get(jid)
+        if not affected_plats:
             continue
         parent_job = parent_jobs.get(jid)
-        if parent_job is not None and mark_job_csvs_dirty(parent_job):
+        if parent_job is not None and mark_job_csvs_dirty(parent_job, platforms=affected_plats):
             parent_job.updated_at = now
             db.add(parent_job)
 
@@ -1123,6 +1241,7 @@ def delete_asset_endpoint(
     job_id = item.job_id
     parent_job = db.get(Job, job_id)
     _assert_job_not_active_for_asset_edit(get_queue_service(), job_id, parent_job, action="delete asset")
+    affected_platforms = _platforms_supporting_item(item, SUPPORTED_PLATFORMS)
 
     db.delete(item)
     db.flush()
@@ -1136,7 +1255,8 @@ def delete_asset_endpoint(
             interrupted=(parent_job.status == JobStatus.INTERRUPTED),
         )
         if recomputed is not None:
-            mark_job_csvs_dirty(recomputed)
+            if affected_platforms:
+                mark_job_csvs_dirty(recomputed, platforms=affected_platforms)
             db.add(recomputed)
     db.commit()
 

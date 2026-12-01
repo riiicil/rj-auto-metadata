@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), and Addendum 8 (`5.28`-`5.32`) | `[COMPLETE]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), and Addendum 9 (`5.33`-`5.35`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -234,6 +234,22 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 #### Sub-Phase 5.32 — `test(ui): expand Addendum 8 suites and verify dev and dist builds` `[COMPLETE]`
 - [x] Audit/expand backend & frontend Addendum 8 suites (including strict zero `"The Arts"` guard), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
 - [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.33 — `fix(core): restore Vecteezy Id, targeted CSV stale, and log redaction` `[COMPLETE]`
+- [x] Restore physical `vecteezy_export.csv` to 6 columns (`["Filename", "Title", "Description", "Keywords", "License", "Id"]` writing `""` for `Id`, while keeping in-app Results CSV preview at 5 data columns) and update `docs/references/platform_csv_schemas.md`.
+- [x] Parameterize `mark_job_csvs_dirty(job, platforms=...)` in `csv_service.py` and compute exact value-diff `affected_platforms` filtered by `is_extension_supported_for_platform()` across `_mutate_item_fields()`, `_apply_item_patch()`, `bulk_patch_assets_endpoint()`, `delete_asset_endpoint()`, and `bulk_delete_assets_endpoint()`.
+- [x] Sanitize/redact `?token=`, `Bearer`, and `X-Bridge-Token` values inside `redactBridgeLogText()`, `appendDailyDebugLog()`, and `attachBridgeLogging()` in `electron/src/main.ts`, and deduplicate redundant Python stdlib stdout forwarding to `app_debug.log` while keeping genuine tracebacks.
+- [x] Gate: Electron `typecheck` & `build`, `preload_contract.test.mjs`, `pytest tests/backend/` (`163 passed`), and Ruff lint clean + inline docs updated & committed.
+
+#### Sub-Phase 5.34 — `fix(ui): stop Workspace batch flicker and polish Results CSV layout` `[PLANNED]`
+- [ ] Separate structural render vs in-place row patching in `frontend/pages/workspace.js` (`renderQueueStage`) so live `pipeline_step` transitions patch status badges/paths/glow without tearing down thumbnails or resetting `.row-border-glow`.
+- [ ] Clean up Results -> CSV topbar/sidebar/footer (`frontend/pages/results.js`, `frontend/styles/pages.css`: remove `#resCsvItemCount`, `[data-reveal-csv]`, footer `N stale CSV`, update hint copy, widen sidebar to `360px`, and build 3-line non-truncated `.platform-toggle-card` cards).
+- [ ] Left-align and tighten CSV inline dropdown columns (`Category`, `Categories`, `country`, `contentType`) and rebalance `getPlatformColWidths()` so Shutterstock `Editorial`, `Mature content`, and `illustration` headers render unclipped.
+- [ ] Gate: `.\scripts\check.ps1` exits 0 and live isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.35 — `test(ui): expand Addendum 9 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Expand/audit Addendum 9 backend & frontend test coverage, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
+- [ ] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors and zero unredacted tokens in `app_debug.log` + inline docs updated & committed.
 
 ---
 

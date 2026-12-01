@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -57,7 +57,7 @@ PLATFORM_HEADERS: dict[str, list[str]] = {
         "illustration",
     ],
     "123rf": ["oldfilename", "123rf_filename", "description", "keywords", "country"],
-    "vecteezy": ["Filename", "Title", "Description", "Keywords", "License"],
+    "vecteezy": ["Filename", "Title", "Description", "Keywords", "License", "Id"],
     "depositphotos": ["Filename", "description", "Keywords", "Nudity", "Editorial"],
     "miricanvas": ["fileName", "uniqueId", "elementName", "keywords", "tier", "contentType"],
 }
@@ -276,12 +276,25 @@ def mark_job_csvs_exported(
     job.csv_export_state_json = json.dumps(state)
 
 
-def mark_job_csvs_dirty(job: Job) -> bool:
+def mark_job_csvs_dirty(job: Job, platforms: Collection[str] | None = None) -> bool:
     """Mark previously exported platform CSVs as ``needs_reexport`` without touching disk files."""
+    if platforms is not None:
+        target_platforms = {
+            str(plat or "").strip().lower()
+            for plat in platforms
+            if str(plat or "").strip().lower() in PLATFORM_FILENAMES
+        }
+        if not target_platforms:
+            return False
+    else:
+        target_platforms = set(SUPPORTED_PLATFORMS)
+
     state = parse_csv_export_state(getattr(job, "csv_export_state_json", "{}"))
     changed = False
 
     for plat, entry in list(state.items()):
+        if plat not in target_platforms:
+            continue
         if not entry.get("needs_reexport"):
             entry["needs_reexport"] = True
             state[plat] = entry
@@ -297,6 +310,8 @@ def mark_job_csvs_dirty(job: Job) -> bool:
             if not out_root.is_dir():
                 continue
             for plat in SUPPORTED_PLATFORMS:
+                if plat not in target_platforms:
+                    continue
                 fpath = out_root / PLATFORM_FILENAMES[plat]
                 if fpath.is_file():
                     prev = state.get(plat) or {}
@@ -367,6 +382,141 @@ def _get_meta_value(meta: dict[str, str], *keys: str) -> str | None:
         if key.lower() in lowered_map:
             return lowered_map[key.lower()]
     return None
+
+
+_META_ALIAS_TO_CANONICAL: dict[str, str] = {
+    "adobe_releases": "adobe_releases",
+    "releases_adobe_stock": "adobe_releases",
+    "adobe_stock_releases": "adobe_releases",
+    "releases": "adobe_releases",
+    "shutterstock_editorial": "shutterstock_editorial",
+    "editorial_shutterstock": "shutterstock_editorial",
+    "shutterstock_editorial_location": "shutterstock_editorial_location",
+    "editorial_location": "shutterstock_editorial_location",
+    "shutterstock_editorial_date": "shutterstock_editorial_date",
+    "editorial_date": "shutterstock_editorial_date",
+    "shutterstock_mature": "shutterstock_mature",
+    "shutterstock_mature_content": "shutterstock_mature",
+    "mature_content_shutterstock": "shutterstock_mature",
+    "mature_shutterstock": "shutterstock_mature",
+    "shutterstock_illustration": "shutterstock_illustration",
+    "illustration_shutterstock": "shutterstock_illustration",
+    "country_123rf": "country_123rf",
+    "123rf_country": "country_123rf",
+    "vecteezy_license": "vecteezy_license",
+    "license_vecteezy": "vecteezy_license",
+    "depositphotos_nudity": "depositphotos_nudity",
+    "nudity_depositphotos": "depositphotos_nudity",
+    "depositphotos_editorial": "depositphotos_editorial",
+    "editorial_depositphotos": "depositphotos_editorial",
+    "miricanvas_tier": "miricanvas_tier",
+    "tier_miricanvas": "miricanvas_tier",
+    "miricanvas_content_type": "miricanvas_content_type",
+    "content_type_miricanvas": "miricanvas_content_type",
+    "miricanvas_contenttype": "miricanvas_content_type",
+}
+
+_CANONICAL_META_PLATFORM: dict[str, str] = {
+    "adobe_releases": "adobe_stock",
+    "shutterstock_editorial": "shutterstock",
+    "shutterstock_editorial_location": "shutterstock",
+    "shutterstock_editorial_date": "shutterstock",
+    "shutterstock_mature": "shutterstock",
+    "shutterstock_illustration": "shutterstock",
+    "country_123rf": "123rf",
+    "vecteezy_license": "vecteezy",
+    "depositphotos_nudity": "depositphotos",
+    "depositphotos_editorial": "depositphotos",
+    "miricanvas_tier": "miricanvas",
+    "miricanvas_content_type": "miricanvas",
+}
+
+_PLATFORM_META_AFFINITY_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("adobe_stock", ("adobe_", "_adobe", "_adobe_stock")),
+    ("shutterstock", ("shutterstock_", "_shutterstock")),
+    ("123rf", ("123rf_", "_123rf")),
+    ("vecteezy", ("vecteezy_", "_vecteezy")),
+    ("depositphotos", ("depositphotos_", "_depositphotos")),
+    ("miricanvas", ("miricanvas_", "_miricanvas")),
+)
+
+
+def resolve_platform_meta_owner_and_value(
+    meta: dict[str, str],
+    meta_key: str,
+    *,
+    extension: str = "",
+    is_vector: bool = False,
+    default_country_123rf: str = "ID",
+) -> tuple[set[str], Any]:
+    """Return owning platforms and canonical normalized CSV value for ``meta_key``."""
+    clean_key = str(meta_key or "").strip()
+    lowered = clean_key.lower()
+    canonical = _META_ALIAS_TO_CANONICAL.get(lowered)
+
+    if canonical is None:
+        for plat_id, markers in _PLATFORM_META_AFFINITY_PATTERNS:
+            if any(lowered.startswith(m) or lowered.endswith(m) for m in markers):
+                return {plat_id}, meta.get(clean_key)
+        return set(SUPPORTED_PLATFORMS), meta.get(clean_key)
+
+    owner = {_CANONICAL_META_PLATFORM[canonical]}
+    ext = str(extension or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
+
+    if canonical == "adobe_releases":
+        raw = _get_meta_value(
+            meta, "adobe_releases", "releases_adobe_stock", "adobe_stock_releases", "releases"
+        )
+        return owner, sanitize_csv_field(raw or "")
+    if canonical == "shutterstock_editorial":
+        raw = _get_meta_value(meta, "shutterstock_editorial", "editorial_shutterstock")
+        return owner, _normalize_yes_no(raw, default="no")
+    if canonical == "shutterstock_editorial_location":
+        raw = _get_meta_value(meta, "shutterstock_editorial_location", "editorial_location")
+        return owner, sanitize_csv_field(raw or "")
+    if canonical == "shutterstock_editorial_date":
+        raw = _get_meta_value(meta, "shutterstock_editorial_date", "editorial_date")
+        return owner, str(raw or "").strip()
+    if canonical == "shutterstock_mature":
+        raw = _get_meta_value(
+            meta,
+            "shutterstock_mature",
+            "shutterstock_mature_content",
+            "mature_content_shutterstock",
+            "mature_shutterstock",
+        )
+        return owner, _normalize_yes_no(raw, default="no")
+    if canonical == "shutterstock_illustration":
+        raw = _get_meta_value(meta, "shutterstock_illustration", "illustration_shutterstock")
+        default_ill = "yes" if (is_vector or ext in VECTOR_EXTENSIONS) else "no"
+        return owner, _normalize_yes_no(raw, default=default_ill)
+    if canonical == "country_123rf":
+        raw = _get_meta_value(meta, "country_123rf", "123rf_country")
+        return owner, str(raw or default_country_123rf or "ID").strip().upper() or "ID"
+    if canonical == "vecteezy_license":
+        raw = _get_meta_value(meta, "vecteezy_license", "license_vecteezy")
+        return owner, _normalize_vecteezy_license(raw)
+    if canonical == "depositphotos_nudity":
+        raw = _get_meta_value(meta, "depositphotos_nudity", "nudity_depositphotos")
+        return owner, _normalize_yes_no(raw, default="no")
+    if canonical == "depositphotos_editorial":
+        raw = _get_meta_value(meta, "depositphotos_editorial", "editorial_depositphotos")
+        return owner, _normalize_yes_no(raw, default="no")
+    if canonical == "miricanvas_tier":
+        raw = _get_meta_value(meta, "miricanvas_tier", "tier_miricanvas")
+        return owner, _normalize_miricanvas_tier(raw)
+    if canonical == "miricanvas_content_type":
+        raw = _get_meta_value(
+            meta,
+            "miricanvas_content_type",
+            "content_type_miricanvas",
+            "miricanvas_contenttype",
+        )
+        return owner, _normalize_miricanvas_content_type(raw, ext)
+
+    return set(SUPPORTED_PLATFORMS), meta.get(clean_key)
 
 
 def _normalize_yes_no(value: str | None, *, default: str = "no") -> str:
@@ -670,7 +820,7 @@ def _build_platform_row(
         license_val = _normalize_vecteezy_license(
             _get_meta_value(meta, "vecteezy_license", "license_vecteezy")
         )
-        return [clean_filename, vz_title, desc_200, ", ".join(vz_tags), license_val]
+        return [clean_filename, vz_title, desc_200, ", ".join(vz_tags), license_val, ""]
 
     if platform == "depositphotos":
         dp_tags = sanitize_keywords(

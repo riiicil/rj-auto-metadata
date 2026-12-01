@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const preloadPath = path.join(repoRoot, 'electron', 'src', 'preload.ts');
@@ -77,4 +79,64 @@ test('electron main process supports all expanded Addendum 5 media extensions', 
     );
   }
   assert.match(mainSrc, /export function buildFileDialogFilters/);
+});
+
+test('electron bridge logging redacts query tokens, bearer headers, and deduplicates python stdlib stdout', () => {
+  const require = createRequire(import.meta.url);
+  const builtMainPath = path.join(repoRoot, 'electron', 'dist', 'main.js');
+  assert.ok(fs.existsSync(builtMainPath), 'Expected compiled electron/dist/main.js for logging contract test');
+
+  const prevLogsDir = process.env.RJ_LOGS_DIR;
+  const tempLogsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rjam_electron_log_'));
+  process.env.RJ_LOGS_DIR = tempLogsDir;
+
+  try {
+    const mainMod = require(builtMainPath);
+    const activeToken = mainMod.getBridgeToken();
+
+    const redacted = mainMod.redactBridgeLogText(
+      `127.0.0.1:61634 - "WebSocket /ws/jobs?token=${activeToken}&foo=1" [accepted]\n` +
+        'Authorization: Bearer secret-bearer-12345\n' +
+        `X-Bridge-Token: ${activeToken}`
+    );
+    assert.equal(redacted.includes(activeToken), false);
+    assert.equal(redacted.includes('secret-bearer-12345'), false);
+    assert.match(redacted, /\/ws\/jobs\?token=\[REDACTED\]&foo=1/);
+    assert.match(redacted, /Authorization: Bearer \[REDACTED\]/);
+    assert.match(redacted, /X-Bridge-Token: \[REDACTED\]/);
+
+    const filterState = { mode: 'normal' };
+    const filtered = mainMod.filterBridgeStdoutForDebugLog(
+      [
+        '2026-12-01 09:26:34,923 [INFO] uvicorn.error: 127.0.0.1:61634 - "WebSocket /ws/jobs?token=[REDACTED]" [accepted]',
+        '2026-12-01 09:28:08,489 [ERROR] asyncio: Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)',
+        'Traceback (most recent call last):',
+        '  File "proactor_events.py", line 165, in _call_connection_lost',
+        'ConnectionResetError: [WinError 10054]',
+        'Traceback (most recent call last):',
+        '  File "bootstrap.py", line 12, in <module>',
+        'RuntimeError: Genuine pre-logging crash'
+      ].join('\n'),
+      filterState
+    );
+    assert.equal(filtered.includes('uvicorn.error'), false);
+    assert.equal(filtered.includes('_ProactorBasePipeTransport'), false);
+    assert.match(filtered, /RuntimeError: Genuine pre-logging crash/);
+
+    mainMod.appendDailyDebugLog(
+      'bridge:stdout',
+      `Startup probe /ws/jobs?token=${activeToken} ready`
+    );
+    const dayFolder = mainMod.getDailyDateFolder();
+    const logContent = fs.readFileSync(path.join(tempLogsDir, dayFolder, 'app_debug.log'), 'utf-8');
+    assert.equal(logContent.includes(activeToken), false);
+    assert.match(logContent, /\/ws\/jobs\?token=\[REDACTED\]/);
+  } finally {
+    if (prevLogsDir === undefined) {
+      delete process.env.RJ_LOGS_DIR;
+    } else {
+      process.env.RJ_LOGS_DIR = prevLogsDir;
+    }
+    fs.rmSync(tempLogsDir, { recursive: true, force: true });
+  }
 });

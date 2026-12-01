@@ -6,26 +6,27 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 Complete (`Sub-Phase 5.32` `[COMPLETE]`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.33` `[COMPLETE]`; `5.34`-`5.35` `[PLANNED]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 8 suites and verify dev and dist builds` (`389b206` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.32` commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `43` frontend `node --test`, `161` backend `pytest`, Ruff clean, git tracked-ignored clean) + `.\scripts\build.ps1 -Clean` exited `0` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `releases/v4.0.0-dev.0.zip`) + `[CDP_SMOKE_532_DIST_OK]` (`0` console/runtime/CSP errors)
+- **Latest Commit**: *(this commit)* `fix(core): restore Vecteezy Id, targeted CSV stale, and log redaction` (`51ea581` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.33` commit
+- **Build / Test State**: Electron `typecheck` & `build` exited `0`, `preload_contract.test.mjs` (`4` passed), `pytest tests/backend/` (`163` passed), Ruff lint (`All checks passed!`)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Phase 5 (`5.1`-`5.32` incl. Addendum 4, 5, 6, 7, and 8 on `task/electron-vanilla-ui`) is complete and verified across unit/integration tests and clean packaged `dist/` builds:
-- **Test & Source Guard Completion (`tests/frontend/ui_contracts_and_lint.test.mjs`)**: Added strict zero `"The Arts"` guard scanning all `.py`, `.html`, `.css`, `.js`, `.ts` files under `backend/app/`, `frontend/`, and `electron/src/`, verifying Addendum 8 `#1`-`#20` coverage across `43` frontend `node --test` suites and `161` backend `pytest` suites.
-- **Documentation Sync**: Synchronized `DESIGN.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, and `docs/HANDOFF.md` with Addendum 8 (`5.28`-`5.32` `[COMPLETE]`, Phase TBD `[DEFERRED]`).
-- **Clean Packaging & Packaged Binary Verification**: Rebuilt from scratch via `.\scripts\build.ps1 -Clean` and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke (`[CDP_SMOKE_532_DIST_OK]`, `errors: 0`).
+Addendum 9 (`Sub-Phase 5.33` of `5.33`-`5.35` on `task/electron-vanilla-ui`) backend & Electron fixes are complete and verified:
+- **Vecteezy Physical 6-Column CSV (`backend/app/services/csv_service.py`, `docs/references/platform_csv_schemas.md`)**: Restored `"Id"` as the 6th column in `PLATFORM_HEADERS["vecteezy"]` (`""` value) while keeping `Results -> CSV` UI preview at 5 data columns.
+- **Targeted Per-Platform CSV Stale Tracking (`backend/app/services/csv_service.py`, `backend/app/api/jobs.py`)**: Parameterized `mark_job_csvs_dirty(job, platforms=...)`, added canonical `resolve_platform_meta_owner_and_value()`, and refactored `_mutate_item_fields()`, single/bulk patch, and single/bulk delete so only affected, extension-compatible platforms get marked `needs_reexport=True`.
+- **Electron Bridge Log Redaction & Deduplication (`electron/src/main.ts`)**: Added `redactBridgeLogText()`, `filterBridgeStdoutForDebugLog()`, line-buffered stream handling in `attachBridgeLogging()`, and mandatory redaction in `appendDailyDebugLog()` so `?token=` never leaks into `app_debug.log` and Python stdlib stdout lines are not duplicated.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Await owner review / instruction**: Phase 5 (`5.1`-`5.32`) is complete on `task/electron-vanilla-ui`. Do NOT merge into `dev`/`main` or push without explicit owner instruction; Phase TBD (`chore(release)` `v4.0.0`) remains `[DEFERRED]`.
+1. **Sub-Phase 5.34 (`frontend/pages/workspace.js`, `frontend/pages/results.js`, `frontend/styles/pages.css`)**: Split `renderQueueStage()` into structural render vs in-place row patching to eliminate Workspace batch flickering, clean up Results CSV sidebar/topbar/footer (3-line non-truncated `Export Platforms` cards, remove `#resCsvItemCount`, `[data-reveal-csv]`, and footer `N stale CSV`), and left-align/rebalance CSV dropdown columns and unclipped Shutterstock headers.
+2. **Sub-Phase 5.35**: Audit/expand Addendum 9 test suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke test.
 
 ---
 
@@ -53,7 +54,8 @@ Phase 5 (`5.1`-`5.32` incl. Addendum 4, 5, 6, 7, and 8 on `task/electron-vanilla
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 52 | 2026-12-01 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.32`: Added zero `"The Arts"` guard across `backend/app/`, `frontend/`, and `electron/src/`, confirmed Addendum 8 test suites (`43` frontend `node --test`, `161` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` (`[CDP_SMOKE_532_DIST_OK]`, `0` errors) | Await owner review/merge or deferred Phase TBD (`v4.0.0`) release prep |
+| 53 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.33`: Restored physical 6-col `vecteezy_export.csv` (`Id=""`, UI 5-col), parameterized `mark_job_csvs_dirty(job, platforms=...)` w/ exact value-diff platform targeting across single/bulk patch & delete, and added `?token=` redaction + Python stdlib stdout deduplication in `electron/src/main.ts` (`163` pytest, `4` preload tests, Ruff & Electron `tsc` clean) | Sub-Phase `5.34`: Workspace in-place row patching & Results CSV 3-line cards + aligned columns |
+| 52 | 2026-12-01 | `task/electron-vanilla-ui` | `51ea581` | Sub-Phase `5.32`: Added zero `"The Arts"` guard across `backend/app/`, `frontend/`, and `electron/src/`, confirmed Addendum 8 test suites (`43` frontend `node --test`, `161` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` (`[CDP_SMOKE_532_DIST_OK]`, `0` errors) | Sub-Phase `5.33`: Addendum 9 backend & Electron bridge log fixes |
 | 51 | 2026-12-01 | `task/electron-vanilla-ui` | `389b206` | Sub-Phase `5.31`: Added MiriCanvas `'Video'` + strict Shutterstock `'Arts'` + editorial dateline format/strip in `validators.js`, simplified `#resFooterSummary`, cleaned Results List/Grid cards (no `N kw`/size/double-border), wired live reversible Shutterstock CSV dateline w/ prefix stripping, aligned Single-Item `ASSET DETAILS`, and reorganized `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals w/ disabled-when-`'no'` dateline inputs (`42` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_531_OK]`) | Sub-Phase `5.32`: Final Addendum 8 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
 | 50 | 2026-12-01 | `task/electron-vanilla-ui` | `5e9a55d` | Sub-Phase `5.30`: Cleaned Workspace List/Grid queue cards (`File Path` retained, single top-right Grid status pill), aligned Workspace Preview Modal `ASSET DETAILS` (zero header status, zero `GENERATED TITLE`, `previewH === cardH`), darkened `<input type="date">`, removed `#wsHintInput`, renamed `AI Guidance`, removed Delay `'s'`, cleaned `Move / Delete Source Originals`, and added `Auto-Detect Mature / Nudity` + `Editorial Content` toggles w/ Start guard (`41` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_530_OK]`) | Sub-Phase `5.31`: Results Gallery/footer/CSV dateline polish, MiriCanvas `'Video'`, pure `'Arts'` & 3-row Metadata Modal |
 | 49 | 2026-12-01 | `task/electron-vanilla-ui` | `2b7119f` | Sub-Phase `5.29`: Restructured `.rc-ac-pagination` clusters (`Page X of Y` between `<` & `>`), unified `results.page`/`results.pageSize` across Gallery & CSV, implemented `localStorage` session persistence (`rjam.ui.session.v1`) + startup `lastDisplayedJobId`/`sourcePaths` restoration in `app.js`, and aligned `logs.js` (`#N · <shortFolder> (done/total)` + bracket stripping) (`40` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_529_OK]`) | Sub-Phase `5.30`: Workspace card cleanup, Preview Modal `ASSET DETAILS` & Inspector `AI Guidance`/`Mature`/`Editorial` controls |

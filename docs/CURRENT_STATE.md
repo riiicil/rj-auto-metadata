@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
-*Last Updated: 2026-12-01*  
+*Last Updated: 2026-12-02*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 Complete (`Sub-Phase 5.32` Complete — Addendum 8 Test Suites, Zero `"The Arts"` Guard, Doc Sync & Packaged Verification)*
+*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.33` Complete — Vecteezy `Id`, Targeted Per-Platform CSV Stale Tracking & Electron Log `?token=` Redaction)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI**: `[COMPLETE]` (`5.1`-`5.32` `[COMPLETE]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.33` `[COMPLETE]`, `5.34`-`5.35` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Complete (`5.32` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32` `[COMPLETE]`) |
+| `task/electron-vanilla-ui` | Active (`5.33` `[COMPLETE]`, `5.34`-`5.35` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` & `2026-12-01.md` updated through Sub-Phase `5.27` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6/7 Studio specs | `[COMPLETE]` |
-| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified in `5.27` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
-| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4/5/6 + Sub-Phase `5.23` (EXIF `xmp_iptc` `IPTCDigest=new`/Headline/XP cleanup & QuickTime `ItemList`/`Keys`/`Microsoft:Category` multi-value keywords, async heavy/light media semaphores + FFmpeg `-threads 2` + 1-pass video thumbnails capped at 4, `workers` 1-100, pagination limit 5000, `POST /api/assets/bulk-patch` & `/bulk-reembed-exif`, `db_job_id` WS log filtering + collapsed cancellations) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF resilience + Addendum 5/6/7 API | `[COMPLETE]` |
-| **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, plus Sub-Phase `5.13` `DEFAULT_MEDIA_EXTENSIONS` (21 extensions), expanded `ALLOWED_OPEN_FILE_EXTENSIONS` | Hardened Electron shell supporting multi-select dialogs & sandbox-safe drag-and-drop paths | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.27` RJ Suite UI (`5.24`-`5.26` pagination across Workspace/Results Gallery/CSV, 4-slot `ThumbnailLoader` + `IntersectionObserver`, `Workers (1-100)`, neutral dark CTAs, disabled CSV 0-platform `Start` guard, Logs `db_job_id` selector & clean formatting, Results Grid/List redesign, CSV leading checkboxes/alignment/MiriCanvas select/bulk inline edit/video note, Single-Item 44% preview & `#modalReEmbedBtn` anchor, and Multi-Select Bulk `Metadata Editor`) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6/7 refinements | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01.md` & `2026-12-02.md` updated through Sub-Phase `5.33` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-9 Studio specs | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified in `5.32` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
+| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-8 + Sub-Phase `5.33` (physical 6-col Vecteezy CSV w/ empty `Id`, parameterized `mark_job_csvs_dirty(job, platforms=...)` + exact field-to-platform diff matrix across single/bulk patch & delete, pure `"Arts"`, MiriCanvas `"Video"`, editorial/mature/nudity flags, `workers` `1-100`, `limit` `5000`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF resilience + Addendum 5-9 API | `[COMPLETE]` |
+| **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, `DEFAULT_MEDIA_EXTENSIONS` (`21` exts), plus `5.33` `redactBridgeLogText()` & deduplicated Python stdlib stdout forwarding | Hardened Electron shell supporting multi-select dialogs, sandbox-safe drag-and-drop paths, and secret-redacted bridge logs | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.32` RJ Suite UI (`localStorage` session persistence, pagination across Workspace/Results Gallery/CSV, 4-slot `ThumbnailLoader` + `IntersectionObserver`, `Workers` `1-100`, `Auto-Detect Mature / Nudity` + `Editorial Content` + live reversible Shutterstock CSV dateline, Single/Bulk `Metadata Editor`); `5.34` Workspace flicker fix & Results CSV polish queued next | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5-9 refinements | `[IN_PROGRESS]` |
 
 ---
 
@@ -124,13 +124,16 @@
   - Polished `frontend/pages/results.js` & `frontend/styles/pages.css`: simplified `#resFooterSummary` to `Showing job #N · <shortFolder>`, removed duplicate `'filename'` from `CSV_LEFT_HEADERS`, redesigned Gallery List rows (`[Checkbox] [Thumb] [Filename + Status] [Title + Keywords] [Edit]` without `N kw`/size clutter) and Grid cards (single `.status-dot-badge` directly inside `.gallery-thumb-badges`, removing `.gallery-thumb-pill`), rendered live reversible Shutterstock CSV `Description` datelines, stripped leading datelines before patching raw SQLite `description`, and ensured toggling `Editorial` to `'no'` hides the dateline immediately.
   - Updated `frontend/components/item_detail_modal.js`, `frontend/styles/pages.css`, & `frontend/styles/components.css`: aligned Single-Item left `ASSET DETAILS` card with Preview Modal order, reorganized `buildPlatformMetaSectionHtml()` across Single & Bulk modals (`Row 1`: `.platform-meta-triple` `Adobe Stock`/`Depositphotos`/`MiriCanvas`; `Row 2`: full-width 2-row `Shutterstock` with `City, State / Country` + `Editorial Date` disabled when `Editorial === 'no'`; `Row 3`: `.platform-meta-pair` `123RF`/`Vecteezy`), and wired Bulk mixed-value detection & dirty patching.
   - Updated/expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`42` passing), ran `node --check`, passed `.\scripts\check.ps1` (`[CHECK_OK]` — `42` frontend tests, `161` pytest, Ruff & Electron clean), and verified live isolated Electron + FastAPI CDP (`[CDP_SMOKE_531_OK]`, `errors: 0`).
-- **Sub-Phase 5.32 *(this commit)***:
-  - Added strict zero legacy `"The Arts"` source guard across `backend/app/`, `frontend/`, and `electron/src/` in `tests/frontend/ui_contracts_and_lint.test.mjs` (`43` frontend `node --test` passing, `161` backend `pytest` passing, Ruff & Electron `tsc` clean).
-  - Synchronized `DESIGN.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, and `docs/HANDOFF.md` with complete Addendum 8 (`5.28`-`5.32` `[COMPLETE]`, Phase TBD `[DEFERRED]`).
-  - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`), ran `.\scripts\build.ps1 -Clean` cleanly (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke test (`[CDP_SMOKE_532_DIST_OK]`, `errors: 0`, checking Workspace controls, Results footer/pagination/Grid/List/CSV dateline/MiriCanvas Video/Modals, Logs dropdown, and `Page.reload()` persistence).
+- **Sub-Phase 5.32 (`51ea581`)**:
+  - Added strict zero legacy `"The Arts"` source guard across `backend/app/`, `frontend/`, and `electron/src/`, confirmed Addendum 8 test coverage (`43` frontend `node --test`, `161` backend `pytest`), synced docs, passed `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verified packaged CDP (`[CDP_SMOKE_532_DIST_OK]`).
+- **Sub-Phase 5.33 *(this commit)***:
+  - Restored physical `vecteezy_export.csv` to 6 columns (`["Filename", "Title", "Description", "Keywords", "License", "Id"]` writing `""` for `Id`, keeping UI preview at 5 data columns) and updated `docs/references/platform_csv_schemas.md`.
+  - Parameterized `mark_job_csvs_dirty(job, platforms=...)` in `backend/app/services/csv_service.py`, added canonical `resolve_platform_meta_owner_and_value()`, and refactored `_mutate_item_fields()`, `_apply_item_patch()`, `bulk_patch_assets_endpoint()`, `delete_asset_endpoint()`, and `bulk_delete_assets_endpoint()` in `backend/app/api/jobs.py` to diff actual value changes and target only affected, extension-compatible platforms (preventing false dirty marks on full-payload Modal saves and no-op edits).
+  - Exported `redactBridgeLogText()`, `filterBridgeStdoutForDebugLog()`, and `appendDailyDebugLog()` in `electron/src/main.ts`, redacting `?token=`, `Bearer`, `X-Bridge-Token`, `enc:v1:`, and API keys in `attachBridgeLogging()` / `app_debug.log` while deduplicating Python stdlib stdout lines already handled by `_RawDebugLogHandler`.
+  - Verified Electron `typecheck` & `build`, `tests/frontend/preload_contract.test.mjs` (`4/4` passing), `pytest tests/backend/` (`163` passing), and Ruff lint (`All checks passed!`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Phase 5 (`5.1`-`5.32`) is complete and verified across dev tests, lint gates, PyInstaller/electron-builder packaging, and packaged CDP verification. Await owner review/merge or future instruction for deferred Phase TBD (`chore(release)` `v4.0.0`).
+- Execute `Sub-Phase 5.34`: fix Workspace batch-run flicker via structural vs in-place row patching (`frontend/pages/workspace.js`), clean Results CSV topbar/sidebar/footer + 3-line non-truncated `Export Platforms` cards, and left-align/rebalance CSV dropdown columns & Shutterstock headers (`frontend/pages/results.js`, `frontend/styles/pages.css`).

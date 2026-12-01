@@ -671,14 +671,96 @@ export function getDailyDateFolder(date: Date = new Date()): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-function appendDailyDebugLog(source: string, message: string): void {
+export interface BridgeStdoutFilterState {
+  mode: 'normal' | 'python_log' | 'after_error';
+}
+
+const BRIDGE_SECRET_REDACTION_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/([?&](?:api[_-]?key|token|key|secret|password)=)[^&\s"'<>]+/gi, '$1[REDACTED]'],
+  [/(Authorization\s*[:=]\s*Bearer\s+)[^\s,;"']+/gi, '$1[REDACTED]'],
+  [/\bBearer\s+[A-Za-z0-9._\-+/=]{8,}/g, 'Bearer [REDACTED]'],
+  [/(X-Bridge-Token\s*[:=]\s*)[^\s,;"']+/gi, '$1[REDACTED]'],
+  [/((?:api[_-]?key|bridge[_-]?token|secret)\s*[:=]\s*['"]?)[^\s,;"']+/gi, '$1[REDACTED]'],
+  [/\benc:v1:[A-Za-z0-9_\-=]{12,}/g, 'enc:v1:[REDACTED]'],
+  [/\bsk-(?:or-v1-|proj-)?[A-Za-z0-9_\-]{10,}/g, '[REDACTED_KEY]'],
+  [/\bgsk_[A-Za-z0-9_\-]{10,}/g, '[REDACTED_KEY]'],
+  [/\bAIza[0-9A-Za-z\-_]{16,}/g, '[REDACTED_KEY]']
+];
+
+const PYTHON_STDLIB_LOG_RE =
+  /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d{3}\s+\[(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\]\s+[A-Za-z0-9_.-]+:/;
+const PYTHON_TRACEBACK_BODY_RE =
+  /^(?:\s+|handle:|Traceback \(most recent call last\):|During handling of the above exception|The above exception was the direct cause|\^+~*$)/;
+const PYTHON_EXCEPTION_TERMINAL_RE =
+  /^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning|Exit|Interrupt)(?::|$)/;
+const PYTHON_CHAINED_EXC_RE =
+  /^(?:During handling of the above exception|The above exception was the direct cause)/;
+
+export function redactBridgeLogText(text: string, extraSecrets: readonly string[] = []): string {
+  let output = String(text ?? '');
+  if (!output) {
+    return '';
+  }
+  for (const [pattern, replacement] of BRIDGE_SECRET_REDACTION_PATTERNS) {
+    output = output.replace(pattern, replacement);
+  }
+  const secretLiterals = [
+    bridgeToken,
+    process.env.RJ_BRIDGE_TOKEN || '',
+    process.env.RJ_SAFE_STORAGE_KEY || '',
+    ...extraSecrets
+  ];
+  for (const rawSecret of secretLiterals) {
+    const secret = String(rawSecret || '').trim();
+    if (secret.length >= 8 && output.includes(secret)) {
+      output = output.split(secret).join('[REDACTED]');
+    }
+  }
+  return output;
+}
+
+export function filterBridgeStdoutForDebugLog(
+  chunk: string,
+  state: BridgeStdoutFilterState = { mode: 'normal' }
+): string {
+  const lines = String(chunk ?? '').replace(/\r?\n$/, '').split(/\r?\n/);
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (PYTHON_STDLIB_LOG_RE.test(line)) {
+      state.mode = 'python_log';
+      continue;
+    }
+    if (state.mode === 'python_log') {
+      if (line.trim() && PYTHON_TRACEBACK_BODY_RE.test(line)) {
+        continue;
+      }
+      if (line.trim() && PYTHON_EXCEPTION_TERMINAL_RE.test(line)) {
+        state.mode = 'after_error';
+        continue;
+      }
+      state.mode = 'normal';
+    } else if (state.mode === 'after_error') {
+      if (line.trim() && PYTHON_CHAINED_EXC_RE.test(line)) {
+        state.mode = 'python_log';
+        continue;
+      }
+      state.mode = 'normal';
+    }
+    if (line.trim() || kept.length > 0) {
+      kept.push(line);
+    }
+  }
+  return kept.join('\n').trimEnd();
+}
+
+export function appendDailyDebugLog(source: string, message: string): void {
   try {
     const now = new Date();
     const dayDir = path.join(getLogsDir(), getDailyDateFolder(now));
     fs.mkdirSync(dayDir, { recursive: true });
     const logPath = path.join(dayDir, 'app_debug.log');
     const ts = formatLocalTimestamp(now);
-    const cleaned = String(message ?? '').replace(/\r?\n$/, '');
+    const cleaned = redactBridgeLogText(String(message ?? '')).replace(/\r?\n$/, '');
     const lines = cleaned ? cleaned.split(/\r?\n/) : [''];
     const block = lines.map((ln) => `[${ts}] [${source}] ${ln}\n`).join('');
     fs.appendFileSync(logPath, block, 'utf8');
@@ -844,31 +926,79 @@ function attachBridgeLogging(bridgeProcess: ChildProcess, label: string): void {
   bridgeProcess.stdout?.setEncoding('utf8');
   bridgeProcess.stderr?.setEncoding('utf8');
 
+  const stdoutFilterState: BridgeStdoutFilterState = { mode: 'normal' };
+  let stdoutPending = '';
+  let stderrPending = '';
+
+  const emitStdoutLines = (rawLines: string[]): void => {
+    const nonEmpty = rawLines.map((ln) => ln.replace(/\r$/, '')).filter((ln) => ln.length > 0);
+    if (nonEmpty.length === 0) {
+      return;
+    }
+    const redactedLines = nonEmpty.map((ln) => redactBridgeLogText(ln));
+    const filteredForDebug = filterBridgeStdoutForDebugLog(redactedLines.join('\n'), stdoutFilterState);
+    if (filteredForDebug) {
+      appendDailyDebugLog('bridge:stdout', filteredForDebug);
+    }
+    console.log(`[RJ Auto Metadata ${label}] ${redactedLines.join('\n')}`);
+  };
+
+  const emitStderrLines = (rawLines: string[]): void => {
+    const nonEmpty = rawLines.map((ln) => ln.replace(/\r$/, '')).filter((ln) => ln.length > 0);
+    if (nonEmpty.length === 0) {
+      return;
+    }
+    const redactedBlock = nonEmpty.map((ln) => redactBridgeLogText(ln)).join('\n');
+    appendDailyDebugLog('bridge:stderr', redactedBlock);
+    console.error(`[RJ Auto Metadata ${label}] ${redactedBlock}`);
+  };
+
   bridgeProcess.stdout?.on('data', (data: string) => {
-    const output = data.trimEnd();
-    if (output) {
-      appendDailyDebugLog('bridge:stdout', output);
-      console.log(`[RJ Auto Metadata ${label}] ${output}`);
+    stdoutPending += data;
+    const parts = stdoutPending.split(/\r?\n/);
+    stdoutPending = parts.pop() ?? '';
+    emitStdoutLines(parts);
+  });
+
+  bridgeProcess.stdout?.on('end', () => {
+    if (stdoutPending) {
+      emitStdoutLines([stdoutPending]);
+      stdoutPending = '';
     }
   });
 
   bridgeProcess.stderr?.on('data', (data: string) => {
-    const output = data.trimEnd();
-    if (output) {
-      appendDailyDebugLog('bridge:stderr', output);
-      console.error(`[RJ Auto Metadata ${label}] ${output}`);
+    stderrPending += data;
+    const parts = stderrPending.split(/\r?\n/);
+    stderrPending = parts.pop() ?? '';
+    emitStderrLines(parts);
+  });
+
+  bridgeProcess.stderr?.on('end', () => {
+    if (stderrPending) {
+      emitStderrLines([stderrPending]);
+      stderrPending = '';
     }
   });
 
   bridgeProcess.on('error', (error) => {
-    appendDailyDebugLog('electron:bridge', `Failed to start FastAPI bridge: ${error.message}`);
-    console.error(`[RJ Auto Metadata ${label}] Failed to start FastAPI bridge: ${error.message}`);
+    const safeMsg = redactBridgeLogText(error.message);
+    appendDailyDebugLog('electron:bridge', `Failed to start FastAPI bridge: ${safeMsg}`);
+    console.error(`[RJ Auto Metadata ${label}] Failed to start FastAPI bridge: ${safeMsg}`);
     if (managedBridgeProcess === bridgeProcess) {
       managedBridgeProcess = null;
     }
   });
 
   bridgeProcess.on('exit', (code, signal) => {
+    if (stdoutPending) {
+      emitStdoutLines([stdoutPending]);
+      stdoutPending = '';
+    }
+    if (stderrPending) {
+      emitStderrLines([stderrPending]);
+      stderrPending = '';
+    }
     const reason = signal ? `signal ${signal}` : `code ${code}`;
     appendDailyDebugLog('electron:bridge', `FastAPI bridge process exited with ${reason}.`);
     console.log(`[RJ Auto Metadata ${label}] FastAPI bridge process exited with ${reason}.`);

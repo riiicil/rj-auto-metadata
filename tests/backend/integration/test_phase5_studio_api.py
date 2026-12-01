@@ -648,6 +648,17 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 "country_123rf": "JP",
                 "tier_miricanvas": "Standard",
             }
+            exp_clean_before_as = tc.get(f"/api/exports/{job_id}").json()["files"]
+            assert any(
+                f["platform"] == "adobe_stock" and f["needs_reexport"] is False
+                for f in exp_clean_before_as
+            )
+
+            patch_as = tc.patch(
+                f"/api/assets/{first_item['id']}",
+                json={"platform_meta": {"adobe_releases": "Model Release #99"}},
+            )
+            assert patch_as.status_code == 200
             exp_dirty = tc.get(f"/api/exports/{job_id}").json()["files"]
             assert any(
                 f["platform"] == "adobe_stock" and f["needs_reexport"] is True for f in exp_dirty
@@ -859,8 +870,8 @@ def test_export_output_csv_override_format_filtering_zero_skip_and_platform_meta
 
             with (custom_csv_dir / PLATFORM_FILENAMES["vecteezy"]).open("r", encoding="utf-8", newline="") as fh:
                 vz_rows = list(csv.reader(fh))
-            assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License"]
-            assert any(r[0] == "sticker.png" and r[4] == "free" for r in vz_rows[1:])
+            assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License", "Id"]
+            assert any(r[0] == "sticker.png" and r[4:] == ["free", ""] for r in vz_rows[1:])
 
             with (custom_csv_dir / PLATFORM_FILENAMES["depositphotos"]).open("r", encoding="utf-8", newline="") as fh:
                 dp_custom_rows = list(csv.reader(fh))
@@ -1568,6 +1579,257 @@ def test_addendum8_editorial_preflight_date_validation_and_export_log_db_job_id(
             if evt.get("type") == "log" and evt.get("db_job_id") == job_id
         ]
         assert any("Exported CSVs for job #" in str(evt.get("message", "")) for evt in export_logs)
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_addendum9_targeted_per_platform_csv_dirty_tracking_and_vecteezy_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        in_dir = tmp_path / "targeted_in"
+        out_dir = tmp_path / "targeted_out"
+        in_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        jpg_file = _make_jpg(in_dir / "photo.jpg")
+        png_file = in_dir / "badge.png"
+        Image.new("RGBA", (32, 32), color=(7, 145, 131, 255)).save(png_file, format="PNG")
+        svg_file = in_dir / "icon.svg"
+        svg_file.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32"/></svg>',
+            encoding="utf-8",
+        )
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            tc.put("/api/settings", json={"country_123rf": "ID"})
+
+            with Session(get_engine()) as session:
+                job = Job(
+                    job_uid="job-targeted-dirty-533",
+                    label="Targeted Dirty Job",
+                    input_dir=str(in_dir),
+                    output_dir=str(out_dir),
+                    status=JobStatus.COMPLETED,
+                    total_items=3,
+                    completed_items=3,
+                )
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+                assert job.id is not None
+                job_id = int(job.id)
+
+                items_seed = [
+                    JobItem(
+                        job_id=job_id,
+                        source_path=str(jpg_file),
+                        output_path=str(out_dir / "photo.jpg"),
+                        filename="photo.jpg",
+                        extension=".jpg",
+                        media_type="image",
+                        status=ItemStatus.COMPLETED,
+                        title="Photo Title.",
+                        description="Photo description body.",
+                        keywords_json=json.dumps(["photo", "scene"]),
+                        adobe_category_id="11",
+                        shutterstock_category="Nature",
+                        platform_meta_json=json.dumps({}),
+                    ),
+                    JobItem(
+                        job_id=job_id,
+                        source_path=str(png_file),
+                        output_path=str(out_dir / "badge.png"),
+                        filename="badge.png",
+                        extension=".png",
+                        media_type="image",
+                        status=ItemStatus.COMPLETED,
+                        title="Badge Title.",
+                        description="Badge description body.",
+                        keywords_json=json.dumps(["badge", "ui"]),
+                        adobe_category_id="8",
+                        shutterstock_category="Abstract",
+                        platform_meta_json=json.dumps({}),
+                    ),
+                    JobItem(
+                        job_id=job_id,
+                        source_path=str(svg_file),
+                        output_path=str(out_dir / "icon.svg"),
+                        filename="icon.svg",
+                        extension=".svg",
+                        media_type="vector",
+                        status=ItemStatus.COMPLETED,
+                        title="Vector Icon.",
+                        description="Vector description body.",
+                        keywords_json=json.dumps(["icon", "minimal"]),
+                        adobe_category_id="8",
+                        shutterstock_category="Abstract",
+                        platform_meta_json=json.dumps({}),
+                    ),
+                ]
+                for it in items_seed:
+                    Path(it.output_path).write_bytes(Path(it.source_path).read_bytes())
+                    session.add(it)
+                session.commit()
+
+            # Export all 6 platforms cleanly first
+            exp_res = tc.post(f"/api/exports/{job_id}", json={})
+            assert exp_res.status_code == 200
+            assert exp_res.json()["ok"] is True
+
+            vz_disk = out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["vecteezy"]
+            with vz_disk.open("r", encoding="utf-8", newline="") as fh:
+                vz_rows = list(csv.reader(fh))
+            assert vz_rows[0] == ["Filename", "Title", "Description", "Keywords", "License", "Id"]
+            assert all(len(row) == 6 and row[5] == "" for row in vz_rows[1:])
+
+            def dirty_set() -> set[str]:
+                files = tc.get(f"/api/exports/{job_id}").json()["files"]
+                return {f["platform"] for f in files if f["needs_reexport"]}
+
+            def reexport_all() -> None:
+                res = tc.post(f"/api/exports/{job_id}", json={})
+                assert res.status_code == 200
+                assert dirty_set() == set()
+
+            assert dirty_set() == set()
+
+            job_items = tc.get(f"/api/jobs/{job_id}/items").json()["items"]
+            jpg_item = next(it for it in job_items if it["filename"] == "photo.jpg")
+            png_item = next(it for it in job_items if it["filename"] == "badge.png")
+            svg_item = next(it for it in job_items if it["filename"] == "icon.svg")
+
+            # 1. Full modal-style no-op payload with defaults -> zero dirty platforms
+            noop_res = tc.patch(
+                f"/api/assets/{jpg_item['id']}",
+                json={
+                    "title": "Photo Title.",
+                    "description": "Photo description body.",
+                    "keywords": ["photo", "scene"],
+                    "adobe_category_id": "11",
+                    "shutterstock_category": "Nature",
+                    "platform_meta": {
+                        "adobe_releases": "",
+                        "shutterstock_editorial": "no",
+                        "shutterstock_editorial_location": "",
+                        "shutterstock_editorial_date": "",
+                        "shutterstock_mature": "no",
+                        "shutterstock_illustration": "no",
+                        "country_123rf": "ID",
+                        "vecteezy_license": "pro",
+                        "depositphotos_nudity": "no",
+                        "depositphotos_editorial": "no",
+                        "miricanvas_tier": "Premium",
+                        "miricanvas_content_type": "Photo",
+                    },
+                },
+            )
+            assert noop_res.status_code == 200
+            assert dirty_set() == set()
+
+            # 2. Full modal payload changing ONLY miricanvas_tier -> ONLY miricanvas marked dirty
+            tier_res = tc.patch(
+                f"/api/assets/{jpg_item['id']}",
+                json={
+                    "title": "Photo Title.",
+                    "description": "Photo description body.",
+                    "keywords": ["photo", "scene"],
+                    "adobe_category_id": "11",
+                    "shutterstock_category": "Nature",
+                    "platform_meta": {
+                        "adobe_releases": "",
+                        "shutterstock_editorial": "no",
+                        "shutterstock_editorial_location": "",
+                        "shutterstock_editorial_date": "",
+                        "shutterstock_mature": "no",
+                        "shutterstock_illustration": "no",
+                        "country_123rf": "ID",
+                        "vecteezy_license": "pro",
+                        "depositphotos_nudity": "no",
+                        "depositphotos_editorial": "no",
+                        "miricanvas_tier": "Standard",
+                        "miricanvas_content_type": "Photo",
+                    },
+                },
+            )
+            assert tier_res.status_code == 200
+            assert dirty_set() == {"miricanvas"}
+            reexport_all()
+
+            # 3. Title edit -> adobe_stock, vecteezy, miricanvas ONLY
+            assert (
+                tc.patch(f"/api/assets/{jpg_item['id']}", json={"title": "Fresh Photo Title"}).status_code
+                == 200
+            )
+            assert dirty_set() == {"adobe_stock", "vecteezy", "miricanvas"}
+            reexport_all()
+
+            # 4. Description edit -> shutterstock, 123rf, vecteezy, depositphotos ONLY
+            assert (
+                tc.patch(
+                    f"/api/assets/{jpg_item['id']}",
+                    json={"description": "Updated street description."},
+                ).status_code
+                == 200
+            )
+            assert dirty_set() == {"shutterstock", "123rf", "vecteezy", "depositphotos"}
+            reexport_all()
+
+            # 5. Keywords edit on .png -> only platforms supporting .png
+            assert (
+                tc.patch(
+                    f"/api/assets/{png_item['id']}",
+                    json={"keywords": ["badge", "ui", "button"]},
+                ).status_code
+                == 200
+            )
+            assert dirty_set() == {"adobe_stock", "vecteezy", "depositphotos", "miricanvas"}
+            reexport_all()
+
+            # 6. Unknown platform_meta key fallback -> all compatible exported platforms for .png
+            assert (
+                tc.patch(
+                    f"/api/assets/{png_item['id']}",
+                    json={"platform_meta": {"mystery_flag": "enabled"}},
+                ).status_code
+                == 200
+            )
+            assert dirty_set() == {"adobe_stock", "vecteezy", "depositphotos", "miricanvas"}
+            reexport_all()
+
+            # 7. Bulk patch editing shutterstock_editorial across .jpg + .svg -> shutterstock ONLY
+            bulk_ss = tc.post(
+                "/api/assets/bulk-patch",
+                json={
+                    "item_ids": [jpg_item["id"], svg_item["id"]],
+                    "patch": {
+                        "platform_meta": {
+                            "shutterstock_editorial": "yes",
+                            "shutterstock_editorial_location": "Jakarta, Indonesia",
+                            "shutterstock_editorial_date": "2026-12-02",
+                        }
+                    },
+                },
+            )
+            assert bulk_ss.status_code == 200
+            assert dirty_set() == {"shutterstock"}
+            reexport_all()
+
+            # 8. Single delete of .png -> only platforms whose CSV included .png
+            assert tc.delete(f"/api/assets/{png_item['id']}").status_code == 200
+            assert dirty_set() == {"adobe_stock", "vecteezy", "depositphotos", "miricanvas"}
+            reexport_all()
+
+            # 9. Bulk delete of .svg -> only platforms whose CSV included .svg
+            assert (
+                tc.post("/api/assets/bulk-delete", json={"item_ids": [svg_item["id"]]}).status_code
+                == 200
+            )
+            assert dirty_set() == {"adobe_stock", "vecteezy", "miricanvas"}
     finally:
         reset_queue_service()
         reset_engine()
