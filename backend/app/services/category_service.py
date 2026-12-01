@@ -85,7 +85,7 @@ SHUTTERSTOCK_SEED_TERMS: dict[str, frozenset[str]] = {
     "Animals/Wildlife": frozenset(
         {"animal", "wildlife", "pet", "dog", "cat", "bird", "zoo", "fish", "insect"}
     ),
-    "The Arts": frozenset(
+    "Arts": frozenset(
         {"art", "painting", "drawing", "sculpture", "artistic", "creative", "canvas"}
     ),
     "Backgrounds/Textures": frozenset(
@@ -166,7 +166,6 @@ _SHUTTERSTOCK_VIDEO_LOOKUP: dict[str, str] = {
     cat.lower(): cat for cat in SHUTTERSTOCK_VIDEO_CATEGORIES
 }
 _SHUTTERSTOCK_ALIASES: dict[str, str] = {
-    "arts": "The Arts",
     "sports/recreaction": "Sports/Recreation",
 }
 

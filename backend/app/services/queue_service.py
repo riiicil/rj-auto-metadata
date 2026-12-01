@@ -49,6 +49,44 @@ from app.services.pipeline_service import (
     process_single_asset,
 )
 
+_EXIF_STATUS_LABELS: dict[str, str] = {
+    "skipped_unsupported": "EXIF skipped (unsupported format)",
+    "skipped_disabled": "EXIF skipped (disabled)",
+    "skipped_csv_only": "EXIF skipped (CSV-only format)",
+    "no_metadata": "EXIF skipped (empty metadata)",
+    "exif_failed": "EXIF write failed",
+    "exif_timeout": "EXIF timeout",
+    "exiftool_not_found": "ExifTool not found",
+    "format_mismatch": "format mismatch",
+    "read_only_or_locked": "file read-only or locked",
+    "corrupted_container": "corrupted file container",
+}
+
+
+def _humanize_exif_status(exif_status: str | None) -> str:
+    raw = str(exif_status or "").strip()
+    if not raw:
+        return "EXIF status unknown"
+    mapped = _EXIF_STATUS_LABELS.get(raw.lower())
+    if mapped:
+        return mapped
+    return f"EXIF {raw.replace('_', ' ')}"
+
+
+def _decode_platform_meta_json(raw_json: str | None) -> dict[str, str]:
+    try:
+        parsed = json.loads(raw_json or "{}")
+        if isinstance(parsed, dict):
+            cleaned: dict[str, str] = {}
+            for key, val in parsed.items():
+                clean_key = str(key or "").strip()
+                if clean_key and val is not None:
+                    cleaned[clean_key] = str(val).strip()
+            return cleaned
+    except (ValueError, TypeError):
+        pass
+    return {}
+
 
 class QueueError(RuntimeError):
     """Base error raised by QueueService operations."""
@@ -638,6 +676,7 @@ class QueueService:
                 "title": item.title,
                 "adobe_category_id": item.adobe_category_id,
                 "shutterstock_category": item.shutterstock_category,
+                "platform_meta": _decode_platform_meta_json(getattr(item, "platform_meta_json", "{}")),
                 "timestamp": format_utc_iso(utc_now()),
             },
         )
@@ -663,6 +702,16 @@ class QueueService:
                 False,
                 "API_KEY_MISSING",
                 f"API key is required for provider: {config.provider}",
+            )
+
+        if config.editorial_content and (
+            not str(config.editorial_location or "").strip()
+            or not str(config.editorial_date or "").strip()
+        ):
+            return (
+                False,
+                "EDITORIAL_METADATA_REQUIRED",
+                "Editorial Content requires both City, State / Country and Editorial Date.",
             )
 
         writable, write_err = probe_dir_writable(config.output_dir)
@@ -1029,6 +1078,12 @@ class QueueService:
                             item.keywords_json = json.dumps(list(result.keywords))
                             item.adobe_category_id = result.adobe_category_id
                             item.shutterstock_category = result.shutterstock_category
+                            if result.platform_meta:
+                                existing_meta = _decode_platform_meta_json(
+                                    getattr(item, "platform_meta_json", "{}")
+                                )
+                                existing_meta.update(result.platform_meta)
+                                item.platform_meta_json = json.dumps(existing_meta)
                             item.exif_status = result.exif_status
                             item.error_code = result.error_code
                             item.error_message = result.error_message
@@ -1050,10 +1105,11 @@ class QueueService:
                                 self._emit_job_progress(job_row)
 
                     if result.status == ItemStatus.COMPLETED:
+                        exif_note = _humanize_exif_status(result.exif_status)
                         if result.error_message:
                             emit_log(
                                 job_uid,
-                                f"Completed '{filename}' with EXIF warning (exif={result.exif_status}): {result.error_message}",
+                                f"Completed '{filename}' with EXIF warning ({exif_note}): {result.error_message}",
                                 level="WARNING",
                                 label=job_label,
                                 db_job_id=job_id,
@@ -1064,7 +1120,7 @@ class QueueService:
                         ):
                             emit_log(
                                 job_uid,
-                                f"Completed '{filename}' (metadata saved; EXIF {result.exif_status}).",
+                                f"Completed '{filename}' (metadata saved; {exif_note}).",
                                 level="SUCCESS",
                                 label=job_label,
                                 db_job_id=job_id,

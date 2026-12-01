@@ -6,26 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI`) — Sub-Phase `5.27` `[COMPLETE]` (Phase 5 Complete on `task/electron-vanilla-ui`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 (`Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI`) — Sub-Phase `5.28` `[COMPLETE]` (`5.29`-`5.32` `[PLANNED]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 7 suites and verify dev and dist builds` (`1eb3516` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.27` commit
-- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `38` frontend `node --test`, `157` backend `pytest`, Ruff clean, git tracked-ignored clean) + `.\scripts\build.ps1 -Clean` exited `0` + `[CDP_SMOKE_527_DIST_OK]` (`0` console/runtime/CSP errors)
+- **Latest Commit**: *(this commit)* `feat(backend): add mature/editorial flags, MiriCanvas video, and Arts` (`0feb97a` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.28` commit
+- **Build / Test State**: `.\scripts\check.ps1` exited `0` (`[CHECK_OK]`: Electron `tsc`, `38` frontend `node --test`, `161` backend `pytest`, Ruff clean, git tracked-ignored clean)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.27` (final verification, living documentation synchronization, and packaging gate for Addendum 7 / Phase 5 on `task/electron-vanilla-ui`) is complete and verified:
-- **Test Coverage Audit & Expansion (`tests/frontend/pages_and_controls.test.mjs`, `tests/backend/`)**: Confirmed backend unit/integration coverage across `5.23`-`5.26` (`157` pytest passing), verified frontend test suites (`38` `node --test` passing), and added CSV `Shift+Click` range, `#resCsvSelectAll` header toggle, and CSV double-click Bulk Modal trigger coverage.
-- **Living Documentation Sync (`DESIGN.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, `docs/agent-logs/2026-12-01.md`)**: Synchronized Addendum 7 architecture/styling rules across `DESIGN.md` and `docs/ARCHITECTURE.md`, marked `5.23`-`5.27` `[COMPLETE]`, kept `Phase TBD` `[DEFERRED]`, and recorded complete session traceability.
-- **Dev & Packaged Build Verification**: Passed full `.\scripts\check.ps1` (`[CHECK_OK]`), ran `.\scripts\build.ps1 -Clean` (producing PyInstaller `--onedir` backend, NSIS installer, Portable exe, and `releases/v4.0.0-dev.0.zip`), and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke (`[CDP_SMOKE_527_DIST_OK]`, `0` errors across all 4 routes, pagination, CSV bulk inline edit, Single-Item modal, and Bulk Metadata Editor).
+Sub-Phase `5.28` (Addendum 8 Backend Foundations & prior log/EXIF gap closures on `task/electron-vanilla-ui`) is complete and verified:
+- **Shutterstock `"Arts"` Purge & MiriCanvas `"Video"` (`#20`, `#19`)**: Removed `"The Arts"` across `ai_prompt.py`, `sanitizer.py`, `category_service.py`, `docs/references/platform_csv_schemas.md`, `docs/DECISIONS.md`, and backend tests; added `"Video"` to `MIRICANVAS_CONTENT_TYPES` and `detect_miricanvas_content_type()` (`.mp4`/non-gif videos -> `"Video"`).
+- **Prompt `AI Guidance`, `auto_detect_mature_nudity` & `editorial_content` (`#13`, `#16`, `#17`)**: Merged `custom_instruction` + legacy `hint` into one `AI Guidance` block, wired independent `is_mature_content`/`is_nudity` compliance flags, added `editorial_content`/`editorial_location`/`editorial_date` (`YYYY-MM-DD`) settings + `EDITORIAL_METADATA_REQUIRED` preflight + deterministic editorial flags (`shutterstock_editorial`, `depositphotos_editorial`, `vecteezy_license`, location/date) merged into SQLite `platform_meta_json` & WS `item_update`, and added idempotent Shutterstock CSV dateline formatting (`format_shutterstock_editorial_description()`).
+- **Log Polish Closures (`#1`)**: Added `_humanize_exif_status()` on `queue_service.py` EXIF skipped/warning logs and `db_job_id` routing across all `exports.py` `emit_log` calls.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. Await explicit owner confirmation before merging `task/electron-vanilla-ui` into `dev` (`--no-ff`) or beginning deferred `Phase TBD` (`chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release tagging).
+1. Execute **Sub-Phase `5.29`**: restructure `.rc-ac-pagination` clusters (`pagination.js`), unify `results.page`/`results.pageSize` in `state.js`/`results.js`, implement `localStorage` session persistence (`rjam.ui.session.v1`) + startup Workspace `lastDisplayedJobId` / staged `sourcePaths` restoration in `app.js`/`workspace.js`, and polish `logs.js` (`#N · <shortFolder> (completed/total)` + bracket stripping).
 
 ---
 
@@ -53,7 +53,8 @@ Sub-Phase `5.27` (final verification, living documentation synchronization, and 
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 47 | 2026-12-01 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.27`: Audited Addendum 7 tests (`157` pytest, `38` frontend tests incl. CSV `Shift+Click`, `#resCsvSelectAll`, CSV `dblclick` Bulk Modal), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`5.23`-`5.27` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `RJ Auto Metadata.exe` (`[CDP_SMOKE_527_DIST_OK]`, `0` errors) | Await owner review/merge or deferred `Phase TBD` (`4.0.0` release prep) |
+| 48 | 2026-12-01 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.28`: Purged `"The Arts"` -> `"Arts"`, added MiriCanvas `"Video"` + `.mp4` detection, unified `AI Guidance` prompt block, wired `auto_detect_mature_nudity` (`is_mature_content` vs `is_nudity`) + `editorial_content` (`EDITORIAL_METADATA_REQUIRED` preflight, deterministic `platform_meta`, idempotent Shutterstock CSV dateline), humanized EXIF skipped/warning logs & added `db_job_id` in `exports.py` (`161` pytest, `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.29`: Pagination clusters, unified `results.page`/`pageSize`, `localStorage` session persistence & `Logs` format |
+| 47 | 2026-12-01 | `task/electron-vanilla-ui` | `0feb97a` | Sub-Phase `5.27`: Audited Addendum 7 tests (`157` pytest, `38` frontend tests incl. CSV `Shift+Click`, `#resCsvSelectAll`, CSV `dblclick` Bulk Modal), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`5.23`-`5.27` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `RJ Auto Metadata.exe` (`[CDP_SMOKE_527_DIST_OK]`, `0` errors) | Addendum 8 (`Sub-Phase 5.28`-`5.32`) execution |
 | 46 | 2026-12-01 | `task/electron-vanilla-ui` | `1eb3516` | Sub-Phase `5.26`: Widened Single-Item preview pane (`minmax(380px, 44%)`), removed `280px` `.item-preview-box` clamp, compacted platform cards, anchored `#modalReEmbedBtn` (`margin-left: auto`), implemented `openBulkItemDetailModal()` (`Multiple Items (N selected)`, `"Multiple values"` mixed detection w/ pristine guard, `All`/`Some` keyword chips + `Raw CSV`, explicit `Apply to N Items` + batch `Re-embed EXIF`), and wired Gallery & CSV bulk triggers (`38` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_526_OK]`) | Sub-Phase `5.27`: Final Addendum 7 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
 | 45 | 2026-12-01 | `task/electron-vanilla-ui` | `38c3a0b` | Sub-Phase `5.25`: Added `bulkPatchAssets`/`bulkReEmbedAssetsExif` in `api_bridge.js`, raised `listJobItems` limit to `5000`, redesigned Results Gallery Grid (`minmax(230px, 1fr)`) & 5-column List rows + `IntersectionObserver` lazy thumbs, mounted docked `#resPaginationHost` on Gallery & CSV, aligned CSV columns (`left` vs `center`), added leading CSV checkbox column + Gallery-parity selection + `Edit (N)`, replaced static MiriCanvas `contentType` badge with inline `CustomSelect`, wired multi-row `bulkPatchAssets` propagation, added `#resVideoCsvNote` (`37` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_525_OK]`) | Sub-Phase `5.26`: Single-Item modal polish & Multi-Select Bulk Metadata Editor modal |
 | 44 | 2026-12-01 | `task/electron-vanilla-ui` | `5cd0a5a` | Sub-Phase `5.24`: Added `pagination.js` (`Per page` 25/50/100/200 + Workspace `#wsPaginationHost`), `ThumbnailLoader` 4-slot / 400-entry queue + `IntersectionObserver` lazy loading, `Workers (1-100)`, neutral dark `#wsDropAddFilesBtn`/`#wsResetBtn`, disabled `Start` on 0-platform CSV, removed `<Output Folder>/output_csv` hint, added Logs `db_job_id` filter + clean rows (`36` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_524_OK]`) | Sub-Phase `5.25`: Results Gallery redesign, CSV alignment, checkboxes & bulk inline edit |

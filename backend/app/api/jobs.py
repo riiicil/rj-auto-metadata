@@ -536,6 +536,15 @@ async def create_job_endpoint(
                 headers={"X-Error-Code": "API_KEY_MISSING"},
             )
 
+        if cfg.editorial_content and (
+            not cfg.editorial_location.strip() or not cfg.editorial_date.strip()
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Editorial Content requires both City, State / Country and Editorial Date.",
+                headers={"X-Error-Code": "EDITORIAL_METADATA_REQUIRED"},
+            )
+
     try:
         job = queue.create_job(
             in_dir,

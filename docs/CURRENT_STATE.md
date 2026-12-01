@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-01*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.27` Complete — Addendum 7 Test Suites, Living Docs Sync, Clean Build & Packaged CDP Verified)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.28` Complete — Backend `Arts`, MiriCanvas `Video`, Mature/Nudity & Editorial Dateline)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI**: `[COMPLETE]` (`5.1`-`5.27` `[COMPLETE]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.28` `[COMPLETE]`, `5.29`-`5.32` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.27` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27` `[COMPLETE]`) |
+| `task/electron-vanilla-ui` | Active (`5.28` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28` `[COMPLETE]`, `5.29`-`5.32` `[PLANNED]`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -101,13 +101,17 @@
   - Refined Single-Item `Metadata Editor` (`frontend/styles/{components,pages}.css`, `frontend/components/item_detail_modal.js`): widened preview pane (`minmax(380px, 44%) minmax(0, 1fr)`), removed `.item-preview-box` `280px` clamp (`flex: 1 1 auto; min-height: 280px; max-height: none; aspect-ratio: auto;`), compacted `.platform-meta-*` padding, and locked `#modalReEmbedBtn` (`margin-left: auto;`).
   - Implemented `openBulkItemDetailModal()` for multi-select Bulk Mode (single-column `.modal-dialog--bulk`, header `Metadata Editor — Multiple Items (N selected)`, info banner, mixed `"Multiple values"` detection with strict pristine/dirty field guard, `All selected items have` / `Some selected items have` + `Raw CSV (Replace all)` keywords, disabled autosave with `Cancel` & `Apply to N Items` via `bulkPatchAssets`, plus batch `Re-embed EXIF (Optional)` via `bulkReEmbedAssetsExif`), and wired Gallery & CSV bulk triggers in `frontend/pages/results.js`.
   - Expanded frontend tests (`38` passing), ran `node --check`, passed `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `38` frontend `node --test`, `157` backend `pytest`, Ruff clean), and verified live Electron + FastAPI CDP (`[CDP_SMOKE_526_OK]`, `0` errors).
-- **Sub-Phase 5.27 *(this commit)***:
+- **Sub-Phase 5.27 (`0feb97a`)**:
   - Audited Addendum 7 (`5.23`-`5.26`) test coverage across `tests/backend/` (`157` pytest) and `tests/frontend/` (`38` node tests), adding explicit CSV `Shift+Click` range selection, header `#resCsvSelectAll`, and CSV double-click Bulk Modal trigger coverage in `tests/frontend/pages_and_controls.test.mjs`.
   - Synchronized `DESIGN.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, and `docs/HANDOFF.md` with Addendum 7 architecture & styling details (`5.23`-`5.27` `[COMPLETE]`, Phase TBD `[DEFERRED]`).
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`), ran `.\scripts\build.ps1 -Clean` cleanly (`dist/rj-auto-metadata-installer.exe`, `RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke (`[CDP_SMOKE_527_DIST_OK]`, `errors: 0`).
+- **Sub-Phase 5.28 *(this commit)***:
+  - Replaced Shutterstock `"The Arts"` with canonical `"Arts"` (`data-testid="Arts"` DOM value `11`) across `ai_prompt.py`, `sanitizer.py`, `category_service.py`, `docs/references/platform_csv_schemas.md`, `docs/DECISIONS.md`, and backend tests; added MiriCanvas `"Video"` content type + `.mp4`/non-gif video auto-detection in `csv_service.py`.
+  - Unified `custom_instruction` + legacy `hint` fallback into one `AI Guidance` prompt block, wired opt-in `auto_detect_mature_nudity` (`is_mature_content` vs `is_nudity`), added `editorial_content`/`editorial_location`/`editorial_date` (`YYYY-MM-DD`) settings + `EDITORIAL_METADATA_REQUIRED` preflight + deterministic editorial flags, added idempotent locale-independent Shutterstock CSV dateline formatting (`format_shutterstock_editorial_description()`), emitted `platform_meta` on queue `item_update` WS events, humanized EXIF skipped/warning log phrasing (`_humanize_exif_status()`), and added `db_job_id` to `exports.py` `emit_log` calls.
+  - Updated & expanded backend unit/integration tests (`161` pytest passing, Ruff clean) and passed `.\scripts\check.ps1` (`[CHECK_OK]`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Await owner review of `Sub-Phase 5.23`-`5.27` (Addendum 7) deliverables on `task/electron-vanilla-ui`, or explicit instruction before merging into `dev` or starting deferred `Phase TBD` (`4.0.0` release prep).
+- Proceed to `Sub-Phase 5.29`: restructure `.rc-ac-pagination` clusters, unify `results.page`/`results.pageSize` with auto-clamp, add `localStorage` session persistence (`Workspace` & `Results` prefs + `Ready` queue / `lastDisplayedJobId` restore), and align `Logs` job dropdown + UI bracket stripping.

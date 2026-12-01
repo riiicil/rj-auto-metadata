@@ -9,6 +9,7 @@ import re
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +98,29 @@ MIRICANVAS_CONTENT_TYPES: tuple[str, ...] = (
     "SVG element",
     "PNG element",
     "Background",
+    "Video",
     "None",
+)
+
+_EDITORIAL_MONTH_NAMES: tuple[str, ...] = (
+    "",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+_EDITORIAL_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_EDITORIAL_DATELINE_PREFIX_RE = re.compile(
+    r"^[^\r\n]{1,180}?\s-\s(?:January|February|March|April|May|June|July|August|"
+    r"September|October|November|December)\s+[1-9]\d?\s+\d{4}:\s*"
 )
 
 
@@ -382,6 +405,7 @@ _MIRICANVAS_CONTENT_TYPE_MAP: dict[str, str] = {
     "svg element": "SVG element",
     "png element": "PNG element",
     "background": "Background",
+    "video": "Video",
     "none": "None",
 }
 
@@ -397,7 +421,57 @@ def detect_miricanvas_content_type(extension: str) -> str:
         return "PNG element"
     if ext in (".svg", ".eps", ".ai"):
         return "SVG element"
+    if ext in VIDEO_EXTENSIONS and ext != ".gif":
+        return "Video"
     return "None"
+
+
+def format_editorial_date_label(raw_date: str | None) -> str:
+    """Format an ISO ``YYYY-MM-DD`` date as locale-independent ``Month Day Year``."""
+    cleaned = str(raw_date or "").strip()
+    match = _EDITORIAL_ISO_DATE_RE.fullmatch(cleaned)
+    if not match:
+        return ""
+    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    try:
+        parsed = date(year, month, day)
+    except ValueError:
+        return ""
+    return f"{_EDITORIAL_MONTH_NAMES[parsed.month]} {parsed.day} {parsed.year}"
+
+
+def strip_shutterstock_editorial_prefix(description: str | None) -> str:
+    """Remove leading Shutterstock editorial dateline prefixes idempotently."""
+    text = str(description or "").strip()
+    while True:
+        updated = _EDITORIAL_DATELINE_PREFIX_RE.sub("", text, count=1).lstrip()
+        if updated == text:
+            return text
+        text = updated
+
+
+def format_shutterstock_editorial_description(
+    description: str | None,
+    *,
+    editorial: str | None,
+    location: str | None,
+    editorial_date: str | None,
+    max_chars: int = 200,
+) -> str:
+    """Format Shutterstock CSV description with dateline when Editorial is active."""
+    base_clean = sanitize_csv_field(strip_shutterstock_editorial_prefix(description))
+    is_editorial = str(editorial or "").strip().lower() == "yes"
+    clean_loc = sanitize_csv_field(str(location or "").strip())
+    date_label = format_editorial_date_label(editorial_date)
+
+    if is_editorial and clean_loc and date_label:
+        combined = f"{clean_loc} - {date_label}: {base_clean}" if base_clean else f"{clean_loc} - {date_label}:"
+        return sanitize_description(
+            combined,
+            max_chars=max_chars,
+            ensure_trailing_period=bool(base_clean),
+        )
+    return sanitize_description(base_clean, max_chars=max_chars, ensure_trailing_period=True)
 
 
 def _normalize_miricanvas_content_type(value: str | None, extension: str) -> str:
@@ -530,6 +604,19 @@ def _build_platform_row(
             _get_meta_value(meta, "shutterstock_editorial", "editorial_shutterstock"),
             default="no",
         )
+        editorial_location = _get_meta_value(
+            meta, "shutterstock_editorial_location", "editorial_location"
+        )
+        editorial_date = _get_meta_value(
+            meta, "shutterstock_editorial_date", "editorial_date"
+        )
+        ss_description = format_shutterstock_editorial_description(
+            item.description,
+            editorial=editorial_val,
+            location=editorial_location,
+            editorial_date=editorial_date,
+            max_chars=200,
+        )
         mature_val = _normalize_yes_no(
             _get_meta_value(
                 meta,
@@ -547,7 +634,7 @@ def _build_platform_row(
         )
         return [
             clean_filename,
-            desc_200,
+            ss_description,
             ", ".join(ss_tags),
             ss_cat,
             editorial_val,

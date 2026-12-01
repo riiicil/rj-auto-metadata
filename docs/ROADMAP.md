@@ -214,6 +214,27 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Expand backend/frontend Addendum 7 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` & `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via CDP (`[CDP_SMOKE_527_DIST_OK]`, `0` console/CSP errors).
 - [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
 
+#### Sub-Phase 5.28 — `feat(backend): add mature/editorial flags, MiriCanvas video, and Arts` `[COMPLETE]`
+- [x] Replace `"The Arts"` -> `"Arts"` across `ai_prompt.py`, `sanitizer.py`, `category_service.py`, `docs/references/platform_csv_schemas.md`, `docs/DECISIONS.md`, and backend tests; add MiriCanvas `"Video"` content type + `.mp4`/non-gif video auto-detect in `csv_service.py`.
+- [x] Unify `AI Guidance` (`custom_instruction` + legacy `hint` fallback) and add `auto_detect_mature_nudity` independent `is_mature_content`/`is_nudity` prompt/sanitizer wiring, `editorial_content`/`editorial_location`/`editorial_date` schema & `EDITORIAL_METADATA_REQUIRED` preflight, deterministic `platform_meta`, idempotent Shutterstock CSV dateline formatting, `_humanize_exif_status()` logs in `queue_service.py`, and `db_job_id` on `exports.py` logs.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`161` pytest, Ruff clean, `38` frontend tests, Electron `tsc` clean) + inline docs updated & committed.
+
+#### Sub-Phase 5.29 — `feat(ui): unify pagination, persist session state, and polish Logs` `[PLANNED]`
+- [ ] Restructure `.rc-ac-pagination` clusters (`pagination.js`), unify `results.page`/`results.pageSize` with safe auto-clamp, persist UI & Workspace `Ready`/`lastDisplayedJobId` session state via `localStorage`, and align `Logs` job dropdown (`#N · <shortFolder> (done/total)`) + bracket stripping.
+- [ ] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.30 — `feat(ui): clean Workspace cards, Inspector controls, and preview modal` `[PLANNED]`
+- [ ] Clean Workspace List/Grid cards (strip media-type/size/EXIF pills, keep `File Path`, top-right Grid badge without double border), align Workspace Preview Modal `ASSET DETAILS` (removing header status & `GENERATED TITLE`), add dark `<input type="date">`, simplify `AI Guidance`/`Delay`/`Move / Delete Source Originals`, and add `Auto-Detect Mature / Nudity` + `Editorial Content` + mandatory Start guard.
+- [ ] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.31 — `feat(ui): polish Results cards, CSV dateline, and Metadata modal` `[PLANNED]`
+- [ ] Simplify `#resFooterSummary`, clean Gallery List/Grid cards & duplicate `CSV_LEFT_HEADERS` `'filename'`, render reversible live Shutterstock CSV dateline prefix w/ prefix stripping on edit, add MiriCanvas `'Video'` + strict `'Arts'` in `validators.js`, align Single-Item `ASSET DETAILS`, and reorganize `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals.
+- [ ] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.32 — `test(ui): expand Addendum 8 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Audit/expand backend & frontend Addendum 8 suites (including strict zero `"The Arts"` guard), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
+- [ ] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+
 ---
 
 ### Phase TBD: Unscheduled Release Readiness (`task/packaging-release-v4`) `[DEFERRED]`

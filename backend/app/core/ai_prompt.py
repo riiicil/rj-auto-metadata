@@ -73,6 +73,7 @@ ADOBE_STOCK_CATEGORIES: dict[str, str] = {
 SHUTTERSTOCK_IMAGE_CATEGORIES: tuple[str, ...] = (
     "Abstract",
     "Animals/Wildlife",
+    "Arts",
     "Backgrounds/Textures",
     "Beauty/Fashion",
     "Buildings/Landmarks",
@@ -94,13 +95,13 @@ SHUTTERSTOCK_IMAGE_CATEGORIES: tuple[str, ...] = (
     "Signs/Symbols",
     "Sports/Recreation",
     "Technology",
-    "The Arts",
     "Transportation",
     "Vintage",
 )
 
 SHUTTERSTOCK_VIDEO_CATEGORIES: tuple[str, ...] = (
     "Animals/Wildlife",
+    "Arts",
     "Backgrounds/Textures",
     "Buildings/Landmarks",
     "Business/Finance",
@@ -117,7 +118,6 @@ SHUTTERSTOCK_VIDEO_CATEGORIES: tuple[str, ...] = (
     "Signs/Symbols",
     "Sports/Recreation",
     "Technology",
-    "The Arts",
     "Transportation",
 )
 
@@ -151,6 +151,7 @@ class PromptConfig:
     is_video: bool = False
     is_vector: bool = False
     auto_category: bool = True
+    auto_detect_mature_nudity: bool = False
     language: str = "en"
 
 
@@ -270,6 +271,7 @@ def build_prompt_config_from_settings(
         is_video=is_video,
         is_vector=is_vector,
         auto_category=bool(auto_cat),
+        auto_detect_mature_nudity=bool(merged.get("auto_detect_mature_nudity", False)),
         language=str(merged.get("language") or "en").strip() or "en",
     )
 
@@ -321,18 +323,18 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
         intro = "Analyze the entire image accurately and produce production-ready commercial stock metadata."
         ss_categories = SHUTTERSTOCK_IMAGE_CATEGORIES
 
-    hint_text = (config.hint or "").strip()
     custom_text = (config.custom_instruction or "").strip()
+    legacy_hint = (config.hint or "").strip()
+    if custom_text and legacy_hint and legacy_hint.lower() not in custom_text.lower():
+        combined_guidance = f"{custom_text}\n{legacy_hint}"
+    else:
+        combined_guidance = custom_text or legacy_hint
     inject_text = (config.inject_keywords or "").strip()
 
     guidance_parts: list[str] = []
-    if hint_text:
+    if combined_guidance:
         guidance_parts.append(
-            f"User context / ground-truth hint (incorporate accurately):\n\"{hint_text}\""
-        )
-    if custom_text:
-        guidance_parts.append(
-            f"Additional user instructions (prioritize these while keeping the JSON schema intact):\n\"{custom_text}\""
+            f"AI Guidance (prioritize user context and instructions while keeping the JSON schema intact):\n\"{combined_guidance}\""
         )
     if inject_text:
         guidance_parts.append(
@@ -341,9 +343,9 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
     guidance_section = ("\n\n" + "\n\n".join(guidance_parts)) if guidance_parts else ""
 
     total_title_note = ""
-    if hint_text or custom_text:
+    if combined_guidance:
         total_title_note = (
-            f" The TOTAL final title (including any additions from user instructions) "
+            f" The TOTAL final title (including any additions from AI guidance) "
             f"must not exceed {bounds['title_max_chars']} characters."
         )
 
@@ -360,7 +362,7 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
             '"adobe_stock_category" and "shutterstock_category" to "".'
         )
 
-    schema_obj = {
+    schema_obj: dict[str, Any] = {
         "title": (
             f"string, minimum {bounds['title_min_words']} words, "
             f"maximum {bounds['title_max_chars']} characters, descriptive, no special characters"
@@ -380,13 +382,30 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
         else "empty string",
     }
 
+    compliance_requirements = ""
+    if config.auto_detect_mature_nudity:
+        schema_obj["is_mature_content"] = (
+            "boolean (true if mature content under Shutterstock rules, else false)"
+        )
+        schema_obj["is_nudity"] = (
+            "boolean (true ONLY if nudity or sexually revealing anatomy under Depositphotos rules, else false)"
+        )
+        compliance_requirements = (
+            "\n- Content Compliance Flags (classify BOTH booleans independently):\n"
+            '  * "is_mature_content" (Shutterstock Mature standard): true for nudity/sensual themes, '
+            "violence/gore, weapons, drugs/smoking, horror, or adult-oriented themes; otherwise false.\n"
+            '  * "is_nudity" (Depositphotos Nudity standard): true ONLY for artistic, editorial, or erotic '
+            "nudity, exposed intimate anatomy, or sexually suggestive/revealing content (keep false for "
+            "non-sexual violence, weapons, horror, or ordinary swimwear/fitness)."
+        )
+
     user_prompt = (
         f"{intro}{guidance_section}\n\n"
         "Output requirements:\n"
         f"- Title: minimum {bounds['title_min_words']} words, maximum {bounds['title_max_chars']} characters.{total_title_note}\n"
         f"- Description: minimum {bounds['desc_min_words']} words, maximum {bounds['desc_max_chars']} characters.\n"
         f"- Keywords: provide {request_kw} tags (single-word and 2-word phrases allowed), aiming for at least {target_kw} clean unique tags.\n"
-        f"- {category_section}\n\n"
+        f"- {category_section}{compliance_requirements}\n\n"
         "Required JSON Output Schema:\n"
         f"{json.dumps(schema_obj, indent=2)}\n\n"
         "Return ONLY the valid JSON object matching the schema above."

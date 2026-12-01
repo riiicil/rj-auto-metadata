@@ -166,6 +166,7 @@ def export_job_endpoint(
             f"CSV export aborted for job #{job_id} (locked: {locked_names})",
             level="WARNING",
             label=job.label,
+            db_job_id=job_id,
         )
         return JSONResponse(
             status_code=423,
@@ -257,6 +258,7 @@ def export_job_endpoint(
                 ),
                 level="INFO",
                 label=job.label,
+                db_job_id=job_id,
             )
         elif result.exported_files:
             emit_log(
@@ -264,6 +266,7 @@ def export_job_endpoint(
                 f"Exported CSVs for job #{job_id} to '{result.output_dir}'",
                 level="INFO",
                 label=job.label,
+                db_job_id=job_id,
             )
         else:
             emit_log(
@@ -271,6 +274,7 @@ def export_job_endpoint(
                 f"Skipped CSV export for job #{job_id}: 0 compatible completed assets for {', '.join(selected_platforms)}",
                 level="INFO",
                 label=job.label,
+                db_job_id=job_id,
             )
     else:
         emit_log(
@@ -278,6 +282,7 @@ def export_job_endpoint(
             f"Export failed for job #{job_id}: {', '.join(result.failed_platforms)}",
             level="ERROR",
             label=job.label,
+            db_job_id=job_id,
         )
 
     return ExportJobResponse(

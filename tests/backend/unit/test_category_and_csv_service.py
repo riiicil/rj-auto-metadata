@@ -25,6 +25,7 @@ from app.services.category_service import (
 )
 from app.services.csv_service import (
     DEFAULT_CSV_SUBDIR,
+    MIRICANVAS_CONTENT_TYPES,
     PLATFORM_FILENAMES,
     PLATFORM_SUPPORTED_EXTENSIONS,
     SUPPORTED_PLATFORMS,
@@ -33,7 +34,10 @@ from app.services.csv_service import (
     export_items_to_csvs,
     export_job_csvs,
     filter_items_for_platform,
+    format_editorial_date_label,
+    format_shutterstock_editorial_description,
     resolve_csv_output_dir,
+    strip_shutterstock_editorial_prefix,
 )
 
 
@@ -62,8 +66,9 @@ def test_adobe_stock_and_shutterstock_ai_first_category_resolution() -> None:
     assert resolve_adobe_stock_category("", "zzz", "qqq", ["xxx"]) == ""
     assert resolve_adobe_stock_category("11", "Mountain", "", ["nature"], auto_category=False) == ""
 
-    # Shutterstock AI-first resolution + legacy alias normalization ("Arts" -> "The Arts", typo fix)
-    assert resolve_shutterstock_category("Arts", "zzz", "", [], is_video=False) == "The Arts"
+    # Shutterstock AI-first resolution + pure "Arts" label + typo fix
+    assert resolve_shutterstock_category("Arts", "zzz", "", [], is_video=False) == "Arts"
+    assert resolve_shutterstock_category("The Arts", "oil painting canvas", "", ["art"], is_video=False) == "Arts"
     assert (
         resolve_shutterstock_category("sports/recreaction", "zzz", "", [], is_video=True)
         == "Sports/Recreation"
@@ -163,7 +168,7 @@ def test_six_platform_csv_schemas_quoting_sanitizers_and_limits(tmp_path: Path) 
         "Mature content",
         "illustration",
     ]
-    assert ss_rows[1][3:] == ["The Arts", "no", "no", "no"]
+    assert ss_rows[1][3:] == ["Arts", "no", "no", "no"]
     assert ss_rows[2][3:] == ["Abstract", "no", "no", "yes"]
 
     # 3. 123RF (properly CSV-quoted filename + configurable country; .eps & .jpg both supported)
@@ -224,13 +229,15 @@ def test_resolve_csv_output_dir_defaults_and_overrides(tmp_path: Path) -> None:
 
 
 def test_platform_meta_overrides_and_miricanvas_content_type_detection(tmp_path: Path) -> None:
+    assert "Video" in MIRICANVAS_CONTENT_TYPES
     assert detect_miricanvas_content_type(".jpg") == "Photo"
     assert detect_miricanvas_content_type(".JPEG") == "Photo"
     assert detect_miricanvas_content_type(".png") == "PNG element"
     assert detect_miricanvas_content_type(".svg") == "SVG element"
     assert detect_miricanvas_content_type(".eps") == "SVG element"
     assert detect_miricanvas_content_type(".ai") == "SVG element"
-    assert detect_miricanvas_content_type(".mp4") == "None"
+    assert detect_miricanvas_content_type(".mp4") == "Video"
+    assert detect_miricanvas_content_type(".mov") == "Video"
     assert detect_miricanvas_content_type(".gif") == "None"
 
     items = [
@@ -498,3 +505,85 @@ def test_export_job_csvs_from_sqlite_and_surface_permission_error(
             export_items_to_csvs(tmp_path / "csv_locked_raise", [item], raise_on_error=True)
     finally:
         reset_engine()
+
+
+def test_shutterstock_editorial_dateline_formatting_and_miri_video_csv(tmp_path: Path) -> None:
+    assert format_editorial_date_label("2026-12-01") == "December 1 2026"
+    assert format_editorial_date_label("2026-02-09") == "February 9 2026"
+    assert format_editorial_date_label("invalid-date") == ""
+
+    formatted_once = format_shutterstock_editorial_description(
+        "Commuters boarding rapid transit train at dusk",
+        editorial="yes",
+        location="Jakarta, Indonesia",
+        editorial_date="2026-12-01",
+    )
+    assert (
+        formatted_once
+        == "Jakarta, Indonesia - December 1 2026: Commuters boarding rapid transit train at dusk."
+    )
+    # Must be idempotent when re-applied
+    assert (
+        format_shutterstock_editorial_description(
+            formatted_once,
+            editorial="yes",
+            location="Jakarta, Indonesia",
+            editorial_date="2026-12-01",
+        )
+        == formatted_once
+    )
+    # Toggling editorial off removes the dateline cleanly without changing raw body
+    assert (
+        format_shutterstock_editorial_description(
+            formatted_once,
+            editorial="no",
+            location="Jakarta, Indonesia",
+            editorial_date="2026-12-01",
+        )
+        == "Commuters boarding rapid transit train at dusk."
+    )
+    assert strip_shutterstock_editorial_prefix(formatted_once) == (
+        "Commuters boarding rapid transit train at dusk."
+    )
+
+    items = [
+        CsvExportItem(
+            filename="station_clip.mp4",
+            title="Jakarta Commuter Train Arrival",
+            description="Passengers entering modern metro train during rush hour",
+            keywords=("jakarta", "commuter train", "station"),
+            adobe_category="20",
+            shutterstock_category="Transportation",
+            is_video=True,
+            extension=".mp4",
+            platform_meta={
+                "shutterstock_editorial": "yes",
+                "shutterstock_editorial_location": "Jakarta, Indonesia",
+                "shutterstock_editorial_date": "2026-12-01",
+                "depositphotos_editorial": "yes",
+                "vecteezy_license": "editorial",
+            },
+        )
+    ]
+    out_dir = tmp_path / "editorial_csv"
+    res = export_items_to_csvs(out_dir, items)
+    assert res.ok is True
+
+    ss_rows = _read_csv(out_dir / PLATFORM_FILENAMES["shutterstock"])
+    assert (
+        ss_rows[1][1]
+        == "Jakarta, Indonesia - December 1 2026: Passengers entering modern metro train during rush hour."
+    )
+    assert ss_rows[1][4] == "yes"
+
+    # Other platforms never receive Shutterstock's dateline prefix
+    vz_rows = _read_csv(out_dir / PLATFORM_FILENAMES["vecteezy"])
+    assert vz_rows[1][2] == "Passengers entering modern metro train during rush hour."
+    assert vz_rows[1][4] == "editorial"
+
+    dp_rows = _read_csv(out_dir / PLATFORM_FILENAMES["depositphotos"])
+    assert dp_rows[1][1] == "Passengers entering modern metro train during rush hour."
+    assert dp_rows[1][4] == "yes"
+
+    mc_rows = _read_csv(out_dir / PLATFORM_FILENAMES["miricanvas"])
+    assert mc_rows[1][5] == "Video"

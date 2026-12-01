@@ -138,11 +138,23 @@ _KEY_ALIAS_MAP: dict[str, tuple[str, int]] = {
     "shutterstock_category": ("shutterstock_category", 0),
     "ss_category": ("shutterstock_category", 1),
     "category_1": ("shutterstock_category", 2),
+    "is_mature_content": ("is_mature_content", 0),
+    "mature_content": ("is_mature_content", 1),
+    "shutterstock_mature": ("is_mature_content", 2),
+    "is_mature": ("is_mature_content", 3),
+    "is_nudity": ("is_nudity", 0),
+    "nudity": ("is_nudity", 1),
+    "depositphotos_nudity": ("is_nudity", 2),
 }
 
 _PARTIAL_STR_FIELD_RE = re.compile(
     r'"(?P<key>title|headline|description|caption|desc|adobe_stock_category|as_category|adobestock_category|category|shutterstock_category|ss_category|category_1)"'
     r'\s*:\s*"(?P<val>(?:\\.|[^"\\])*)"',
+    re.IGNORECASE,
+)
+_PARTIAL_BOOL_FIELD_RE = re.compile(
+    r'"(?P<key>is_mature_content|mature_content|shutterstock_mature|is_mature|is_nudity|nudity|depositphotos_nudity)"'
+    r'\s*:\s*(?P<val>true|false|"true"|"false"|"yes"|"no"|1|0)',
     re.IGNORECASE,
 )
 _PARTIAL_KW_START_RE = re.compile(
@@ -269,6 +281,11 @@ def _salvage_partial_metadata(raw_text: str) -> dict[str, Any] | None:
         val = _decode_json_string_literal(match.group("val"))
         if key not in salvaged:
             salvaged[key] = val
+
+    for match in _PARTIAL_BOOL_FIELD_RE.finditer(raw_text):
+        key = match.group("key")
+        if key not in salvaged:
+            salvaged[key] = _coerce_bool(match.group("val").strip('"'))
 
     kw_match = _PARTIAL_KW_START_RE.search(raw_text)
     if kw_match:
@@ -606,6 +623,21 @@ def sanitize_filename(
     return text[:max_length].strip(" .") or fallback
 
 
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    """Parse flexible JSON/text boolean representations safely."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"true", "yes", "1", "y", "on"}:
+            return True
+        if token in {"false", "no", "0", "n", "off", ""}:
+            return False
+    return default
+
+
 def _normalize_shutterstock_category(raw_cat: Any) -> str:
     cleaned = str(raw_cat or "").strip()
     if not cleaned:
@@ -613,8 +645,6 @@ def _normalize_shutterstock_category(raw_cat: Any) -> str:
     lower = cleaned.lower()
     if lower == "sports/recreaction":
         return "Sports/Recreation"
-    if lower == "arts":
-        return "The Arts"
     return cleaned
 
 
@@ -668,4 +698,6 @@ def sanitize_metadata(
         "shutterstock_category": _normalize_shutterstock_category(
             normalized.get("shutterstock_category")
         ),
+        "is_mature_content": _coerce_bool(normalized.get("is_mature_content"), False),
+        "is_nudity": _coerce_bool(normalized.get("is_nudity"), False),
     }

@@ -10,7 +10,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +87,10 @@ class PipelineConfig:
     country_123rf: str = "ID"
     auto_export_csv: bool = True
     csv_export_platforms: tuple[str, ...] = SUPPORTED_PLATFORMS
+    auto_detect_mature_nudity: bool = False
+    editorial_content: bool = False
+    editorial_location: str = ""
+    editorial_date: str = ""
     vision_max_edge_px: int = DEFAULT_VISION_MAX_EDGE_PX
     vision_jpeg_quality: int = DEFAULT_VISION_JPEG_QUALITY
     workers: int = 3
@@ -117,6 +121,7 @@ class PipelineConfig:
             "custom_instruction": self.custom_instruction,
             "inject_keywords": self.inject_keywords,
             "auto_kategori": self.auto_category,
+            "auto_detect_mature_nudity": self.auto_detect_mature_nudity,
             "language": self.language,
         }
 
@@ -132,6 +137,7 @@ class PipelineItemResult:
     keywords: tuple[str, ...] = ()
     adobe_category_id: str = ""
     shutterstock_category: str = ""
+    platform_meta: dict[str, str] = field(default_factory=dict)
     exif_status: str = "pending"
     error_code: str | None = None
     error_message: str | None = None
@@ -279,6 +285,10 @@ def build_pipeline_config(
         country_123rf=str(merged.get("country_123rf") or "ID").strip().upper() or "ID",
         auto_export_csv=bool(merged.get("auto_export_csv", True)),
         csv_export_platforms=export_platforms,
+        auto_detect_mature_nudity=bool(merged.get("auto_detect_mature_nudity", False)),
+        editorial_content=bool(merged.get("editorial_content", False)),
+        editorial_location=str(merged.get("editorial_location") or "").strip(),
+        editorial_date=str(merged.get("editorial_date") or "").strip(),
         vision_max_edge_px=_to_int(
             merged.get("vision_max_edge_px"), DEFAULT_VISION_MAX_EDGE_PX, 512, 2048
         ),
@@ -539,9 +549,34 @@ async def process_single_asset(
         auto_category=config.auto_category,
     )
 
+    resolved_platform_meta: dict[str, str] = {}
+    if config.auto_detect_mature_nudity:
+        resolved_platform_meta["shutterstock_mature"] = (
+            "yes" if sanitized.get("is_mature_content") else "no"
+        )
+        resolved_platform_meta["depositphotos_nudity"] = (
+            "yes" if sanitized.get("is_nudity") else "no"
+        )
+    if config.editorial_content:
+        resolved_platform_meta["shutterstock_editorial"] = "yes"
+        resolved_platform_meta["depositphotos_editorial"] = "yes"
+        resolved_platform_meta["vecteezy_license"] = "editorial"
+        clean_loc = str(config.editorial_location or "").strip()
+        clean_date = str(config.editorial_date or "").strip()
+        if clean_loc:
+            resolved_platform_meta["shutterstock_editorial_location"] = clean_loc
+        if clean_date:
+            resolved_platform_meta["shutterstock_editorial_date"] = clean_date
+
     if force_cancel_event.is_set():
         return PipelineItemResult(
             status=ItemStatus.CANCELLED,
+            title=sanitized["title"],
+            description=sanitized["description"],
+            keywords=tuple(sanitized["keywords"]),
+            adobe_category_id=as_cat,
+            shutterstock_category=ss_cat,
+            platform_meta=resolved_platform_meta,
             exif_status=ExifStatus.CANCELLED.value,
             error_code="CANCELLED",
             error_message="Processing cancelled before output copy.",
@@ -576,6 +611,7 @@ async def process_single_asset(
             keywords=tuple(sanitized["keywords"]),
             adobe_category_id=as_cat,
             shutterstock_category=ss_cat,
+            platform_meta=resolved_platform_meta,
             error_code="OUTPUT_COPY_FAILED",
             error_message=f"Failed to copy asset to output directory: {exc}",
             is_fatal=False,
@@ -609,6 +645,7 @@ async def process_single_asset(
             keywords=tuple(sanitized["keywords"]),
             adobe_category_id=as_cat,
             shutterstock_category=ss_cat,
+            platform_meta=resolved_platform_meta,
             exif_status=exif_res.status.value,
             error_code="CANCELLED",
             error_message=exif_res.error or "ExifTool embedding cancelled.",
@@ -624,6 +661,7 @@ async def process_single_asset(
         keywords=tuple(sanitized["keywords"]),
         adobe_category_id=as_cat,
         shutterstock_category=ss_cat,
+        platform_meta=resolved_platform_meta,
         exif_status=exif_res.status.value,
         error_code=exif_warning_code,
         error_message=exif_warning_msg,

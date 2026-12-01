@@ -12,11 +12,11 @@
 | Platform | Output File | Header Row (Exact) | Quoting & Field Rules | Addendum 5 Schema & Filter Rules |
 | :--- | :--- | :--- | :--- | :--- |
 | **Adobe Stock** | `adobe_stock_export.csv` | `Filename,Title,Keywords,Category,Releases` | `csv.writer` (`QUOTE_MINIMAL`); `Title` <= 200 chars, keeps `:`, ends with `.`; max **49** keywords; `Category` numeric ID (`"1"`..`"21"`); `Releases` from `platform_meta` (default `""`). | Supports `.ai`, `.eps`, `.svg`, `.jpg`, `.jpeg`, `.png`, `.mov`, `.mp4`, `.mpg`, `.mpeg`. |
-| **Shutterstock** | `shutterstock_export.csv` | `Filename,Description,Keywords,Categories,Editorial,Mature content,illustration` | `csv.writer` (`QUOTE_MINIMAL`); `Description` <= 200 chars; max **50** keywords; `Categories` uses v4 canonical **26 Image / 19 Video** set (`'The Arts'` canonical, `'Arts'` alias); `Editorial` default `"no"`; `Mature content` default `"no"`; `illustration` defaults `"yes"` for vectors (`.svg`, `.eps`, `.ai`) else `"no"` (all 3 overridable via `platform_meta`). | Supports `.eps`, `.jpg`, `.jpeg`, `.tiff`, `.tif`, `.mov`, `.mp4`. |
+| **Shutterstock** | `shutterstock_export.csv` | `Filename,Description,Keywords,Categories,Editorial,Mature content,illustration` | `csv.writer` (`QUOTE_MINIMAL`); `Description` <= 200 chars (prepends `"{City, State / Country} - {Month Day Year}: "` idempotently during export when `Editorial="yes"` with valid location/date); max **50** keywords; `Categories` uses v4 canonical **26 Image / 19 Video** set (`'Arts'` canonical, zero `'The Arts'` alias); `Editorial` default `"no"`; `Mature content` default `"no"`; `illustration` defaults `"yes"` for vectors (`.svg`, `.eps`, `.ai`) else `"no"` (all overridable via `platform_meta`). | Supports `.eps`, `.jpg`, `.jpeg`, `.tiff`, `.tif`, `.mov`, `.mp4`. |
 | **123RF** | `123rf_export.csv` | `oldfilename,"123rf_filename","description","keywords","country"` | `123rf_filename` `""`; `description` <= 200 chars; max **50** keywords; `country` resolves per-item `platform_meta.country_123rf` fallback setting/default `"ID"`. | Supports `.eps`, `.jpg`, `.jpeg`, `.mov`, `.mp4`, `.wmv`, `.avi`, `.m2ts`. |
 | **Vecteezy** | `vecteezy_export.csv` | `Filename,Title,Description,Keywords,License` | **Exact 5 columns** (`Id` removed in Sub-Phase `5.12`); `Title` <= 200 chars (`:` -> ` -`, ends with `.`); `Description` <= 200 chars; keywords lowercased & standalone `"vector"`/`"vectors"` stripped; `License` in `"pro"`, `"free"`, `"editorial"` (default `"pro"`). | Supports `.eps`, `.ai`, `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.mov`. |
 | **Depositphotos** | `depositphotos_export.csv` | `Filename,description,Keywords,Nudity,Editorial` | `csv.writer` (`QUOTE_MINIMAL`); canonical **5-column** format; max **50** keywords; `Nudity` default `"no"`; `Editorial` default `"no"` (both overridable via `platform_meta`). | Supports `.eps`, `.ai`, `.jpg`, `.jpeg`, `.png`, `.mov`, `.mp4`, `.mpg`, `.mpeg`, `.avi`, `.wmv`, `.asf`, `.dv`, `.flv`. |
-| **Miri Canvas** | `miri_canvas_export.csv` | `fileName,"uniqueId","elementName","keywords","tier","contentType"` | Physical CSV keeps all 6 columns (`uniqueId` always `""`; omitted in `Results -> CSV` preview table UI); `fileName` extension stripped; `elementName` <= 100 chars; max **25** keywords joined with `", "`; `tier` in `"Premium"`/`"Standard"` (default `"Premium"`); `contentType` in `"Photo"`, `"Photo (cut-out)"`, `"SVG element"`, `"PNG element"`, `"Background"`, `"None"` (auto-detected from extension unless overridden). | Supports `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.gif`. |
+| **Miri Canvas** | `miri_canvas_export.csv` | `fileName,"uniqueId","elementName","keywords","tier","contentType"` | Physical CSV keeps all 6 columns (`uniqueId` always `""`; omitted in `Results -> CSV` preview table UI); `fileName` extension stripped; `elementName` <= 100 chars; max **25** keywords joined with `", "`; `tier` in `"Premium"`/`"Standard"` (default `"Premium"`); `contentType` in `"Photo"`, `"Photo (cut-out)"`, `"SVG element"`, `"PNG element"`, `"Background"`, `"Video"`, `"None"` (auto-detected from extension unless overridden, e.g. `.mp4` -> `"Video"`). | Supports `.svg`, `.jpg`, `.jpeg`, `.png`, `.mp4`, `.gif`. |
 
 > [!IMPORTANT]
 > **Cross-Platform Behavior & Depositphotos Official Rules**:
@@ -62,12 +62,13 @@ Verified 1-to-1 against `RJ_AIO_Metadata/src/services/AiPrompt.js`. Adobe Stock 
 Verified against `RJ_AIO_Metadata/src/services/AiPrompt.js` (`SHUTTERSTOCK_PHOTO_CATEGORY_IDS` & `SHUTTERSTOCK_VIDEO_CATEGORY_IDS`):
 - **Photo / Vector / Illustration**: **26** categories.
 - **Video**: **19** categories (strictly excludes **7** image-only categories: `Abstract`, `Beauty/Fashion`, `Celebrities`, `Interiors`, `Miscellaneous`, `Parks/Outdoor`, `Vintage`; note `Transportation` ID differs in DOM `0` vs `19`, while CSV uses category string names).
-- **Arts Naming (`The Arts` vs legacy `Arts`)**: `RJ_AIO_Metadata` uses `'The Arts'`; v4 normalizes `'Arts'` -> `'The Arts'` on Phase 3.3 cutover while Phase 0 baseline tests retain legacy `for_shutterstock.py` `'Arts'`.
+- **Arts Naming (`Arts`)**: Cross-checked directly against live Shutterstock Photo (`26`) and Video (`19`) DOM (`data-testid="Arts"`, value `11`): canonical Shutterstock label is strictly **`Arts`** across all v4 backend, frontend, and CSV schemas.
 
 | Canonical v4 Category Name | Photo / Vector (`26`) | Video (`19`) | Legacy CSV `allowed_image` (`20`) | AIO DOM ID (Photo / Video) |
 | :--- | :---: | :---: | :---: | :---: |
 | `Abstract` | `[YES]` | `[NO]` *(image-only)* | `[YES]` | `26` / `—` |
 | `Animals/Wildlife` | `[YES]` | `[YES]` | `[YES]` | `1` / `1` |
+| `Arts` | `[YES]` | `[YES]` | `[YES]` (`Arts`) | `11` / `11` |
 | `Backgrounds/Textures` | `[YES]` | `[YES]` | `[YES]` | `3` / `3` |
 | `Beauty/Fashion` | `[YES]` | `[NO]` *(image-only)* | `[YES]` | `27` / `—` |
 | `Buildings/Landmarks` | `[YES]` | `[YES]` | `[YES]` | `2` / `2` |
@@ -89,7 +90,6 @@ Verified against `RJ_AIO_Metadata/src/services/AiPrompt.js` (`SHUTTERSTOCK_PHOTO
 | `Signs/Symbols` | `[YES]` | `[YES]` | `[YES]` | `17` / `17` |
 | `Sports/Recreation` *(fix `Recreaction`)* | `[YES]` | `[YES]` | `[YES]` | `18` / `18` |
 | `Technology` | `[YES]` | `[YES]` | `[YES]` | `16` / `16` |
-| `The Arts` *(legacy alias `Arts`)* | `[YES]` | `[YES]` | `[YES]` (`Arts`) | `11` / `11` |
 | `Transportation` | `[YES]` | `[YES]` | `[YES]` | `0` / `19` |
 | `Vintage` | `[YES]` | `[NO]` *(image-only)* | `[NO]` | `24` / `—` |
 
@@ -124,6 +124,8 @@ Per-item platform metadata overrides persist in `JobItem.platform_meta_json` (`J
 | :--- | :--- | :--- | :--- |
 | **Adobe Stock** | `adobe_releases` | `releases_adobe_stock`, `adobe_stock_releases`, `releases` | Free text (`""` default) |
 | **Shutterstock** | `shutterstock_editorial` | `editorial_shutterstock` | `"no"` (default) / `"yes"` |
+| **Shutterstock** | `shutterstock_editorial_location` | `editorial_location` | Free text (`"City, State / Country"`, used when `shutterstock_editorial="yes"`) |
+| **Shutterstock** | `shutterstock_editorial_date` | `editorial_date` | ISO `YYYY-MM-DD` (formatted as `Month Day Year` in Shutterstock CSV dateline) |
 | **Shutterstock** | `shutterstock_mature` | `shutterstock_mature_content`, `mature_content_shutterstock`, `mature_shutterstock` | `"no"` (default) / `"yes"` |
 | **Shutterstock** | `shutterstock_illustration` | `illustration_shutterstock` | `"yes"` for vectors (`.svg`, `.eps`, `.ai`), else `"no"` |
 | **123RF** | `country_123rf` | `123rf_country` | ISO 3166-1 alpha-2 uppercase (`"ID"` default) |
@@ -131,4 +133,4 @@ Per-item platform metadata overrides persist in `JobItem.platform_meta_json` (`J
 | **Depositphotos** | `depositphotos_nudity` | `nudity_depositphotos` | `"no"` (default) / `"yes"` |
 | **Depositphotos** | `depositphotos_editorial` | `editorial_depositphotos` | `"no"` (default) / `"yes"` |
 | **Miri Canvas** | `miricanvas_tier` | `tier_miricanvas` | `"Premium"` (default) / `"Standard"` |
-| **Miri Canvas** | `miricanvas_content_type` | `content_type_miricanvas`, `miricanvas_contenttype` | `"Photo"`, `"Photo (cut-out)"`, `"SVG element"`, `"PNG element"`, `"Background"`, `"None"` (auto-detected from extension if omitted) |
+| **Miri Canvas** | `miricanvas_content_type` | `content_type_miricanvas`, `miricanvas_contenttype` | `"Photo"`, `"Photo (cut-out)"`, `"SVG element"`, `"PNG element"`, `"Background"`, `"Video"`, `"None"` (auto-detected from extension if omitted; `.mp4`/video -> `"Video"`) |

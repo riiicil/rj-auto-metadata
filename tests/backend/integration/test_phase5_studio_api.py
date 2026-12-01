@@ -1477,3 +1477,98 @@ def test_addendum7_bulk_patch_bulk_reembed_large_limit_and_workers_100(
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_addendum8_editorial_preflight_date_validation_and_export_log_db_job_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        in_dir = tmp_path / "editorial_api_in"
+        out_dir = tmp_path / "editorial_api_out"
+        img_a = _make_jpg(in_dir / "street.jpg")
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            bad_date = tc.put(
+                "/api/settings",
+                json={"editorial_content": True, "editorial_date": "12/01/2026"},
+            )
+            assert bad_date.status_code == 422
+
+            ok_settings = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "api_keys_by_provider": {"OpenAI": ["sk-editorial-api-test"]},
+                    "editorial_content": True,
+                    "editorial_location": "   ",
+                    "editorial_date": "2026-12-01",
+                },
+            )
+            assert ok_settings.status_code == 200
+            saved = ok_settings.json()["settings"]
+            assert saved["editorial_content"] is True
+            assert saved["editorial_location"] == ""
+            assert saved["editorial_date"] == "2026-12-01"
+
+            blocked = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(img_a)],
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                },
+            )
+            assert blocked.status_code == 400
+            assert blocked.headers.get("x-error-code") == "EDITORIAL_METADATA_REQUIRED"
+
+            created = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(img_a)],
+                    "output_dir": str(out_dir),
+                    "auto_start": False,
+                },
+            )
+            assert created.status_code == 201
+            job_id = created.json()["job"]["id"]
+            item_id = created.json()["items"][0]["id"]
+
+            with Session(get_engine()) as session:
+                item = session.get(JobItem, item_id)
+                assert item is not None
+                item.status = ItemStatus.COMPLETED
+                item.title = "Downtown Rail Terminal"
+                item.description = "Evening commuters passing main ticket gate."
+                item.keywords_json = json.dumps(["commuters", "rail", "downtown"])
+                item.shutterstock_category = "Arts"
+                item.platform_meta_json = json.dumps(
+                    {
+                        "shutterstock_editorial": "yes",
+                        "shutterstock_editorial_location": "Jakarta, Indonesia",
+                        "shutterstock_editorial_date": "2026-12-01",
+                    }
+                )
+                session.add(item)
+                session.commit()
+
+            clear_event_history()
+            export_res = tc.post(
+                f"/api/exports/{job_id}",
+                json={"platforms": ["shutterstock"]},
+            )
+            assert export_res.status_code == 200
+            assert export_res.json()["ok"] is True
+
+        export_logs = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job_id
+        ]
+        assert any("Exported CSVs for job #" in str(evt.get("message", "")) for evt in export_logs)
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

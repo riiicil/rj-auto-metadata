@@ -35,8 +35,10 @@ def test_prompt_engine_wires_all_advanced_controls_and_categories() -> None:
     assert "Sports/Recreation" in SHUTTERSTOCK_IMAGE_CATEGORIES
     assert "Sports/Recreation" in SHUTTERSTOCK_VIDEO_CATEGORIES
     assert "Sports/Recreaction" not in SHUTTERSTOCK_IMAGE_CATEGORIES
-    assert "The Arts" in SHUTTERSTOCK_IMAGE_CATEGORIES
-    assert "The Arts" in SHUTTERSTOCK_VIDEO_CATEGORIES
+    assert "Arts" in SHUTTERSTOCK_IMAGE_CATEGORIES
+    assert "Arts" in SHUTTERSTOCK_VIDEO_CATEGORIES
+    assert "The Arts" not in SHUTTERSTOCK_IMAGE_CATEGORIES
+    assert "The Arts" not in SHUTTERSTOCK_VIDEO_CATEGORIES
 
     cfg = PromptConfig(
         priority="Custom",
@@ -251,7 +253,9 @@ def test_sanitize_metadata_facade_end_to_end() -> None:
     assert sanitized["keywords"][0] == "artisan espresso"
     assert "best" not in sanitized["keywords"]
     assert sanitized["adobe_stock_category"] == "4"
-    assert sanitized["shutterstock_category"] == "The Arts"
+    assert sanitized["shutterstock_category"] == "Arts"
+    assert sanitized["is_mature_content"] is False
+    assert sanitized["is_nudity"] is False
 
     with pytest.raises(MalformedJsonError):
         sanitize_metadata('{"title": "", "description": "", "keywords": ["a"]}')
@@ -366,3 +370,49 @@ def test_prompt_presets_custom_bounds_override_sync_and_sanitizer_end_to_end() -
     assert len(san["keywords"]) == 12
     assert san["keywords"][:2] == ["sunrise", "ridge trail"]
     assert [k.lower() for k in san["keywords"]].count("ridge trail") == 1
+
+
+def test_addendum8_ai_guidance_and_mature_nudity_classification() -> None:
+    # Default auto_detect_mature_nudity=False omits compliance keys from prompt/schema
+    default_cfg = PromptConfig(custom_instruction="Editorial street tone", hint="Legacy hint text")
+    _, default_user = build_metadata_prompt(default_cfg)
+    assert "AI Guidance (" in default_user
+    assert "Editorial street tone\nLegacy hint text" in default_user
+    assert "User context / ground-truth hint" not in default_user
+    assert "is_mature_content" not in default_user
+    assert "is_nudity" not in default_user
+
+    # Enabled auto_detect_mature_nudity=True emits distinct Shutterstock vs Depositphotos rules
+    mature_cfg = build_prompt_config_from_settings({"auto_detect_mature_nudity": True})
+    assert mature_cfg.auto_detect_mature_nudity is True
+    _, mature_user = build_metadata_prompt(mature_cfg)
+    assert '"is_mature_content"' in mature_user
+    assert '"is_nudity"' in mature_user
+    assert "Shutterstock Mature standard" in mature_user
+    assert "Depositphotos Nudity standard" in mature_user
+
+    # Sanitizer distinguishes non-nudity mature violence from strict nudity, incl. partial JSON salvage
+    mature_only = sanitize_metadata(
+        {
+            "title": "Action movie prop weapon on dark stage",
+            "description": "Dramatic film prop firearm resting beside theater spotlight.",
+            "keywords": ["weapon", "prop", "cinema", "drama", "stage"],
+            "adobe_stock_category": "8",
+            "shutterstock_category": "Arts",
+            "is_mature_content": True,
+            "is_nudity": False,
+        }
+    )
+    assert mature_only["shutterstock_category"] == "Arts"
+    assert mature_only["is_mature_content"] is True
+    assert mature_only["is_nudity"] is False
+
+    truncated_nudity = sanitize_metadata(
+        '{"title": "Fine art figure silhouette", '
+        '"description": "Artistic studio silhouette against backdrop", '
+        '"mature_content": "yes", "is_nudity": true, '
+        '"keywords": ["silhouette", "figure", "art"]',
+        allow_partial=True,
+    )
+    assert truncated_nudity["is_mature_content"] is True
+    assert truncated_nudity["is_nudity"] is True

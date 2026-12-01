@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
@@ -111,6 +112,12 @@ class AppSettingsSchema(BaseModel):
     custom_desc_min: int = Field(default=6, ge=1, le=100)
     custom_desc_max: int = Field(default=180, ge=20, le=1000)
 
+    # Pipeline compliance & Editorial batch defaults
+    auto_detect_mature_nudity: bool = False
+    editorial_content: bool = False
+    editorial_location: str = Field(default="", max_length=200)
+    editorial_date: str = Field(default="", max_length=20)
+
     # Media prep vision defaults (single-pass resize quality)
     vision_max_edge_px: int = Field(default=1024, ge=512, le=2048)
     vision_jpeg_quality: int = Field(default=82, ge=50, le=95)
@@ -124,6 +131,8 @@ class AppSettingsSchema(BaseModel):
         "hint",
         "custom_instruction",
         "inject_keywords",
+        "editorial_location",
+        "editorial_date",
         mode="before",
     )
     @classmethod
@@ -131,6 +140,20 @@ class AppSettingsSchema(BaseModel):
         if value is None:
             return ""
         return str(value).strip()
+
+    @field_validator("editorial_date")
+    @classmethod
+    def _validate_editorial_date(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            return ""
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+            raise ValueError("editorial_date must be formatted as YYYY-MM-DD.")
+        try:
+            date.fromisoformat(cleaned)
+        except ValueError as exc:
+            raise ValueError("editorial_date is not a valid calendar date.") from exc
+        return cleaned
 
     @field_validator("country_123rf", mode="before")
     @classmethod

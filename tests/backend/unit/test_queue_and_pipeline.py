@@ -968,3 +968,149 @@ async def test_addendum7_workers_100_db_job_id_logs_and_cancelled_collapse(
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum8_mature_nudity_editorial_preflight_and_humanized_exif_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        from app.services.pipeline_service import build_pipeline_config
+
+        queue_guard = QueueService(max_auto_retries=0)
+        bad_cfg = build_pipeline_config(
+            {
+                "provider": "OpenAI",
+                "model": "test-vision-model",
+                "api_keys_by_provider": {"OpenAI": ["sk-test-queue-secret-9999"]},
+                "output_dir": str(tmp_path / "out_guard"),
+                "editorial_content": True,
+                "editorial_location": "   ",
+                "editorial_date": "2026-12-01",
+            }
+        )
+        ok_guard, code_guard, msg_guard = queue_guard._preflight_runtime_config(bad_cfg)
+        assert ok_guard is False
+        assert code_guard == "EDITORIAL_METADATA_REQUIRED"
+        assert "Editorial Content" in (msg_guard or "")
+
+        _seed_provider_settings(
+            extra={
+                "auto_retry": False,
+                "auto_export_csv": True,
+                "csv_export_platforms": ["shutterstock", "depositphotos", "vecteezy"],
+                "auto_detect_mature_nudity": True,
+                "editorial_content": True,
+                "editorial_location": "Jakarta, Indonesia",
+                "editorial_date": "2026-12-01",
+            }
+        )
+
+        in_dir = tmp_path / "in_addendum8"
+        out_dir = tmp_path / "out_addendum8"
+        _create_sample_jpg(in_dir / "street.jpg")
+        svg_path = in_dir / "banner.svg"
+        svg_path.parent.mkdir(parents=True, exist_ok=True)
+        svg_path.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60">'
+            '<rect width="80" height="60" fill="#14b8a6"/></svg>',
+            encoding="utf-8",
+        )
+
+        async def fake_embed_realish(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            if Path(file_path).suffix.lower() == ".svg":
+                return ExifWriteResult(
+                    ok=True,
+                    status=ExifStatus.SKIPPED_UNSUPPORTED,
+                    profile="csv_only",
+                )
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_realish)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = {
+                "title": "Action Festival Crowd At Dusk",
+                "description": "Commuters gathered outside historic city hall",
+                "keywords": ["street", "festival", "dusk", "city"],
+                "adobe_stock_category": "21",
+                "shutterstock_category": "Arts",
+                "is_mature_content": True,
+                "is_nudity": False,
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-add8",
+                    "model": "test-vision-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": json.dumps(body)},
+                        }
+                    ],
+                },
+                request=request,
+            )
+
+        queue = QueueService(transport=httpx.MockTransport(handler), max_auto_retries=0)
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job.id)
+        assert done_job.status == JobStatus.COMPLETED
+
+        with Session(get_engine()) as session:
+            items = session.exec(select(JobItem).where(JobItem.job_id == job.id).order_by(JobItem.id)).all()
+            assert len(items) == 2
+            for item in items:
+                assert item.description == "Commuters gathered outside historic city hall."
+                assert item.shutterstock_category == "Arts"
+                meta = json.loads(item.platform_meta_json)
+                assert meta == {
+                    "shutterstock_mature": "yes",
+                    "depositphotos_nudity": "no",
+                    "shutterstock_editorial": "yes",
+                    "depositphotos_editorial": "yes",
+                    "vecteezy_license": "editorial",
+                    "shutterstock_editorial_location": "Jakarta, Indonesia",
+                    "shutterstock_editorial_date": "2026-12-01",
+                }
+
+        ss_rows = _read_csv_rows(out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"])
+        assert len(ss_rows) == 2
+        assert (
+            ss_rows[1][1]
+            == "Jakarta, Indonesia - December 1 2026: Commuters gathered outside historic city hall."
+        )
+        assert ss_rows[1][3:] == ["Arts", "yes", "yes", "no"]
+
+        vz_rows = _read_csv_rows(out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["vecteezy"])
+        assert vz_rows[1][2] == "Commuters gathered outside historic city hall."
+        assert vz_rows[1][4] == "editorial"
+
+        log_events = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job.id
+        ]
+        assert any("EXIF skipped (unsupported format)" in str(evt.get("message", "")) for evt in log_events)
+        assert not any("skipped_unsupported" in str(evt.get("message", "")) for evt in log_events)
+
+        ws_updates = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "item_update" and evt.get("status") == "completed"
+        ]
+        assert len(ws_updates) == 2
+        assert all(
+            evt.get("platform_meta", {}).get("shutterstock_editorial") == "yes"
+            for evt in ws_updates
+        )
+    finally:
+        reset_engine()
+        reset_settings_cache()
