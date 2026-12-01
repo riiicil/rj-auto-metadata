@@ -378,6 +378,10 @@
     cursor: not-allowed;
   }
 
+  input[type='date'] {
+    color-scheme: dark;
+  }
+
   .rc-search-wrap {
     position: relative;
     display: flex;

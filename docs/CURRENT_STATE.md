@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-01*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.29` Complete — Unified Pagination, `localStorage` Session Persistence & Logs Polish)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.30` Complete — Workspace Cards, Preview Modal `ASSET DETAILS` & Mature/Editorial Inspector Controls)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.29` `[COMPLETE]`, `5.30`-`5.32` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.30` `[COMPLETE]`, `5.31`-`5.32` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.29` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.29` `[COMPLETE]`, `5.30`-`5.32` `[PLANNED]`) |
+| `task/electron-vanilla-ui` | Active (`5.30` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.30` `[COMPLETE]`, `5.31`-`5.32` `[PLANNED]`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -109,14 +109,19 @@
   - Replaced Shutterstock `"The Arts"` with canonical `"Arts"` (`data-testid="Arts"` DOM value `11`) across `ai_prompt.py`, `sanitizer.py`, `category_service.py`, `docs/references/platform_csv_schemas.md`, `docs/DECISIONS.md`, and backend tests; added MiriCanvas `"Video"` content type + `.mp4`/non-gif video auto-detection in `csv_service.py`.
   - Unified `custom_instruction` + legacy `hint` fallback into one `AI Guidance` prompt block, wired opt-in `auto_detect_mature_nudity` (`is_mature_content` vs `is_nudity`), added `editorial_content`/`editorial_location`/`editorial_date` (`YYYY-MM-DD`) settings + `EDITORIAL_METADATA_REQUIRED` preflight + deterministic editorial flags, added idempotent locale-independent Shutterstock CSV dateline formatting (`format_shutterstock_editorial_description()`), emitted `platform_meta` on queue `item_update` WS events, humanized EXIF skipped/warning log phrasing (`_humanize_exif_status()`), and added `db_job_id` to `exports.py` `emit_log` calls.
   - Updated & expanded backend unit/integration tests (`161` pytest passing, Ruff clean) and passed `.\scripts\check.ps1` (`[CHECK_OK]`).
-- **Sub-Phase 5.29 *(this commit)***:
+- **Sub-Phase 5.29 (`2b7119f`)**:
   - Restructured `.rc-ac-pagination` in `frontend/components/pagination.js` and `frontend/styles/pages.css` (`Per page` + `Showing A-B of C` left, `[<<] [<] Page X of Y [>] [>>]` right) and unified `results.page`/`results.pageSize` across `Gallery` & `CSV` with `confirmDeleteJob()` Workspace sync.
   - Implemented `localStorage` session persistence (`UI_SESSION_STORAGE_KEY = 'rjam.ui.session.v1'`) in `frontend/state.js` for Workspace (`openSections`, `viewMode`, `pageSize`, `sourcePaths`, `lastDisplayedJobId`) and Results prefs, plus `refreshBootstrapData()` startup restoration & silent missing-path pruning in `frontend/app.js`.
   - Aligned `Logs` job dropdown in `frontend/pages/logs.js` to `#N · <shortFolder> (completed/total)` without trash icons and added `formatUiLogMessage()` stripping leading bracketed subsystem prefixes.
   - Expanded `tests/frontend/{state_and_bridge,pages_and_controls}.test.mjs` (`40` frontend tests passing), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP reload persistence & UI (`[CDP_SMOKE_529_OK]`, `errors: 0`).
+- **Sub-Phase 5.30 *(this commit)***:
+  - Cleaned Workspace List & Grid queue cards in `frontend/pages/workspace.js` and `frontend/styles/pages.css` (removed media-type, file size, and EXIF badges; retained `File Path` on second line even on `Failed` rows; moved Grid single status pill onto `.gallery-thumb-badges` without double border).
+  - Updated `frontend/components/workspace_preview_modal.js` & `.ws-preview-grid` CSS (`align-items: stretch`, bounded image containment so preview box matches `ASSET DETAILS` height cleanly), moved status badge into `ASSET DETAILS` (`Asset Status`, `EXIF Status` via `.status-dot-badge`, `Media Type`, `Media Format`, `File Size`, `File Path`), and deleted `GENERATED TITLE (READ-ONLY)`.
+  - Refined Workspace Inspector: added `auto_detect_mature_nudity`, `editorial_content`, `editorial_location`, `editorial_date` to `DEFAULT_SETTINGS`; removed `#wsHintInput`, renamed `#wsCustomInstrInput` to `AI Guidance`, removed `unit: 's'` on `wsDelayStepper`, cleaned `'Move / Delete Source Originals'`, added dark `color-scheme: dark` `<input type="date">` support, added `Auto-Detect Mature / Nudity` and `Editorial Content` switches + location/date fields, and enforced the mandatory Editorial Start guard in both `renderFooter()` and `handleStartBatch()`.
+  - Expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`41` frontend tests passing), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP checks (`[CDP_SMOKE_530_OK]`, `previewH === cardH === 224`, `errors: 0`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Proceed to `Sub-Phase 5.30`: clean Workspace List/Grid cards (retaining `File Path`, single top-right Grid status pill), align Workspace Preview Modal `ASSET DETAILS` (removing header status & `GENERATED TITLE`), darken `<input type="date">`, simplify `AI Guidance`/`Delay`/`Move / Delete Source Originals`, and add `Auto-Detect Mature / Nudity` + `Editorial Content` controls w/ mandatory Start guard.
+- Proceed to `Sub-Phase 5.31`: simplify `#resFooterSummary`, clean Results Gallery List/Grid cards (fixing double-bordered `.gallery-thumb-pill` + duplicate `'filename'`), wire live reversible Shutterstock CSV dateline + MiriCanvas `'Video'` + strict `'Arts'` in `validators.js`/`results.js`, align Single-Item `ASSET DETAILS`, and reorganize `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk Metadata Editor modals.

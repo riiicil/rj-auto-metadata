@@ -3386,3 +3386,180 @@ test('Addendum 8 Sub-Phase 5.29: Restructured pagination clusters, unified Resul
     dom.cleanup();
   }
 });
+
+test('Addendum 8 Sub-Phase 5.30: Workspace cards cleanup, Preview Modal ASSET DETAILS & Inspector AI Guidance, Delay, Mature/Nudity & Editorial Start guard', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const createPayloads = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        inspectSources: async (body) => ({
+          valid: true,
+          errors: [],
+          warnings: [],
+          output_writable: true,
+          source_paths: body.source_paths,
+          files: [
+            {
+              path: 'C:\\Media\\city_street.jpg',
+              filename: 'city_street.jpg',
+              extension: '.jpg',
+              media_type: 'image',
+              size_bytes: 512000
+            }
+          ]
+        }),
+        createJob: async (body) => {
+          createPayloads.push(body);
+          return {
+            job: { id: 91, job_uid: 'uid-91', status: 'running', total_items: 1 },
+            items: [
+              {
+                id: 910,
+                job_id: 91,
+                filename: 'city_street.jpg',
+                extension: '.jpg',
+                source_path: 'C:\\Media\\city_street.jpg',
+                output_path: 'C:\\Out\\city_street.jpg',
+                media_type: 'image',
+                size_bytes: 512000,
+                status: 'completed',
+                exif_status: 'ok',
+                title: 'City Dusk Street Scene'
+              }
+            ]
+          };
+        }
+      },
+      rjMeta: {
+        selectFiles: async () => ['C:\\Media\\city_street.jpg']
+      }
+    });
+    ctx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Custom',
+      custom_base_url: 'http://127.0.0.1:11434/v1',
+      api_keys_by_provider: { Custom: ['key-530'] },
+      models_by_provider: { Custom: ['vision-alpha'] },
+      selected_model_by_provider: { Custom: 'vision-alpha' },
+      csv_export_platforms: ['shutterstock'],
+      hint: 'legacy hint fallback',
+      auto_detect_mature_nudity: false,
+      editorial_content: false,
+      editorial_location: '',
+      editorial_date: ''
+    });
+
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+
+    // 1. Inspector controls cleanup: no #wsHintInput, AI Guidance, no Delay 's' unit, clean Move Originals
+    assert.equal(doc.getElementById('wsHintInput'), null);
+    assert.equal(doc.querySelector('label[for="wsCustomInstrInput"]').textContent.trim(), 'AI Guidance');
+    assert.equal(doc.getElementById('wsCustomInstrInput').value, 'legacy hint fallback');
+    assert.equal(doc.querySelector('#wsDelayStepper .stepper-unit'), null);
+    const moveRow = doc.getElementById('wsMoveOriginalsSwitch').closest('.switch-row');
+    assert.equal(
+      moveRow.querySelector('.switch-label').textContent.trim(),
+      'Move / Delete Source Originals'
+    );
+    assert.equal(moveRow.querySelector('.switch-desc'), null);
+
+    // Edit AI Guidance -> clears legacy hint
+    const instrEl = doc.getElementById('wsCustomInstrInput');
+    instrEl.value = 'Focus on commuters';
+    instrEl.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(ctx.store.getState().settings.custom_instruction, 'Focus on commuters');
+
+    // Stage 1 file & test Failed row still keeping File Path without media-type/size/EXIF pills
+    doc.getElementById('wsDropAddFilesBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    ctx.store.setActiveJob(
+      { id: 90, job_uid: 'uid-90', status: 'failed', total_items: 1, failed_items: 1 },
+      [
+        {
+          id: 901,
+          job_id: 90,
+          filename: 'failed_clip.mp4',
+          extension: '.mp4',
+          source_path: 'C:\\Media\\failed_clip.mp4',
+          media_type: 'video',
+          size_bytes: 2048000,
+          status: 'failed',
+          exif_status: 'pending',
+          error_code: 'AI_ERROR',
+          error_message: 'Model timeout happened',
+          title: 'Should not show'
+        }
+      ]
+    );
+    const listRow = doc.querySelector('#wsQueueHost .hud-queue-row');
+    assert.ok(listRow);
+    assert.equal(listRow.querySelectorAll('.badge').length, 0);
+    assert.equal(listRow.textContent.includes('C:\\Media\\failed_clip.mp4'), true);
+    assert.equal(listRow.textContent.includes('Model timeout happened'), false);
+    assert.equal(listRow.textContent.includes('2048'), false);
+
+    // Switch to Grid -> single top-right status pill on thumb wrap, File Path underneath Filename
+    doc.getElementById('wsViewGridBtn').click();
+    const gridCard = doc.querySelector('#wsQueueHost .studio-grid-card');
+    const gridStatusBadge = gridCard.querySelector('.gallery-thumb-badges .status-dot-badge');
+    assert.ok(gridStatusBadge);
+    assert.equal(gridStatusBadge.parentNode.classList.contains('gallery-thumb-badges'), true);
+    assert.equal(gridCard.querySelector('.gallery-thumb-pill'), null);
+    assert.equal(gridCard.querySelectorAll('.badge').length, 0);
+    assert.ok(gridCard.querySelector('.studio-grid-card-details').textContent.includes('C:\\Media\\failed_clip.mp4'));
+
+    // Preview Modal: ASSET DETAILS card order, no header badge, no GENERATED TITLE (READ-ONLY)
+    gridCard.dispatchEvent({ type: 'dblclick', bubbles: true });
+    const modal = doc.querySelector('.modal-dialog--preview');
+    assert.ok(modal);
+    assert.equal(modal.querySelector('.modal-header .status-dot-badge'), null);
+    assert.equal(modal.textContent.includes('Generated Title'), false);
+    assert.equal(modal.textContent.includes('GENERATED TITLE'), false);
+    const detailLabels = Array.from(modal.querySelectorAll('.ws-preview-grid .card .field-label')).map((el) =>
+      el.textContent.trim().split(/\s+/)[0]
+    );
+    assert.ok(modal.querySelector('.ws-preview-grid .card .eyebrow-label').textContent.trim() === 'ASSET DETAILS');
+    assert.equal(modal.querySelectorAll('.ws-preview-grid .card .status-dot-badge').length, 2);
+    assert.ok(modal.querySelector('.ws-preview-grid .card').textContent.includes('.mp4'));
+    assert.ok(modal.querySelector('.ws-preview-grid .card').textContent.includes('C:\\Media\\failed_clip.mp4'));
+    assert.ok(detailLabels.length >= 5);
+    doc.getElementById('wsPreviewCloseBtn').click();
+
+    // Reset back to Ready staged item to verify Auto-Detect Mature/Nudity & Editorial Start guard
+    doc.getElementById('wsResetBtn').click();
+    assert.equal(doc.getElementById('wsStartBtn').disabled, false);
+
+    doc.getElementById('wsAutoMatureNuditySwitch').click();
+    doc.getElementById('wsEditorialSwitch').click();
+    assert.equal(doc.getElementById('wsEditorialFieldsWrap').hidden, false);
+    assert.equal(doc.getElementById('wsStartBtn').disabled, true);
+
+    const locInput = doc.getElementById('wsEditorialLocationInput');
+    const dateInput = doc.getElementById('wsEditorialDateInput');
+    assert.equal(dateInput.getAttribute('type'), 'date');
+    locInput.value = 'Jakarta, Indonesia';
+    locInput.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(doc.getElementById('wsStartBtn').disabled, true);
+
+    dateInput.value = '2026-12-01';
+    dateInput.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(doc.getElementById('wsStartBtn').disabled, false);
+
+    doc.getElementById('wsStartBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(createPayloads.length, 1);
+    assert.equal(createPayloads[0].settings_override.auto_detect_mature_nudity, true);
+    assert.equal(createPayloads[0].settings_override.editorial_content, true);
+    assert.equal(createPayloads[0].settings_override.editorial_location, 'Jakarta, Indonesia');
+    assert.equal(createPayloads[0].settings_override.editorial_date, '2026-12-01');
+    assert.equal(createPayloads[0].settings_override.hint, '');
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});

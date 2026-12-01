@@ -330,16 +330,12 @@ export function mountWorkspacePage(container, ctx) {
                 <div id="wsKeywordCountHost"></div>
               </div>
               <div class="field-group">
-                <label class="field-label" for="wsHintInput">Subject Hint (Optional)</label>
-                <input type="text" class="input-control" id="wsHintInput" placeholder="e.g., studio flatlay, minimal..." />
-              </div>
-              <div class="field-group">
                 <label class="field-label" for="wsInjectKwInput">Inject Fixed Keywords</label>
                 <input type="text" class="input-control" id="wsInjectKwInput" placeholder="comma, separated, multi word allowed" />
               </div>
               <div class="field-group">
-                <label class="field-label" for="wsCustomInstrInput">Custom Instruction</label>
-                <textarea class="textarea-control" id="wsCustomInstrInput" rows="2" placeholder="Optional extra guidance..."></textarea>
+                <label class="field-label" for="wsCustomInstrInput">AI Guidance</label>
+                <textarea class="textarea-control" id="wsCustomInstrInput" rows="2" placeholder="Optional context, style, or extra instructions for the AI..."></textarea>
               </div>
             </div>
           </div>
@@ -364,9 +360,28 @@ export function mountWorkspacePage(container, ctx) {
                 </div>
               </div>
               <div id="wsPipelineSwitchesHost" style="display:flex;flex-direction:column;gap:4px;"></div>
+              <div class="ws-editorial-fields" id="wsEditorialFieldsWrap" ${draft.editorial_content ? '' : 'hidden'}>
+                <div class="field-group">
+                  <label class="field-label" for="wsEditorialLocationInput">City, State / Country</label>
+                  <input
+                    type="text"
+                    class="input-control"
+                    id="wsEditorialLocationInput"
+                    placeholder="e.g., Jakarta, Indonesia"
+                  />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="wsEditorialDateInput">Editorial Date</label>
+                  <input
+                    type="date"
+                    class="input-control"
+                    id="wsEditorialDateInput"
+                  />
+                </div>
+              </div>
               <div class="banner banner--warning" id="wsMoveOriginalsWarning" hidden>
                 ${renderIcon('alertTriangle')}
-                <span>Opt-in destructive cleanup enabled: originals are removed only after copy, EXIF, DB, and CSV verification succeed.</span>
+                <span>Destructive cleanup enabled: originals are removed only after copy, EXIF, DB, and CSV verification succeed.</span>
               </div>
             </div>
           </div>
@@ -417,9 +432,11 @@ export function mountWorkspacePage(container, ctx) {
   const modelStatsHint = container.querySelector('#wsModelStatsHint');
   const outputDirEl = container.querySelector('#wsOutputDirInput');
   const quickPlatformsWrap = container.querySelector('#wsQuickPlatformsWrap');
-  const hintInputEl = container.querySelector('#wsHintInput');
   const injectKwInputEl = container.querySelector('#wsInjectKwInput');
   const customInstrEl = container.querySelector('#wsCustomInstrInput');
+  const editorialFieldsWrapEl = container.querySelector('#wsEditorialFieldsWrap');
+  const editorialLocationEl = container.querySelector('#wsEditorialLocationInput');
+  const editorialDateEl = container.querySelector('#wsEditorialDateInput');
   const moveWarnEl = container.querySelector('#wsMoveOriginalsWarning');
 
   function persistSettingPatch(patch, opts = {}) {
@@ -729,7 +746,6 @@ export function mountWorkspacePage(container, ctx) {
       label: 'Delay',
       min: 0,
       max: 3600,
-      unit: 's',
       value: draft.delay,
       onChange: (val) => {
         draft.delay = val;
@@ -872,8 +888,7 @@ export function mountWorkspacePage(container, ctx) {
     }),
     move_processed_originals: mountSwitch(switchesHost, {
       id: 'wsMoveOriginalsSwitch',
-      label: 'Move / Delete Source Originals (Opt-in)',
-      description: 'Default stays non-destructive copy',
+      label: 'Move / Delete Source Originals',
       checked: Boolean(draft.move_processed_originals),
       onChange: (val) => {
         draft.move_processed_originals = val;
@@ -881,6 +896,29 @@ export function mountWorkspacePage(container, ctx) {
           moveWarnEl.hidden = !val;
         }
         void persistSettingPatch({ move_processed_originals: val });
+      }
+    }),
+    auto_detect_mature_nudity: mountSwitch(switchesHost, {
+      id: 'wsAutoMatureNuditySwitch',
+      label: 'Auto-Detect Mature / Nudity',
+      checked: Boolean(draft.auto_detect_mature_nudity),
+      onChange: (val) => {
+        draft.auto_detect_mature_nudity = val;
+        void persistSettingPatch({ auto_detect_mature_nudity: val });
+      }
+    }),
+    editorial_content: mountSwitch(switchesHost, {
+      id: 'wsEditorialSwitch',
+      label: 'Editorial Content',
+      checked: Boolean(draft.editorial_content),
+      onChange: (val) => {
+        draft.editorial_content = val;
+        if (editorialFieldsWrapEl) {
+          editorialFieldsWrapEl.hidden = !val;
+        }
+        renderFooter(store.getState());
+        renderPreflightBanners(store.getState());
+        void persistSettingPatch({ editorial_content: val });
       }
     })
   };
@@ -1153,6 +1191,17 @@ export function mountWorkspacePage(container, ctx) {
     switches.auto_retry.setChecked(Boolean(draft.auto_retry), true);
     switches.rename.setChecked(Boolean(draft.rename), true);
     switches.move_processed_originals.setChecked(Boolean(draft.move_processed_originals), true);
+    switches.auto_detect_mature_nudity.setChecked(Boolean(draft.auto_detect_mature_nudity), true);
+    switches.editorial_content.setChecked(Boolean(draft.editorial_content), true);
+    if (editorialFieldsWrapEl) {
+      editorialFieldsWrapEl.hidden = !draft.editorial_content;
+    }
+    if (editorialLocationEl && document.activeElement !== editorialLocationEl) {
+      editorialLocationEl.value = draft.editorial_location || '';
+    }
+    if (editorialDateEl && document.activeElement !== editorialDateEl) {
+      editorialDateEl.value = draft.editorial_date || '';
+    }
     if (moveWarnEl) {
       moveWarnEl.hidden = !draft.move_processed_originals;
     }
@@ -1160,14 +1209,11 @@ export function mountWorkspacePage(container, ctx) {
     priorityControl.setValue(draft.priority || 'Detailed', true);
     applyPriorityBoundsUi({ persist: false });
 
-    if (hintInputEl && document.activeElement !== hintInputEl) {
-      hintInputEl.value = draft.hint || '';
-    }
     if (injectKwInputEl && document.activeElement !== injectKwInputEl) {
       injectKwInputEl.value = draft.inject_keywords || '';
     }
     if (customInstrEl && document.activeElement !== customInstrEl) {
-      customInstrEl.value = draft.custom_instruction || '';
+      customInstrEl.value = draft.custom_instruction || draft.hint || '';
     }
   }
 
@@ -1544,41 +1590,39 @@ export function mountWorkspacePage(container, ctx) {
           const status = String(item.status || 'ready').toLowerCase();
           const isRunning = status === 'running';
           const stBadge = normalizeStatusBadge(status, item.pipeline_step);
-          const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
           const isSelected = selectedSet.has(itemKey);
           const isChecked = checkedSet.has(itemKey);
           const selectedCls = isSelected ? 'is-selected' : '';
           const checkedCls = isChecked ? 'is-checked' : '';
           const runningCls = isRunning ? 'is-running' : '';
           const glowSvg = isRunning ? buildGlowHtml() : '';
+          const displayPath = item.output_path || item.source_path || item.path || '';
           return `
             <div class="studio-grid-card ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
               ${glowSvg}
-              <div class="rc-clip-select-wrap">
-                <input
-                  type="checkbox"
-                  class="rj-checkbox"
-                  data-row-select="1"
-                  data-item-key="${escapeHtml(itemKey)}"
-                  aria-label="Select ${escapeHtml(item.filename || 'item')}"
-                  ${isChecked ? 'checked' : ''}
-                />
+              <div class="gallery-thumb-wrap">
+                <div class="rc-clip-select-wrap">
+                  <input
+                    type="checkbox"
+                    class="rj-checkbox"
+                    data-row-select="1"
+                    data-item-key="${escapeHtml(itemKey)}"
+                    aria-label="Select ${escapeHtml(item.filename || 'item')}"
+                    ${isChecked ? 'checked' : ''}
+                  />
+                </div>
+                <div class="gallery-thumb-badges">
+                  <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
+                </div>
+                <div class="gallery-thumb" data-thumb-key="${escapeHtml(itemKey)}" data-item-idx="${idx}">
+                  ${getMediaFallbackIcon(item.media_type)}
+                </div>
               </div>
-              <div class="gallery-thumb" data-thumb-key="${escapeHtml(itemKey)}" data-item-idx="${idx}">
-                ${getMediaFallbackIcon(item.media_type)}
-              </div>
-              <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+              <div class="studio-grid-card-details">
                 <span style="font-size:12px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.filename || '')}">
                   ${escapeHtml(item.filename || '')}
                 </span>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
-                  <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
-                  ${
-                    item.exif_status && item.exif_status !== 'pending'
-                      ? `<span class="badge badge--${exifBadge.tone}" style="font-size:10px;padding:1px 6px;">${escapeHtml(exifBadge.label)}</span>`
-                      : `<span class="badge badge--neutral" style="font-size:10px;padding:1px 6px;">${escapeHtml(item.media_type || '-')}</span>`
-                  }
-                </div>
+                <span class="field-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath || '-')}</span>
               </div>
             </div>
           `;
@@ -1592,16 +1636,13 @@ export function mountWorkspacePage(container, ctx) {
           const status = String(item.status || 'ready').toLowerCase();
           const isRunning = status === 'running';
           const stBadge = normalizeStatusBadge(status, item.pipeline_step);
-          const exifBadge = normalizeStatusBadge(item.exif_status || 'pending');
           const isSelected = selectedSet.has(itemKey);
           const isChecked = checkedSet.has(itemKey);
           const selectedCls = isSelected ? 'is-selected' : '';
           const checkedCls = isChecked ? 'is-checked' : '';
           const runningCls = isRunning ? 'is-running' : '';
           const glowSvg = isRunning ? buildGlowHtml() : '';
-          const subLine =
-            item.error_message || item.title || item.source_path || item.path || '';
-          const sizeStr = Number(item.size_bytes) > 0 ? formatByteSize(item.size_bytes) : item.extension || '';
+          const displayPath = item.output_path || item.source_path || item.path || '';
 
           return `
             <div class="hud-queue-row has-checkbox ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
@@ -1618,21 +1659,12 @@ export function mountWorkspacePage(container, ctx) {
                 ${getMediaFallbackIcon(item.media_type)}
               </div>
               <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
-                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  <span style="font-size:12.5px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                    ${escapeHtml(item.filename || '')}
-                  </span>
-                  <span class="badge badge--neutral" style="font-size:10px;padding:1px 6px;">${escapeHtml(item.media_type || '-')}</span>
-                  ${sizeStr ? `<span class="field-hint tabular-nums">${escapeHtml(sizeStr)}</span>` : ''}
-                </div>
-                <span class="field-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subLine)}</span>
+                <span style="font-size:12.5px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.filename || '')}">
+                  ${escapeHtml(item.filename || '')}
+                </span>
+                <span class="field-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath || '-')}</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
-                ${
-                  item.exif_status && item.exif_status !== 'pending'
-                    ? `<span class="badge badge--${exifBadge.tone}">${escapeHtml(exifBadge.label)}</span>`
-                    : ''
-                }
                 <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
               </div>
             </div>
@@ -1872,23 +1904,30 @@ export function mountWorkspacePage(container, ctx) {
       ? draft.csv_export_platforms
       : (state.settings?.csv_export_platforms || []);
     const missingAutoCsvPlatforms = autoCsvEnabled && selectedCsvPlatforms.length === 0;
+    const editorialEnabled = Boolean(draft.editorial_content);
+    const editorialLocationVal = (editorialLocationEl ? editorialLocationEl.value : draft.editorial_location || '').trim();
+    const editorialDateVal = (editorialDateEl ? editorialDateEl.value : draft.editorial_date || '').trim();
+    const missingEditorialMeta = editorialEnabled && (!editorialLocationVal || !editorialDateVal);
     const isPostRun = job && isTerminalJobStatus(jobStatus);
     const canStart =
       stagedFiles.length > 0 &&
       Boolean(outPath) &&
       modelSelected &&
       !missingAutoCsvPlatforms &&
+      !missingEditorialMeta &&
       state.bridgeStatus === 'connected';
 
     const startTooltip = missingAutoCsvPlatforms
       ? 'Select at least one CSV export platform or turn off Auto-Export CSV on Finish'
-      : stagedFiles.length === 0
-        ? 'Add at least one media file first'
-        : !outPath
-          ? 'Select an output folder first'
-          : !modelSelected
-            ? 'Select a vision model first'
-            : 'Start batch generation';
+      : missingEditorialMeta
+        ? 'Enter City, State / Country and Editorial Date or turn off Editorial Content'
+        : stagedFiles.length === 0
+          ? 'Add at least one media file first'
+          : !outPath
+            ? 'Select an output folder first'
+            : !modelSelected
+              ? 'Select a vision model first'
+              : 'Start batch generation';
 
     const footerPhaseKey = isStopping
       ? `stopping:${job?.id}`
@@ -1896,7 +1935,7 @@ export function mountWorkspacePage(container, ctx) {
         ? `running:${job?.id}`
         : isPostRun
           ? `postrun:${job?.id}`
-          : `idle:${canStart ? '1' : '0'}:${missingAutoCsvPlatforms ? 'noplat' : 'ok'}:${startTooltip}`;
+          : `idle:${canStart ? '1' : '0'}:${missingAutoCsvPlatforms ? 'noplat' : 'ok'}:${missingEditorialMeta ? 'noedit' : 'ok'}:${startTooltip}`;
     if (footerPhaseKey === lastFooterRenderKey) {
       return;
     }
@@ -2071,6 +2110,14 @@ export function mountWorkspacePage(container, ctx) {
       renderPreflightBanners(state);
       return;
     }
+    const editorialEnabled = switches.editorial_content.getChecked();
+    const editorialLocationVal = editorialLocationEl?.value?.trim() || '';
+    const editorialDateVal = editorialDateEl?.value?.trim() || '';
+    if (editorialEnabled && (!editorialLocationVal || !editorialDateVal)) {
+      stageErrorMsg = 'Editorial Content requires both City, State / Country and Editorial Date.';
+      renderPreflightBanners(state);
+      return;
+    }
     const meta = findProviderMeta(activeProvider);
     const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
     if (isCustom) {
@@ -2108,9 +2155,13 @@ export function mountWorkspacePage(container, ctx) {
       auto_retry: switches.auto_retry.getChecked(),
       rename: switches.rename.getChecked(),
       move_processed_originals: switches.move_processed_originals.getChecked(),
+      auto_detect_mature_nudity: switches.auto_detect_mature_nudity.getChecked(),
+      editorial_content: editorialEnabled,
+      editorial_location: editorialLocationVal,
+      editorial_date: editorialDateVal,
       priority: selectedPriority,
       keyword_count: steppers.keyword_count.getValue(),
-      hint: hintInputEl?.value?.trim() || '',
+      hint: '',
       inject_keywords: injectKwInputEl?.value?.trim() || '',
       custom_instruction: customInstrEl?.value?.trim() || '',
       title_min_words: titleMinWords,
@@ -2636,18 +2687,31 @@ export function mountWorkspacePage(container, ctx) {
   };
   container.querySelector('#wsOpenOutputBtn')?.addEventListener('click', openOutputHandler);
 
-  hintInputEl?.addEventListener('input', () => {
-    draft.hint = hintInputEl.value;
-    void persistSettingPatch({ hint: draft.hint.trim() });
-  });
   injectKwInputEl?.addEventListener('input', () => {
     draft.inject_keywords = injectKwInputEl.value;
     void persistSettingPatch({ inject_keywords: draft.inject_keywords.trim() });
   });
   customInstrEl?.addEventListener('input', () => {
     draft.custom_instruction = customInstrEl.value;
-    void persistSettingPatch({ custom_instruction: draft.custom_instruction.trim() });
+    draft.hint = '';
+    void persistSettingPatch({
+      custom_instruction: draft.custom_instruction.trim(),
+      hint: ''
+    });
   });
+  const handleEditorialInput = () => {
+    draft.editorial_location = editorialLocationEl?.value || '';
+    draft.editorial_date = editorialDateEl?.value || '';
+    renderFooter(store.getState());
+    renderPreflightBanners(store.getState());
+    void persistSettingPatch({
+      editorial_location: draft.editorial_location.trim(),
+      editorial_date: draft.editorial_date.trim()
+    });
+  };
+  editorialLocationEl?.addEventListener('input', handleEditorialInput);
+  editorialDateEl?.addEventListener('input', handleEditorialInput);
+  editorialDateEl?.addEventListener('change', handleEditorialInput);
 
   function renderAll(state) {
     if (state.settings !== lastSeenSettingsRef) {

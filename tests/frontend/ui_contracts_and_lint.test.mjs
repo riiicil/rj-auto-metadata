@@ -134,6 +134,10 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.key-verify-summary\s*\{/);
   assert.match(pagesCss, /\.key-verify-details\s*\{/);
   assert.match(pagesCss, /\.ws-preview-grid\s*\{/);
+  assert.match(pagesCss, /\.ws-editorial-fields\s*\{/);
+  assert.match(pagesCss, /\.studio-grid-card-details\s*\{/);
+  assert.match(pagesCss, /\.gallery-thumb-badges\s*>\s*\.status-dot-badge\s*\{/);
+  assert.match(compCss, /input\[type='date'\]\s*\{[^}]*color-scheme:\s*dark;/s);
 });
 
 test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {

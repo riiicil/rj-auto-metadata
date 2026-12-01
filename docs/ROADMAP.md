@@ -223,9 +223,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Restructure `.rc-ac-pagination` clusters (`pagination.js`), unify `results.page`/`results.pageSize` with safe auto-clamp, persist UI & Workspace `Ready`/`lastDisplayedJobId` session state via `localStorage`, and align `Logs` job dropdown (`#N · <shortFolder> (done/total)`) + bracket stripping.
 - [x] Gate: `node --check`, `.\scripts\check.ps1` (`40` frontend tests, `161` pytest, Ruff clean), and isolated Electron + FastAPI CDP smoke test (`[CDP_SMOKE_529_OK]`, `0` errors) + inline docs updated & committed.
 
-#### Sub-Phase 5.30 — `feat(ui): clean Workspace cards, Inspector controls, and preview modal` `[PLANNED]`
-- [ ] Clean Workspace List/Grid cards (strip media-type/size/EXIF pills, keep `File Path`, top-right Grid badge without double border), align Workspace Preview Modal `ASSET DETAILS` (removing header status & `GENERATED TITLE`), add dark `<input type="date">`, simplify `AI Guidance`/`Delay`/`Move / Delete Source Originals`, and add `Auto-Detect Mature / Nudity` + `Editorial Content` + mandatory Start guard.
-- [ ] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
+#### Sub-Phase 5.30 — `feat(ui): clean Workspace cards, Inspector controls, and preview modal` `[COMPLETE]`
+- [x] Clean Workspace List/Grid cards (strip media-type/size/EXIF pills, keep `File Path`, top-right Grid badge without double border), align Workspace Preview Modal `ASSET DETAILS` (removing header status & `GENERATED TITLE` + matching preview box height cleanly), add dark `<input type="date">`, simplify `AI Guidance`/`Delay`/`Move / Delete Source Originals`, and add `Auto-Detect Mature / Nudity` + `Editorial Content` + mandatory Start guard.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`41` frontend tests, `161` pytest, Ruff clean), and isolated Electron + FastAPI CDP smoke test (`[CDP_SMOKE_530_OK]`, `0` errors) + inline docs updated & committed.
 
 #### Sub-Phase 5.31 — `feat(ui): polish Results cards, CSV dateline, and Metadata modal` `[PLANNED]`
 - [ ] Simplify `#resFooterSummary`, clean Gallery List/Grid cards & duplicate `CSV_LEFT_HEADERS` `'filename'`, render reversible live Shutterstock CSV dateline prefix w/ prefix stripping on edit, add MiriCanvas `'Video'` + strict `'Arts'` in `validators.js`, align Single-Item `ASSET DETAILS`, and reorganize `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals.

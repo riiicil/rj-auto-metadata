@@ -1150,7 +1150,33 @@
     display: grid;
     grid-template-columns: 220px minmax(0, 1fr);
     gap: 14px;
-    align-items: start;
+    align-items: stretch;
+  }
+
+  .ws-preview-grid .item-preview-box {
+    position: relative;
+    aspect-ratio: auto;
+    min-height: 180px;
+    height: 100%;
+  }
+
+  .ws-preview-grid .item-preview-box img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .ws-editorial-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .ws-editorial-fields[hidden] {
+    display: none;
   }
 
   .studio-toolbar--wrap {
@@ -1160,6 +1186,7 @@
     flex-wrap: wrap;
   }
 
+  .studio-grid-card,
   #resGalleryViewHost .gallery-card:not(.is-list) {
     padding: 0;
     gap: 0;
@@ -1171,6 +1198,7 @@
     overflow: hidden;
   }
 
+  .studio-grid-card .gallery-thumb,
   #resGalleryViewHost .gallery-card:not(.is-list) .gallery-thumb {
     aspect-ratio: 16 / 10;
     border: 0;
@@ -1193,6 +1221,20 @@
     gap: 5px;
     max-width: calc(100% - 48px);
     pointer-events: none;
+  }
+
+  .gallery-thumb-badges > .status-dot-badge {
+    background: rgba(7, 8, 10, 0.84);
+    backdrop-filter: blur(4px);
+    font-size: 10px;
+  }
+
+  .studio-grid-card-details {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 9px 10px 10px;
   }
 
   .gallery-thumb-pill {

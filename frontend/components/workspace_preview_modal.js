@@ -53,17 +53,18 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
   const exifInfo = normalizeStatusBadge(item.exif_status || 'pending');
   const displayPath = item.output_path || item.source_path || item.path || '';
   const sizeText = Number(item.size_bytes) > 0 ? formatByteSize(item.size_bytes) : '-';
+  const rawName = String(item.filename || displayPath || '').trim();
+  const extMatch = rawName.match(/(\.[^.\\/]+)$/);
+  const mediaFormat = (item.extension || (extMatch ? extMatch[1] : '') || '-').toLowerCase();
+  const mediaTypeText = String(item.media_type || '-').toLowerCase();
 
   modalRoot.innerHTML = `
     <div class="modal-dialog modal-dialog--preview" role="dialog" aria-modal="true" aria-labelledby="wsPreviewTitle">
       <div class="modal-header">
         <div class="modal-title" id="wsPreviewTitle">${escapeHtml(item.filename || 'File Preview')}</div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <span class="status-dot-badge status-dot-badge--${statusInfo.tone}">${escapeHtml(statusInfo.label)}</span>
-          <button type="button" class="btn--ghost btn--sm" id="wsPreviewCloseBtn" aria-label="Close preview">
-            ${renderIcon('x')}
-          </button>
-        </div>
+        <button type="button" class="btn--ghost btn--sm" id="wsPreviewCloseBtn" aria-label="Close preview">
+          ${renderIcon('x')}
+        </button>
       </div>
 
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;padding:14px 16px;">
@@ -78,37 +79,32 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
             ${previewFallbackIcon(item.media_type)}
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:10px;min-width:0;">
-            <div class="card" style="padding:11px 12px;display:flex;flex-direction:column;gap:7px;">
-              <span class="eyebrow-label">Asset Details</span>
-              <div class="field-label">
-                <span>Media Type</span>
-                <span class="mono">${escapeHtml(item.media_type || '-')}</span>
-              </div>
-              <div class="field-label">
-                <span>File Size</span>
-                <span class="mono tabular-nums">${escapeHtml(sizeText)}</span>
-              </div>
-              <div class="field-label">
-                <span>EXIF Status</span>
-                <span class="badge badge--${exifInfo.tone}">${escapeHtml(exifInfo.label)}</span>
-              </div>
-              <div class="field-group" style="margin-top:3px;">
-                <span class="field-label">File Path</span>
-                <span class="mono field-hint" style="word-break:break-all;user-select:text;">${escapeHtml(displayPath || '-')}</span>
-              </div>
+          <div class="card" style="padding:11px 12px;display:flex;flex-direction:column;gap:7px;min-width:0;">
+            <span class="eyebrow-label">ASSET DETAILS</span>
+            <div class="field-label">
+              <span>Asset Status</span>
+              <span class="status-dot-badge status-dot-badge--${statusInfo.tone}">${escapeHtml(statusInfo.label)}</span>
             </div>
-
-            ${
-              item.title
-                ? `
-                  <div class="card" style="padding:11px 12px;display:flex;flex-direction:column;gap:5px;">
-                    <span class="eyebrow-label">Generated Title (Read-Only)</span>
-                    <div style="font-size:12.5px;color:var(--text-primary);user-select:text;">${escapeHtml(item.title)}</div>
-                  </div>
-                `
-                : ''
-            }
+            <div class="field-label">
+              <span>EXIF Status</span>
+              <span class="status-dot-badge status-dot-badge--${exifInfo.tone}">${escapeHtml(exifInfo.label)}</span>
+            </div>
+            <div class="field-label">
+              <span>Media Type</span>
+              <span class="mono">${escapeHtml(mediaTypeText)}</span>
+            </div>
+            <div class="field-label">
+              <span>Media Format</span>
+              <span class="mono">${escapeHtml(mediaFormat)}</span>
+            </div>
+            <div class="field-label">
+              <span>File Size</span>
+              <span class="mono tabular-nums">${escapeHtml(sizeText)}</span>
+            </div>
+            <div class="field-group" style="margin-top:3px;">
+              <span class="field-label">File Path</span>
+              <span class="mono field-hint" style="word-break:break-all;user-select:text;">${escapeHtml(displayPath || '-')}</span>
+            </div>
           </div>
         </div>
       </div>
