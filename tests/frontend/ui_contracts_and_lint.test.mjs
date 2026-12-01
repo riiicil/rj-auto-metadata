@@ -104,8 +104,9 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.logs-viewport\.is-empty\s*\{/);
   assert.match(pagesCss, /\.logs-empty-state/);
   assert.match(pagesCss, /\.log-line--success/);
-  assert.match(pagesCss, /\.log-line-level\s*\{/);
+  assert.match(pagesCss, /\.log-line-time\s*\{/);
   assert.match(pagesCss, /\.log-line-message\s*\{/);
+  assert.match(pagesCss, /\.rc-ac-pagination\s*\{/);
   assert.match(pagesCss, /\.res-studio-toolbar\s*\{/);
   assert.match(pagesCss, /\.gallery-card-keywords\s*\{/);
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);

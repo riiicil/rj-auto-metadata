@@ -463,8 +463,8 @@ test('mountWorkspacePage enforces Addendum 5 toolbar, +Add popover, Curator dual
     assert.equal(inspectPayloads[0].recursive, false);
     assert.equal(inspectPayloads[1].recursive, false);
 
-    // 5. CSV Settings hint, toggle hiding platforms, and mixed-format notice
-    assert.ok(boxes[4].textContent.includes('<Output Folder>/output_csv'));
+    // 5. CSV Settings removes redundant output_csv hint while keeping toggle hiding platforms and mixed-format notice
+    assert.equal(boxes[4].textContent.includes('<Output Folder>/output_csv'), false);
     assert.ok(doc.getElementById('wsCsvCompatNotice'));
     assert.ok(doc.getElementById('wsCsvCompatNotice').textContent.includes('Shutterstock skips .svg'));
     assert.equal(doc.getElementById('wsQuickPlatformsWrap').hidden, false);
@@ -1579,7 +1579,7 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     assert.equal(doc.getElementById('wsAutosavePill').hidden, true);
     assert.equal(doc.getElementById('wsAutosavePill').dataset.state, 'idle');
 
-    // 6. 0-platform warning hint in CSV Settings
+    // 6. 0-platform warning hint in CSV Settings + disabled Start guard until a platform is selected
     doc.querySelector('[data-ws-platform="adobe_stock"]').click();
     await new Promise((r) => setTimeout(r, 25));
     assert.ok(doc.getElementById('wsCsvZeroPlatformHint'));
@@ -1588,6 +1588,10 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.getElementById('wsAddMenuBtn').click();
     doc.getElementById('wsAddFilesBtn').click();
     await new Promise((r) => setTimeout(r, 25));
+    assert.equal(doc.getElementById('wsStartBtn').disabled, true);
+
+    doc.querySelector('[data-ws-platform="adobe_stock"]').click();
+    assert.equal(doc.getElementById('wsStartBtn').disabled, false);
 
     doc.querySelector('#wsPriorityHost [data-value="Custom"]').click();
     doc.querySelectorAll('#wsTitleMaxHost .stepper-btn')[0].click();
@@ -2364,22 +2368,21 @@ test('mountLogsPage enforces Addendum 6 footer cleanup, centered empty state, le
       'No live session logs match the active filters yet.'
     );
 
-    // 2. Append INFO, SUCCESS, WARNING, ERROR entries -> structured level/message hierarchy
-    ctx.store.appendLog({ job_id: 2, level: 'INFO', timestamp: '2026-11-30T06:00:01Z', message: 'Starting job' });
-    ctx.store.appendLog({ job_id: 2, level: 'SUCCESS', timestamp: '2026-11-30T06:00:02Z', message: 'Embedded EXIF' });
-    ctx.store.appendLog({ job_id: 2, level: 'WARNING', timestamp: '2026-11-30T06:00:03Z', message: 'No platforms selected' });
-    ctx.store.appendLog({ job_id: 2, level: 'ERROR', timestamp: '2026-11-30T06:00:04Z', message: 'Auth failed' });
+    // 2. Append INFO, SUCCESS, WARNING, ERROR entries -> clean timestamp/message format without #hash or [LEVEL] pills
+    ctx.store.appendLog({ job_id: 'uid-2', db_job_id: 2, level: 'INFO', timestamp: '2026-11-30T06:00:01.100Z', message: 'Starting job' });
+    ctx.store.appendLog({ job_id: 'uid-2', db_job_id: 2, level: 'SUCCESS', timestamp: '2026-11-30T06:00:02.200Z', message: 'Embedded EXIF' });
+    ctx.store.appendLog({ job_id: 'uid-2', db_job_id: 2, level: 'WARNING', timestamp: '2026-11-30T06:00:03.300Z', message: 'No platforms selected' });
+    ctx.store.appendLog({ job_id: 'uid-2', db_job_id: 2, level: 'ERROR', timestamp: '2026-11-30T06:00:04.400Z', message: 'Auth failed' });
 
     assert.equal(viewport.classList.contains('is-empty'), false);
     assert.equal(viewport.querySelectorAll('.log-line').length, 4);
-    assert.ok(viewport.querySelector('.log-line--info .log-line-level'));
+    assert.equal(viewport.querySelector('.log-line-level'), null);
+    assert.equal(viewport.querySelector('.log-line-job'), null);
     assert.ok(viewport.querySelector('.log-line--info .log-line-message'));
-    assert.ok(viewport.querySelector('.log-line--success .log-line-level'));
     assert.ok(viewport.querySelector('.log-line--success .log-line-message'));
-    assert.ok(viewport.querySelector('.log-line--warning .log-line-level'));
     assert.ok(viewport.querySelector('.log-line--warning .log-line-message'));
-    assert.ok(viewport.querySelector('.log-line--error .log-line-level'));
     assert.ok(viewport.querySelector('.log-line--error .log-line-message'));
+    assert.equal(viewport.querySelector('.log-line-time').textContent.trim(), '[2026-11-30 06:00:01.100]');
 
     // 3. Level filter coverage
     doc.querySelector('#logsLevelSegmented [data-value="INFO"]').click();
@@ -2686,6 +2689,139 @@ test('openItemDetailModal and mountLogsPage cover exif_timeout retry, platform d
 
     unmountLogs();
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Addendum 7 Sub-Phase 5.24: Workspace pagination, 1-100 workers, neutral CTAs, CSV Start guard, and Logs db_job_id filter', async () => {
+  const sixtyFiles = Array.from({ length: 60 }, (_, idx) => ({
+    path: `C:\\Media\\batch_${idx + 1}.jpg`,
+    filename: `batch_${idx + 1}.jpg`,
+    extension: '.jpg',
+    media_type: 'image',
+    size_bytes: 1024
+  }));
+  const dom = installDomGlobals({
+    rjMeta: {
+      selectFiles: async () => sixtyFiles.map((f) => f.path),
+      selectFolders: async () => [],
+      selectFolder: async () => null,
+      openPath: async () => {}
+    }
+  });
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom, {
+      api: {
+        async inspectSources() {
+          return { files: sixtyFiles, counts: { image: 60 }, missing_tools: [] };
+        },
+        async fetchThumbnailBlob(_ep, q) {
+          return { path: q?.path || '' };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      provider: 'Gemini',
+      model: 'vision-pro',
+      selected_model_by_provider: { Gemini: 'vision-pro' },
+      api_keys_by_provider: { Gemini: ['g-key-1'] },
+      output_dir: 'C:\\Out',
+      workers: 100,
+      auto_export_csv: true,
+      csv_export_platforms: []
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+
+    // 1. Neutral empty-state Choose Files button + Workers (1-100) label & value=100
+    const dropFilesBtn = doc.getElementById('wsDropAddFilesBtn');
+    assert.ok(dropFilesBtn);
+    assert.equal(dropFilesBtn.classList.contains('btn--primary'), false);
+    assert.ok(doc.body.textContent.includes('Workers (1-100)'));
+    assert.equal(doc.querySelector('#wsWorkersHost .stepper-input').value, '100');
+
+    // Stage 60 files
+    dropFilesBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 2. Start is disabled when auto_export_csv=true and 0 platforms selected; toggling a platform enables it
+    const startBtn = doc.getElementById('wsStartBtn');
+    assert.ok(startBtn);
+    assert.equal(startBtn.disabled, true);
+    doc.querySelector('[data-ws-platform="adobe_stock"]').click();
+    assert.equal(doc.getElementById('wsStartBtn').disabled, false);
+
+    // 3. Docked pagination shows 50 of 60 on page 1, navigates to page 2 (10 rows), and changes pageSize cleanly
+    assert.equal(doc.querySelectorAll('#wsQueueHost .hud-queue-row').length, 50);
+    assert.ok(doc.getElementById('wsPaginationHost').textContent.includes('Showing 1-50 of 60'));
+    assert.ok(doc.getElementById('wsPaginationHost').textContent.includes('Page 1 of 2'));
+
+    doc.querySelector('#wsPaginationHost [data-page-action="next"]').click();
+    assert.equal(doc.querySelectorAll('#wsQueueHost .hud-queue-row').length, 10);
+    assert.ok(doc.getElementById('wsPaginationHost').textContent.includes('Showing 51-60 of 60'));
+
+    doc.querySelector('#wsPaginationHost .rc-ac-page-size-select [data-value="25"]').click();
+    assert.equal(ctx.store.getState().workspace.page, 1);
+    assert.equal(doc.querySelectorAll('#wsQueueHost .hud-queue-row').length, 25);
+    assert.ok(doc.getElementById('wsPaginationHost').textContent.includes('Page 1 of 3'));
+
+    // Search resets pagination to page 1
+    doc.querySelector('#wsPaginationHost [data-page-action="next"]').click();
+    const searchInput = doc.getElementById('wsSearchInput');
+    searchInput.value = 'batch_1';
+    searchInput.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(ctx.store.getState().workspace.page, 1);
+
+    // 4. Neutral dark Reset button on terminal job
+    ctx.store.setActiveJob({ id: 50, job_uid: 'uid-50', status: 'completed', total_items: 60, completed_items: 60 }, []);
+    const resetBtn = doc.getElementById('wsResetBtn');
+    assert.ok(resetBtn);
+    assert.equal(resetBtn.classList.contains('btn--primary'), false);
+
+    unmountWs();
+    ctx.autosave.dispose();
+
+    // 5. Logs page db_job_id job filter + clean timestamp/message rows
+    const logsCtx = createMockCtx(dom);
+    logsCtx.store.patch({
+      jobs: [
+        { id: 1, job_uid: 'uid-1', label: 'Batch One' },
+        { id: 2, job_uid: 'uid-2', label: 'Batch Two' }
+      ]
+    });
+    logsCtx.store.appendLog({
+      job_id: 'uid-1',
+      db_job_id: 1,
+      level: 'INFO',
+      timestamp: '2026-12-01 10:00:01.123',
+      message: 'First job starting'
+    });
+    logsCtx.store.appendLog({
+      job_id: 'uid-2',
+      db_job_id: 2,
+      level: 'SUCCESS',
+      timestamp: '2026-12-01 10:00:05.456',
+      message: 'Second job completed clean'
+    });
+
+    const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), logsCtx);
+    const vp = doc.getElementById('logsViewport');
+    assert.equal(vp.querySelectorAll('.log-line').length, 2);
+    assert.equal(vp.querySelector('.log-line-level'), null);
+    assert.equal(vp.querySelector('.log-line-job'), null);
+
+    const jobOpt2 = doc.querySelector('#logsJobSelectHost [data-value="2"]');
+    assert.ok(jobOpt2);
+    jobOpt2.click();
+    assert.equal(vp.querySelectorAll('.log-line').length, 1);
+    assert.ok(vp.textContent.includes('[2026-12-01 10:00:05.456]'));
+    assert.ok(vp.textContent.includes('Second job completed clean'));
+    assert.equal(vp.textContent.includes('First job starting'), false);
+
+    unmountLogs();
+    logsCtx.autosave.dispose();
   } finally {
     dom.cleanup();
   }

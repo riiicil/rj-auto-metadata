@@ -30,6 +30,8 @@ function createInitialState() {
       inspection: null,
       viewMode: 'list',
       search: '',
+      page: 1,
+      pageSize: 50,
       recursive: false,
       selectedIds: [],
       checkedIds: [],
@@ -47,6 +49,10 @@ function createInitialState() {
       viewMode: 'grid',
       sortBy: 'order',
       sortDir: 'asc',
+      galleryPage: 1,
+      galleryPageSize: 50,
+      csvPage: 1,
+      csvPageSize: 50,
       items: [],
       total: 0,
       filters: { search: '', status: '', media_type: '' },
@@ -58,6 +64,7 @@ function createInitialState() {
       focusItemId: null
     },
     logsUi: {
+      jobId: 'all',
       level: 'ALL',
       search: '',
       autoScroll: true
@@ -162,6 +169,7 @@ export class AppStore {
         sourcePaths: [],
         stagedFiles: [],
         inspection: null,
+        page: 1,
         selectedIds: [],
         checkedIds: []
       }
@@ -201,6 +209,7 @@ export class AppStore {
         ...this._state.workspace,
         sourcePaths: restoredSources,
         stagedFiles: restoredFiles,
+        page: 1,
         selectedIds: [],
         checkedIds: []
       }
@@ -231,6 +240,7 @@ export class AppStore {
           .filter((item) => item?.type === 'log')
           .map((item) => ({
             job_id: item.job_id || '',
+            db_job_id: item.db_job_id ?? null,
             level: String(item.level || 'INFO').toUpperCase(),
             timestamp: item.timestamp || '',
             message: item.message || ''
@@ -247,18 +257,9 @@ export class AppStore {
     }
 
     if (type === 'log') {
-      const active = this._state.activeJob;
-      const matchesActive =
-        !active ||
-        evt.job_id === active.id ||
-        evt.job_id === active.job_uid ||
-        evt.job_uid === active.job_uid ||
-        !evt.job_id;
-      if (!matchesActive) {
-        return;
-      }
       this.appendLog({
         job_id: evt.job_id || '',
+        db_job_id: evt.db_job_id ?? null,
         level: String(evt.level || 'INFO').toUpperCase(),
         timestamp: evt.timestamp || '',
         message: evt.message || ''

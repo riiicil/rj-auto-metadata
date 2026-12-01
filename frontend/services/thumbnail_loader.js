@@ -2,11 +2,35 @@
  * Authenticated LRU blob-URL cache for media thumbnails served by FastAPI.
  */
 export class ThumbnailLoader {
-  constructor({ api, maxEntries = 250 } = {}) {
+  constructor({ api, maxEntries = 400, maxConcurrency = 4 } = {}) {
     this._api = api;
-    this._maxEntries = Math.max(20, Number(maxEntries) || 250);
+    this._maxEntries = Math.max(20, Number(maxEntries) || 400);
+    this._maxConcurrency = Math.max(1, Number(maxConcurrency) || 4);
     this._cache = new Map();
     this._inflight = new Map();
+    this._activeCount = 0;
+    this._queue = [];
+  }
+
+  _enqueue(taskFn) {
+    return new Promise((resolve, reject) => {
+      this._queue.push({ taskFn, resolve, reject });
+      this._drain();
+    });
+  }
+
+  _drain() {
+    while (this._activeCount < this._maxConcurrency && this._queue.length > 0) {
+      const next = this._queue.shift();
+      this._activeCount += 1;
+      Promise.resolve()
+        .then(() => next.taskFn())
+        .then(next.resolve, next.reject)
+        .finally(() => {
+          this._activeCount = Math.max(0, this._activeCount - 1);
+          this._drain();
+        });
+    }
   }
 
   _touch(key, url) {
@@ -38,7 +62,7 @@ export class ThumbnailLoader {
       return this._inflight.get(cacheKey);
     }
 
-    const promise = (async () => {
+    const promise = this._enqueue(async () => {
       try {
         if (typeof this._api?.fetchThumbnailBlob !== 'function') {
           return null;
@@ -55,7 +79,7 @@ export class ThumbnailLoader {
       } finally {
         this._inflight.delete(cacheKey);
       }
-    })();
+    });
 
     this._inflight.set(cacheKey, promise);
     return promise;
@@ -79,6 +103,7 @@ export class ThumbnailLoader {
   }
 
   clear() {
+    this._queue.length = 0;
     for (const url of this._cache.values()) {
       if (url && typeof URL?.revokeObjectURL === 'function') {
         try {

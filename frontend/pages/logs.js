@@ -1,6 +1,16 @@
 import { renderIcon } from '../components/icons.js';
 import { escapeHtml, mountSegmentedControl, mountSwitch } from '../components/custom_controls.js';
+import { CustomSelect } from '../components/custom_select.js';
 import { showToast } from '../components/toast.js';
+
+function formatLogTimestamp(rawTimestamp) {
+  const raw = String(rawTimestamp || '').trim();
+  if (!raw) {
+    return '[--:--:--]';
+  }
+  const normalized = raw.replace('T', ' ').replace(/Z$/, '');
+  return `[${normalized.slice(0, 23)}]`;
+}
 
 /**
  * Live session log stream view (#/logs) isolated from Workspace.
@@ -10,17 +20,20 @@ export function mountLogsPage(container, ctx) {
   const cleanupFns = [];
 
   const initial = store.getState();
+  let jobFilter = initial.logsUi?.jobId || 'all';
   let levelFilter = initial.logsUi?.level || 'ALL';
   let searchFilter = initial.logsUi?.search || '';
   let autoScroll = initial.logsUi?.autoScroll !== false;
   let lastRenderSignature = '';
+  let lastJobOptionsSignature = '';
 
   container.innerHTML = `
     <div class="page-shell">
       <div class="studio-toolbar studio-toolbar--wrap">
         <div class="studio-toolbar-group" style="flex-wrap:wrap;">
+          <div id="logsJobSelectHost" style="width:220px;"></div>
           <div id="logsLevelHost" style="width:280px;"></div>
-          <div class="rc-search-wrap" style="width:260px;">
+          <div class="rc-search-wrap" style="width:240px;">
             ${renderIcon('search')}
             <input
               type="text"
@@ -58,10 +71,67 @@ export function mountLogsPage(container, ctx) {
     </div>
   `;
 
+  function buildJobSelectOptions(state) {
+    const byId = new Map();
+    const jobList = Array.isArray(state.jobs) ? state.jobs : [];
+    for (const job of jobList) {
+      if (job && job.id != null) {
+        byId.set(String(job.id), {
+          id: Number(job.id),
+          uid: String(job.job_uid || ''),
+          label: String(job.label || job.job_uid || `Job ${job.id}`).trim()
+        });
+      }
+    }
+    const logs = Array.isArray(state.logs) ? state.logs : [];
+    for (const entry of logs) {
+      if (entry?.db_job_id != null && !byId.has(String(entry.db_job_id))) {
+        byId.set(String(entry.db_job_id), {
+          id: Number(entry.db_job_id),
+          uid: String(entry.job_id || ''),
+          label: String(entry.job_id || `Job ${entry.db_job_id}`).trim()
+        });
+      }
+    }
+
+    const sorted = Array.from(byId.values()).sort((a, b) => b.id - a.id);
+    const items = [{ value: 'all', label: 'All Jobs' }];
+    for (const row of sorted) {
+      items.push({
+        value: String(row.id),
+        label: `#${row.id} · ${row.label}`
+      });
+    }
+    return items;
+  }
+
+  function resolveJobUidForFilter(state, selectedVal) {
+    const clean = String(selectedVal || 'all');
+    if (!clean || clean === 'all') {
+      return '';
+    }
+    const numId = Number(clean);
+    const matchedJob = (state.jobs || []).find((j) => Number(j?.id) === numId);
+    return String(matchedJob?.job_uid || '');
+  }
+
   function getFilteredLogs(state) {
     const allLogs = state.logs || [];
     const q = searchFilter.trim().toLowerCase();
+    const targetJobId = String(jobFilter || 'all');
+    const targetJobUid = resolveJobUidForFilter(state, targetJobId);
+
     return allLogs.filter((entry) => {
+      if (targetJobId !== 'all') {
+        const entryDbId = entry?.db_job_id != null ? String(entry.db_job_id) : '';
+        const entryUid = String(entry?.job_id || '');
+        const matchesDb = entryDbId !== '' && entryDbId === targetJobId;
+        const matchesUid = targetJobUid !== '' && entryUid === targetJobUid;
+        if (!matchesDb && !matchesUid) {
+          return false;
+        }
+      }
+
       const lvl = String(entry.level || 'INFO').toUpperCase();
       if (levelFilter === 'ERROR') {
         if (lvl !== 'ERROR' && lvl !== 'CRITICAL') {
@@ -78,8 +148,9 @@ export function mountLogsPage(container, ctx) {
       } else if (levelFilter !== 'ALL' && lvl !== levelFilter) {
         return false;
       }
+
       if (q) {
-        const haystack = `${lvl} ${entry.job_id || ''} ${entry.message || ''}`.toLowerCase();
+        const haystack = `${lvl} ${entry.job_id || ''} ${entry.db_job_id ?? ''} ${entry.message || ''}`.toLowerCase();
         if (!haystack.includes(q)) {
           return false;
         }
@@ -88,13 +159,39 @@ export function mountLogsPage(container, ctx) {
     });
   }
 
+  const jobSelect = new CustomSelect(container.querySelector('#logsJobSelectHost'), {
+    items: buildJobSelectOptions(initial),
+    value: String(jobFilter || 'all'),
+    searchable: true,
+    placeholder: 'All Jobs',
+    onChange: (nextJobId) => {
+      jobFilter = String(nextJobId || 'all');
+      store.patchLogsUi({ jobId: jobFilter });
+      lastRenderSignature = '';
+      renderLogs(store.getState());
+    }
+  });
+  cleanupFns.push(() => jobSelect.destroy());
+
   function renderLogs(state) {
+    const jobItems = buildJobSelectOptions(state);
+    const jobOptSig = jobItems.map((it) => `${it.value}:${it.label}`).join('|');
+    if (jobOptSig !== lastJobOptionsSignature) {
+      lastJobOptionsSignature = jobOptSig;
+      jobSelect.setItems(jobItems, true);
+      if (jobFilter !== 'all' && !jobItems.some((it) => it.value === String(jobFilter))) {
+        jobFilter = 'all';
+        store.patchLogsUi({ jobId: 'all' });
+      }
+      jobSelect.setValue(String(jobFilter || 'all'), true);
+    }
+
     const viewport = container.querySelector('#logsViewport');
     const countLabel = container.querySelector('#logsCountLabel');
     const allLogs = state.logs || [];
     const filtered = getFilteredLogs(state);
     const tail = allLogs[allLogs.length - 1];
-    const sig = `${allLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${levelFilter}:${searchFilter}`;
+    const sig = `${allLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${jobFilter}:${levelFilter}:${searchFilter}`;
     if (sig === lastRenderSignature) {
       return;
     }
@@ -125,12 +222,10 @@ export function mountLogsPage(container, ctx) {
               : level === 'SUCCESS'
                 ? 'success'
                 : 'info';
-        const timePart = entry.timestamp ? String(entry.timestamp).slice(11, 19) : '--:--:--';
+        const timePart = formatLogTimestamp(entry.timestamp);
         return `
-          <div class="log-line log-line--${cls}">
+          <div class="log-line log-line--${cls}" data-level="${escapeHtml(level)}">
             <span class="log-line-time">${escapeHtml(timePart)}</span>
-            <span class="log-line-level">[${escapeHtml(level)}]</span>
-            ${entry.job_id ? `<span class="badge badge--neutral log-line-job">#${escapeHtml(String(entry.job_id))}</span>` : ''}
             <span class="log-line-message">${escapeHtml(entry.message || '')}</span>
           </div>
         `;
@@ -182,7 +277,7 @@ export function mountLogsPage(container, ctx) {
       return;
     }
     const text = filtered
-      .map((e) => `[${String(e.timestamp || '').slice(11, 19)}] [${e.level || 'INFO'}] ${e.message || ''}`)
+      .map((e) => `${formatLogTimestamp(e.timestamp)} [${e.level || 'INFO'}] ${e.message || ''}`)
       .join('\n');
     try {
       await globalThis.navigator?.clipboard?.writeText?.(text);

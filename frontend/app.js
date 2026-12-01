@@ -142,7 +142,7 @@ export async function bootstrapApp() {
   });
 
   const autosave = new SettingsAutosave({ api: apiBridge, store: appStore, delayMs: 500 });
-  const thumbnailLoader = new ThumbnailLoader({ api: apiBridge, maxEntries: 250 });
+  const thumbnailLoader = new ThumbnailLoader({ api: apiBridge, maxEntries: 400, maxConcurrency: 4 });
 
   wsClient.on('status', (wsStatus) => {
     appStore.patch({ wsStatus });

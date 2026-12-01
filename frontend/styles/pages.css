@@ -649,20 +649,8 @@
 
   .log-line-time {
     color: var(--text-disabled);
+    font-variant-numeric: tabular-nums;
     flex-shrink: 0;
-  }
-
-  .log-line-level {
-    font-weight: 600;
-    flex-shrink: 0;
-    letter-spacing: 0.02em;
-  }
-
-  .log-line-job {
-    flex-shrink: 0;
-    font-size: 10px;
-    padding: 0 5px;
-    height: 17px;
   }
 
   .log-line-message {
@@ -671,38 +659,92 @@
     color: var(--text-ink);
   }
 
-  .log-line--info .log-line-level {
-    color: var(--accent-bright);
-  }
-
   .log-line--info .log-line-message {
-    color: var(--text-secondary);
-  }
-
-  .log-line--success .log-line-level {
-    color: var(--status-green);
+    color: var(--text-ink);
   }
 
   .log-line--success .log-line-message {
-    color: var(--text-ink);
-  }
-
-  .log-line--warning .log-line-level {
-    color: var(--status-amber);
+    color: var(--status-green);
   }
 
   .log-line--warning .log-line-message {
-    color: var(--text-ink);
-  }
-
-  .log-line--error .log-line-level,
-  .log-line--critical .log-line-level {
-    color: var(--status-red);
+    color: var(--status-amber);
   }
 
   .log-line--error .log-line-message,
   .log-line--critical .log-line-message {
-    color: var(--text-primary);
+    color: var(--status-red);
+  }
+
+  .rc-ac-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 14px;
+    border-top: 1px solid var(--rc-border-subtle);
+    background: var(--bg-surface);
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--text-muted);
+    min-height: 36px;
+  }
+
+  .rc-ac-page-meta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .rc-ac-page-size {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rc-ac-page-size-label {
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .rc-ac-page-size-select {
+    width: 68px;
+  }
+
+  .rc-ac-page-size-select .custom-select-trigger {
+    height: 24px;
+    min-height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .rc-ac-page-indicator,
+  .rc-ac-page-info {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--text-muted);
+  }
+
+  .rc-ac-page-indicator strong,
+  .rc-ac-page-info strong {
+    color: var(--text-ink);
+    font-weight: 600;
+  }
+
+  .rc-ac-page-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .rc-ac-page-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    justify-content: center;
   }
 
   .item-modal-grid {

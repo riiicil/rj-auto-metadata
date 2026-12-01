@@ -1,6 +1,11 @@
 import { renderIcon } from '../components/icons.js';
 import { CustomSelect } from '../components/custom_select.js';
 import {
+  destroyPaginationBar,
+  mountPaginationBar,
+  paginateItems
+} from '../components/pagination.js';
+import {
   escapeHtml,
   formatByteSize,
   mountSegmentedControl,
@@ -111,6 +116,12 @@ export function mountWorkspacePage(container, ctx) {
   let lastJobSnapshotKey = '';
   let lastQueueRenderKey = '';
   let lastFooterRenderKey = '';
+  let thumbObserver = null;
+  cleanupFns.push(() => {
+    thumbObserver?.disconnect?.();
+    thumbObserver = null;
+    destroyPaginationBar(container.querySelector('#wsPaginationHost'));
+  });
 
   const wsInit = initialState.workspace || {};
   let openSections = {
@@ -182,6 +193,7 @@ export function mountWorkspacePage(container, ctx) {
             <div id="wsPreflightBannerHost"></div>
             <div id="wsQueueHost" style="flex:1;display:flex;flex-direction:column;"></div>
           </div>
+          <div id="wsPaginationHost" hidden></div>
         </div>
 
         <aside class="workspace-inspector" id="wsInspector">
@@ -343,7 +355,7 @@ export function mountWorkspacePage(container, ctx) {
             <div class="hud-section-body">
               <div class="settings-two-col">
                 <div class="field-group">
-                  <span class="field-label">Workers (1-32)</span>
+                  <span class="field-label">Workers (1-100)</span>
                   <div id="wsWorkersHost"></div>
                 </div>
                 <div class="field-group">
@@ -368,7 +380,6 @@ export function mountWorkspacePage(container, ctx) {
               <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
             </button>
             <div class="hud-section-body">
-              <span class="field-hint">Auto-saves CSVs into &lt;Output Folder&gt;/output_csv</span>
               <div id="wsAutoExportSwitchHost"></div>
               <div class="field-group" id="wsQuickPlatformsWrap" ${draft.auto_export_csv === false ? 'hidden' : ''}>
                 <div class="platform-quick-grid" id="wsQuickPlatformsHost"></div>
@@ -695,6 +706,7 @@ export function mountWorkspacePage(container, ctx) {
         quickPlatformsWrap.hidden = !checked;
       }
       renderCsvCompatNotice(store.getState());
+      renderFooter(store.getState());
       void persistSettingPatch({ auto_export_csv: checked });
     }
   });
@@ -705,7 +717,7 @@ export function mountWorkspacePage(container, ctx) {
       id: 'wsWorkersStepper',
       label: 'Workers',
       min: 1,
-      max: 32,
+      max: 100,
       value: draft.workers,
       onChange: (val) => {
         draft.workers = val;
@@ -1106,6 +1118,7 @@ export function mountWorkspacePage(container, ctx) {
         draft.csv_export_platforms = nextList;
         renderQuickPlatforms();
         renderCsvCompatNotice(store.getState());
+        renderFooter(store.getState());
         void persistSettingPatch({ csv_export_platforms: nextList });
       });
     });
@@ -1282,6 +1295,8 @@ export function mountWorkspacePage(container, ctx) {
   }
 
   function hydrateThumbnailsInDom(records) {
+    thumbObserver?.disconnect?.();
+    thumbObserver = null;
     if (!thumbnailLoader) {
       return;
     }
@@ -1289,8 +1304,9 @@ export function mountWorkspacePage(container, ctx) {
     if (!queueHost) {
       return;
     }
-    queueHost.querySelectorAll('[data-thumb-key]').forEach((box) => {
-      const idx = Number(box.dataset.itemIdx);
+
+    const triggerThumbLoad = (box) => {
+      const idx = Number(box?.dataset?.itemIdx);
       const item = records[idx];
       if (!item || box.dataset.loaded === '1') {
         return;
@@ -1306,7 +1322,27 @@ export function mountWorkspacePage(container, ctx) {
         }
         box.innerHTML = `<img src="${escapeHtml(blobUrl)}" alt="${escapeHtml(item.filename || 'thumb')}" />`;
       });
-    });
+    };
+
+    const boxes = queueHost.querySelectorAll('[data-thumb-key]');
+    if (typeof IntersectionObserver === 'function') {
+      const stageBody = container.querySelector('#wsStageBody');
+      thumbObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting || entry.intersectionRatio > 0) {
+              thumbObserver?.unobserve?.(entry.target);
+              triggerThumbLoad(entry.target);
+            }
+          });
+        },
+        { root: stageBody || null, rootMargin: '120px' }
+      );
+      boxes.forEach((box) => thumbObserver.observe(box));
+      return;
+    }
+
+    boxes.forEach((box) => triggerThumbLoad(box));
   }
 
   function syncSelectionUi(state) {
@@ -1392,6 +1428,7 @@ export function mountWorkspacePage(container, ctx) {
 
   function renderQueueStage(state) {
     const queueHost = container.querySelector('#wsQueueHost');
+    const paginationHost = container.querySelector('#wsPaginationHost');
     const viewMode = state.workspace?.viewMode === 'grid' ? 'grid' : 'list';
     const listBtn = container.querySelector('#wsViewListBtn');
     const gridBtn = container.querySelector('#wsViewGridBtn');
@@ -1406,13 +1443,24 @@ export function mountWorkspacePage(container, ctx) {
     const filtered = getFilteredRecords(state);
     const selectedSet = new Set(state.workspace?.selectedIds || []);
     const checkedSet = new Set(state.workspace?.checkedIds || []);
+    const {
+      items: pageItems,
+      page,
+      pageSize,
+      totalItems,
+      totalPages,
+      startIndex
+    } = paginateItems(filtered, state.workspace?.page || 1, state.workspace?.pageSize || 50);
 
     const renderSig = JSON.stringify({
       viewMode,
       hasJob: Boolean(state.activeJob),
       count: filtered.length,
-      items: filtered.map((it, i) => [
-        getQueueItemKey(it, i),
+      page,
+      pageSize,
+      totalItems,
+      items: pageItems.map((it, pagePos) => [
+        getQueueItemKey(it, startIndex + pagePos),
         it.status,
         it.pipeline_step || '',
         it.exif_status,
@@ -1427,6 +1475,13 @@ export function mountWorkspacePage(container, ctx) {
     lastQueueRenderKey = renderSig;
 
     if (allRecords.length === 0) {
+      thumbObserver?.disconnect?.();
+      thumbObserver = null;
+      destroyPaginationBar(paginationHost);
+      if (paginationHost) {
+        paginationHost.hidden = true;
+        paginationHost.innerHTML = '';
+      }
       queueHost.innerHTML = `
         <div class="hud-empty-state">
           <div class="studio-dropzone" id="wsDropzone">
@@ -1438,7 +1493,7 @@ export function mountWorkspacePage(container, ctx) {
               <span class="field-hint">Mix individual assets or multiple folders from any path, or use + Add above.</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
-              <button type="button" class="btn btn--sm btn--primary" id="wsDropAddFilesBtn">${renderIcon('filePlus')}<span>Choose Files</span></button>
+              <button type="button" class="btn btn--sm" id="wsDropAddFilesBtn">${renderIcon('filePlus')}<span>Choose Files</span></button>
               <button type="button" class="btn btn--sm" id="wsDropAddFolderBtn">${renderIcon('folderPlus')}<span>Choose Folder</span></button>
             </div>
           </div>
@@ -1460,6 +1515,13 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     if (filtered.length === 0) {
+      thumbObserver?.disconnect?.();
+      thumbObserver = null;
+      destroyPaginationBar(paginationHost);
+      if (paginationHost) {
+        paginationHost.hidden = true;
+        paginationHost.innerHTML = '';
+      }
       queueHost.innerHTML = `<div class="empty-state">No staged or queued items match "${escapeHtml(state.workspace?.search || '')}".</div>`;
       syncSelectionUi(state);
       return;
@@ -1475,8 +1537,9 @@ export function mountWorkspacePage(container, ctx) {
     `;
 
     if (viewMode === 'grid') {
-      queueHost.innerHTML = `<div class="studio-grid">${filtered
-        .map((item, idx) => {
+      queueHost.innerHTML = `<div class="studio-grid">${pageItems
+        .map((item, pagePos) => {
+          const idx = startIndex + pagePos;
           const itemKey = getQueueItemKey(item, idx);
           const status = String(item.status || 'ready').toLowerCase();
           const isRunning = status === 'running';
@@ -1522,8 +1585,9 @@ export function mountWorkspacePage(container, ctx) {
         })
         .join('')}</div>`;
     } else {
-      queueHost.innerHTML = `<div class="studio-list">${filtered
-        .map((item, idx) => {
+      queueHost.innerHTML = `<div class="studio-list">${pageItems
+        .map((item, pagePos) => {
+          const idx = startIndex + pagePos;
           const itemKey = getQueueItemKey(item, idx);
           const status = String(item.status || 'ready').toLowerCase();
           const isRunning = status === 'running';
@@ -1720,6 +1784,18 @@ export function mountWorkspacePage(container, ctx) {
 
     hydrateThumbnailsInDom(filtered);
     syncSelectionUi(state);
+    mountPaginationBar(paginationHost, {
+      page,
+      totalPages,
+      totalItems,
+      pageSize,
+      onPageChange: (nextPage) => {
+        store.patchWorkspace({ page: nextPage });
+      },
+      onPageSizeChange: (nextSize) => {
+        store.patchWorkspace({ pageSize: nextSize, page: 1 });
+      }
+    });
   }
 
   function renderFooter(state) {
@@ -1791,12 +1867,28 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
 
+    const autoCsvEnabled = Boolean(draft.auto_export_csv ?? state.settings?.auto_export_csv ?? true);
+    const selectedCsvPlatforms = Array.isArray(draft.csv_export_platforms)
+      ? draft.csv_export_platforms
+      : (state.settings?.csv_export_platforms || []);
+    const missingAutoCsvPlatforms = autoCsvEnabled && selectedCsvPlatforms.length === 0;
     const isPostRun = job && isTerminalJobStatus(jobStatus);
     const canStart =
       stagedFiles.length > 0 &&
       Boolean(outPath) &&
       modelSelected &&
+      !missingAutoCsvPlatforms &&
       state.bridgeStatus === 'connected';
+
+    const startTooltip = missingAutoCsvPlatforms
+      ? 'Select at least one CSV export platform or turn off Auto-Export CSV on Finish'
+      : stagedFiles.length === 0
+        ? 'Add at least one media file first'
+        : !outPath
+          ? 'Select an output folder first'
+          : !modelSelected
+            ? 'Select a vision model first'
+            : 'Start batch generation';
 
     const footerPhaseKey = isStopping
       ? `stopping:${job?.id}`
@@ -1804,7 +1896,7 @@ export function mountWorkspacePage(container, ctx) {
         ? `running:${job?.id}`
         : isPostRun
           ? `postrun:${job?.id}`
-          : `idle:${canStart ? '1' : '0'}`;
+          : `idle:${canStart ? '1' : '0'}:${missingAutoCsvPlatforms ? 'noplat' : 'ok'}:${startTooltip}`;
     if (footerPhaseKey === lastFooterRenderKey) {
       return;
     }
@@ -1842,7 +1934,7 @@ export function mountWorkspacePage(container, ctx) {
         <button type="button" class="btn btn--sm" id="wsClearBtn">
           ${renderIcon('trash')}<span>Clear</span>
         </button>
-        <button type="button" class="btn btn--primary btn--sm" id="wsResetBtn">
+        <button type="button" class="btn btn--sm" id="wsResetBtn">
           ${renderIcon('rotateCcw')}<span>Reset</span>
         </button>
       `;
@@ -1860,7 +1952,7 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     actionsHost.innerHTML = `
-      <button type="button" class="rj-btn-glow btn--sm" id="wsStartBtn" ${canStart ? '' : 'disabled'}>
+      <button type="button" class="rj-btn-glow btn--sm" id="wsStartBtn" title="${escapeHtml(startTooltip)}" ${canStart ? '' : 'disabled'}>
         ${renderIcon('play')}<span>Start</span>
       </button>
     `;
@@ -1881,6 +1973,7 @@ export function mountWorkspacePage(container, ctx) {
         sourcePaths: [],
         stagedFiles: [],
         inspection: null,
+        page: 1,
         selectedIds: [],
         checkedIds: []
       });
@@ -1905,6 +1998,7 @@ export function mountWorkspacePage(container, ctx) {
         sourcePaths: mergedSources,
         stagedFiles: files,
         inspection: res,
+        ...(append ? {} : { page: 1 }),
         selectedIds: nextSelected,
         checkedIds: nextChecked
       });
@@ -1965,6 +2059,15 @@ export function mountWorkspacePage(container, ctx) {
     const outputDir = (outputDirEl?.value || state.settings?.output_dir || '').trim();
     if (!outputDir) {
       stageErrorMsg = 'Select an output destination folder in the Output Setting section.';
+      renderPreflightBanners(state);
+      return;
+    }
+    const autoCsvEnabled = Boolean(draft.auto_export_csv ?? state.settings?.auto_export_csv ?? true);
+    const activeCsvPlatforms = Array.isArray(draft.csv_export_platforms)
+      ? draft.csv_export_platforms
+      : (state.settings?.csv_export_platforms || []);
+    if (autoCsvEnabled && activeCsvPlatforms.length === 0) {
+      stageErrorMsg = 'Select at least one export platform or turn off Auto-Export CSV on Finish.';
       renderPreflightBanners(state);
       return;
     }
@@ -2114,7 +2217,7 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   searchInputEl?.addEventListener('input', () => {
-    store.patchWorkspace({ search: searchInputEl.value });
+    store.patchWorkspace({ search: searchInputEl.value, page: 1 });
   });
 
   container.querySelector('#wsViewListBtn')?.addEventListener('click', () => {
@@ -2572,7 +2675,7 @@ export function mountWorkspacePage(container, ctx) {
       lastJobSnapshotKey = jobKey;
       if (isTerminalJobStatus(activeJob.status) && typeof api?.listJobItems === 'function') {
         void api
-          .listJobItems(activeJob.id, { limit: 200, offset: 0 })
+          .listJobItems(activeJob.id, { limit: 5000, offset: 0 })
           .then((res) => {
             if (res?.items && store.getState().activeJob?.id === activeJob.id) {
               store.setActiveJob(store.getState().activeJob, res.items);

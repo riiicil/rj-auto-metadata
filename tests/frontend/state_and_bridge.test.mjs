@@ -6,6 +6,7 @@ import { BridgeWsClient } from '../../frontend/services/ws_client.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { AppStore } from '../../frontend/state.js';
+import { paginateItems } from '../../frontend/components/pagination.js';
 import { AppRouter, normalizeRoute, routeToHash } from '../../frontend/router.js';
 
 test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoints, and 423 lock metadata', async () => {
@@ -351,4 +352,90 @@ test('BridgeWsClient emits parsed JSON events and disconnects cleanly', async ()
     client.disconnect();
   }
   assert.equal(client.getStatus(), 'disconnected');
+});
+
+test('Addendum 7: paginateItems slices/clamps bounds, ThumbnailLoader caps concurrency at 4 (400 LRU), and AppStore retains cross-job db_job_id logs', async () => {
+  const sample = Array.from({ length: 120 }, (_, idx) => idx + 1);
+  const p1 = paginateItems(sample, 1, 50);
+  assert.equal(p1.page, 1);
+  assert.equal(p1.totalPages, 3);
+  assert.equal(p1.startIndex, 0);
+  assert.equal(p1.endIndex, 50);
+  assert.deepEqual(p1.items.slice(0, 3), [1, 2, 3]);
+
+  const pClamped = paginateItems(sample, 99, 50);
+  assert.equal(pClamped.page, 3);
+  assert.equal(pClamped.items.length, 20);
+
+  const pEmpty = paginateItems([], 2, 50);
+  assert.equal(pEmpty.page, 1);
+  assert.equal(pEmpty.totalPages, 1);
+  assert.equal(pEmpty.items.length, 0);
+
+  const prevUrl = globalThis.URL;
+  let seq = 0;
+  globalThis.URL = {
+    createObjectURL: () => `blob:thumb-${++seq}`,
+    revokeObjectURL: () => {}
+  };
+  let active = 0;
+  let peakActive = 0;
+  const dispatchOrder = [];
+  const loader = new ThumbnailLoader({
+    api: {
+      async fetchThumbnailBlob(_endpoint, query) {
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        dispatchOrder.push(query.path);
+        await new Promise((r) => setTimeout(r, 15));
+        active -= 1;
+        return { ok: true };
+      }
+    }
+  });
+
+  try {
+    assert.equal(loader._maxEntries, 400);
+    assert.equal(loader._maxConcurrency, 4);
+    const urls = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) => loader.loadSource(`C:\\Media\\clip_${idx}.mp4`, 180))
+    );
+    assert.equal(urls.length, 10);
+    assert.equal(peakActive <= 4, true);
+    assert.equal(peakActive >= 2, true);
+    assert.deepEqual(
+      dispatchOrder,
+      Array.from({ length: 10 }, (_, idx) => `C:\\Media\\clip_${idx}.mp4`)
+    );
+  } finally {
+    globalThis.URL = prevUrl;
+    loader.clear();
+  }
+
+  const store = new AppStore();
+  assert.equal(store.getState().workspace.page, 1);
+  assert.equal(store.getState().workspace.pageSize, 50);
+  assert.equal(store.getState().results.galleryPageSize, 50);
+  assert.equal(store.getState().logsUi.jobId, 'all');
+
+  store.setActiveJob({ id: 10, job_uid: 'uid-10', status: 'running' }, []);
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 'uid-9',
+    db_job_id: 9,
+    level: 'SUCCESS',
+    timestamp: '2026-12-01T06:00:01Z',
+    message: 'Previous job log retained'
+  });
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 'uid-10',
+    db_job_id: 10,
+    level: 'INFO',
+    timestamp: '2026-12-01T06:00:02Z',
+    message: 'Active job log entry'
+  });
+  assert.equal(store.getState().logs.length, 2);
+  assert.equal(store.getState().logs[0].db_job_id, 9);
+  assert.equal(store.getState().logs[1].db_job_id, 10);
 });
