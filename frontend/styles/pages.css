@@ -578,7 +578,7 @@
   .gallery-grid.view-list .gallery-card,
   .rc-clip-card.is-list {
     display: grid;
-    grid-template-columns: auto 84px minmax(0, 1.15fr) minmax(0, 1.25fr) auto;
+    grid-template-columns: auto 84px minmax(0, 0.95fr) minmax(0, 1.45fr) auto;
     align-items: center;
     gap: 12px;
     padding: 8px 12px;
@@ -609,14 +609,16 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    align-items: flex-start;
+    gap: 4px;
   }
 
   .rc-clip-card-keywords-col {
     min-width: 0;
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
   }
 
   .rc-clip-card-meta {
@@ -834,7 +836,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(380px, 44%) minmax(0, 1fr);
+    grid-template-columns: minmax(320px, 38%) minmax(0, 1fr);
     gap: 0;
     overflow: hidden;
   }
@@ -961,6 +963,13 @@
     gap: 6px;
     padding-top: 8px;
     border-top: 1px solid var(--rc-border-subtle);
+  }
+
+  .platform-meta-triple {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    min-width: 0;
   }
 
   .platform-meta-pair {
@@ -1237,24 +1246,6 @@
     padding: 9px 10px 10px;
   }
 
-  .gallery-thumb-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 6px;
-    border-radius: var(--radius-xs);
-    background: rgba(7, 8, 10, 0.8);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: var(--text-ink);
-    font-size: 10px;
-    font-weight: 500;
-    line-height: 1.25;
-  }
-
-  .gallery-thumb-pill .status-dot-badge {
-    font-size: 10px;
-  }
-
   .gallery-card-details {
     display: flex;
     flex-direction: column;
@@ -1333,17 +1324,9 @@
     padding: 1px 6px;
   }
 
-  .rc-clip-card-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .rc-clip-card-filemeta {
-    font-size: 10.5px;
-    color: var(--text-muted);
-    flex-shrink: 0;
+  .rc-clip-card.is-list .gallery-card-title {
+    flex: none;
+    width: 100%;
   }
 
   .rc-clip-card.is-list .gallery-card-subtitle {
@@ -1353,6 +1336,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .rc-clip-card.is-list .gallery-card-keywords-text {
+    flex: none;
+    width: 100%;
+    font-size: 11px;
+    color: var(--text-muted);
   }
 
   .gallery-card-footer {
@@ -1368,6 +1358,8 @@
     .results-csv-layout,
     .item-modal-grid,
     .item-modal-grid--split,
+    .platform-meta-triple,
+    .platform-meta-three-col,
     .platform-meta-pair,
     .ws-preview-grid {
       grid-template-columns: minmax(0, 1fr);

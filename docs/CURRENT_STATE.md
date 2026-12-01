@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-01*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.30` Complete — Workspace Cards, Preview Modal `ASSET DETAILS` & Mature/Editorial Inspector Controls)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.31` Complete — Results Cards, Live Reversible Shutterstock Dateline & 3-Row Metadata Modal)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.30` `[COMPLETE]`, `5.31`-`5.32` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.31` `[COMPLETE]`, `5.32` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.30` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.30` `[COMPLETE]`, `5.31`-`5.32` `[PLANNED]`) |
+| `task/electron-vanilla-ui` | Active (`5.31` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.31` `[COMPLETE]`, `5.32` `[PLANNED]`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -114,14 +114,19 @@
   - Implemented `localStorage` session persistence (`UI_SESSION_STORAGE_KEY = 'rjam.ui.session.v1'`) in `frontend/state.js` for Workspace (`openSections`, `viewMode`, `pageSize`, `sourcePaths`, `lastDisplayedJobId`) and Results prefs, plus `refreshBootstrapData()` startup restoration & silent missing-path pruning in `frontend/app.js`.
   - Aligned `Logs` job dropdown in `frontend/pages/logs.js` to `#N · <shortFolder> (completed/total)` without trash icons and added `formatUiLogMessage()` stripping leading bracketed subsystem prefixes.
   - Expanded `tests/frontend/{state_and_bridge,pages_and_controls}.test.mjs` (`40` frontend tests passing), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP reload persistence & UI (`[CDP_SMOKE_529_OK]`, `errors: 0`).
-- **Sub-Phase 5.30 *(this commit)***:
+- **Sub-Phase 5.30 (`5e9a55d`)**:
   - Cleaned Workspace List & Grid queue cards in `frontend/pages/workspace.js` and `frontend/styles/pages.css` (removed media-type, file size, and EXIF badges; retained `File Path` on second line even on `Failed` rows; moved Grid single status pill onto `.gallery-thumb-badges` without double border).
   - Updated `frontend/components/workspace_preview_modal.js` & `.ws-preview-grid` CSS (`align-items: stretch`, bounded image containment so preview box matches `ASSET DETAILS` height cleanly), moved status badge into `ASSET DETAILS` (`Asset Status`, `EXIF Status` via `.status-dot-badge`, `Media Type`, `Media Format`, `File Size`, `File Path`), and deleted `GENERATED TITLE (READ-ONLY)`.
   - Refined Workspace Inspector: added `auto_detect_mature_nudity`, `editorial_content`, `editorial_location`, `editorial_date` to `DEFAULT_SETTINGS`; removed `#wsHintInput`, renamed `#wsCustomInstrInput` to `AI Guidance`, removed `unit: 's'` on `wsDelayStepper`, cleaned `'Move / Delete Source Originals'`, added dark `color-scheme: dark` `<input type="date">` support, added `Auto-Detect Mature / Nudity` and `Editorial Content` switches + location/date fields, and enforced the mandatory Editorial Start guard in both `renderFooter()` and `handleStartBatch()`.
   - Expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`41` frontend tests passing), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and verified live isolated Electron + FastAPI CDP checks (`[CDP_SMOKE_530_OK]`, `previewH === cardH === 224`, `errors: 0`).
+- **Sub-Phase 5.31 *(this commit)***:
+  - Updated `frontend/services/validators.js`: added `VIDEO_EXTENSIONS` + MiriCanvas `'Video'` content type & `.mp4`/video auto-detection (`detectMiriCanvasContentType`), purged `'The Arts'` -> `'Arts'` in `SHUTTERSTOCK_IMAGE_CATEGORIES` (`26`) & `SHUTTERSTOCK_VIDEO_CATEGORIES` (`19`), added locale-independent Shutterstock editorial dateline helpers (`formatEditorialDateLabel`, `stripShutterstockEditorialPrefix`, `formatShutterstockEditorialDescription`), and wired `shutterstock_editorial_location`/`shutterstock_editorial_date` in `resolveItemPlatformMeta()`.
+  - Polished `frontend/pages/results.js` & `frontend/styles/pages.css`: simplified `#resFooterSummary` to `Showing job #N · <shortFolder>`, removed duplicate `'filename'` from `CSV_LEFT_HEADERS`, redesigned Gallery List rows (`[Checkbox] [Thumb] [Filename + Status] [Title + Keywords] [Edit]` without `N kw`/size clutter) and Grid cards (single `.status-dot-badge` directly inside `.gallery-thumb-badges`, removing `.gallery-thumb-pill`), rendered live reversible Shutterstock CSV `Description` datelines, stripped leading datelines before patching raw SQLite `description`, and ensured toggling `Editorial` to `'no'` hides the dateline immediately.
+  - Updated `frontend/components/item_detail_modal.js`, `frontend/styles/pages.css`, & `frontend/styles/components.css`: aligned Single-Item left `ASSET DETAILS` card with Preview Modal order, reorganized `buildPlatformMetaSectionHtml()` across Single & Bulk modals (`Row 1`: `.platform-meta-triple` `Adobe Stock`/`Depositphotos`/`MiriCanvas`; `Row 2`: full-width 2-row `Shutterstock` with `City, State / Country` + `Editorial Date` disabled when `Editorial === 'no'`; `Row 3`: `.platform-meta-pair` `123RF`/`Vecteezy`), and wired Bulk mixed-value detection & dirty patching.
+  - Updated/expanded `tests/frontend/{pages_and_controls,ui_contracts_and_lint}.test.mjs` (`42` passing), ran `node --check`, passed `.\scripts\check.ps1` (`[CHECK_OK]` — `42` frontend tests, `161` pytest, Ruff & Electron clean), and verified live isolated Electron + FastAPI CDP (`[CDP_SMOKE_531_OK]`, `errors: 0`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Proceed to `Sub-Phase 5.31`: simplify `#resFooterSummary`, clean Results Gallery List/Grid cards (fixing double-bordered `.gallery-thumb-pill` + duplicate `'filename'`), wire live reversible Shutterstock CSV dateline + MiriCanvas `'Video'` + strict `'Arts'` in `validators.js`/`results.js`, align Single-Item `ASSET DETAILS`, and reorganize `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk Metadata Editor modals.
+- Proceed to `Sub-Phase 5.32`: audit/expand backend & frontend Addendum 8 suites (including strict zero `"The Arts"` guard), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).

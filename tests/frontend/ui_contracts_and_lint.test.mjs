@@ -8,10 +8,14 @@ import {
   MEDIA_EXTENSIONS,
   MIRICANVAS_CONTENT_TYPES,
   PLATFORM_SUPPORTED_EXTENSIONS,
+  SHUTTERSTOCK_IMAGE_CATEGORIES,
+  SHUTTERSTOCK_VIDEO_CATEGORIES,
   VECTEEZY_LICENSES,
   detectMiriCanvasContentType,
+  formatShutterstockEditorialDescription,
   isExtensionSupportedForPlatform,
-  normalizeStatusBadge
+  normalizeStatusBadge,
+  stripShutterstockEditorialPrefix
 } from '../../frontend/services/validators.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
@@ -92,10 +96,11 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /\.custom-select-menu\.is-viewport-overlay\s*\{[^}]*left:\s*auto;/s);
   assert.match(compCss, /\.custom-select-option-action\s*\{/);
   assert.match(compCss, /\.rc-explorer-menu\s*\{/);
+  assert.match(compCss, /\.platform-meta-triple:has\(\.custom-select\.is-open\)/);
   assert.match(compCss, /\.platform-meta-pair:has\(\.custom-select\.is-open\)/);
   assert.match(compCss, /\.platform-meta-group:has\(\.custom-select\.is-open\)/);
-  assert.match(compCss, /\.modal-dialog--studio\s*\{[^}]*width:\s*min\(980px,\s*100%\)/s);
-  assert.match(compCss, /\.modal-dialog--bulk\s*\{[^}]*width:\s*min\(760px,\s*100%\)/s);
+  assert.match(compCss, /\.modal-dialog--studio\s*\{[^}]*width:\s*min\(1060px,\s*100%\)/s);
+  assert.match(compCss, /\.modal-dialog--bulk\s*\{[^}]*width:\s*min\(820px,\s*100%\)/s);
   assert.match(compCss, /\.modal-dialog--preview\s*\{/);
   assert.match(compCss, /\.btn--teal\s*\{/);
   assert.match(compCss, /\.btn--dep-installed/);
@@ -114,13 +119,14 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.gallery-thumb-badges\s*\{/);
   assert.match(pagesCss, /\.rc-clip-card-keywords-col\s*\{/);
   assert.match(pagesCss, /\.gallery-grid\.view-list\s*\{/);
-  assert.match(pagesCss, /\.item-modal-grid--split\s*\{[^}]*minmax\(380px,\s*44%\)/s);
+  assert.match(pagesCss, /\.item-modal-grid--split\s*\{[^}]*minmax\(320px,\s*38%\)/s);
   assert.match(pagesCss, /\.item-modal-preview-pane\s+\.item-preview-box\s*\{[^}]*max-height:\s*none;/s);
   assert.match(pagesCss, /#modalReEmbedBtn\s*\{[^}]*margin-left:\s*auto;/s);
   assert.match(pagesCss, /\.bulk-modal-pane\s*\{/);
   assert.match(pagesCss, /\.bulk-kw-groups\s*\{/);
   assert.match(pagesCss, /\.kw-chip--partial\s*\{/);
   assert.match(pagesCss, /\.item-modal-editor-pane\s*\{/);
+  assert.match(pagesCss, /\.platform-meta-triple\s*\{/);
   assert.match(pagesCss, /\.platform-meta-pair\s*\{/);
   assert.match(pagesCss, /\.platform-meta-three-col\s*\{/);
   assert.match(pagesCss, /\.csv-preview-table\s*\{[^}]*table-layout:\s*fixed;/s);
@@ -195,10 +201,40 @@ test('EXPORT_PLATFORMS, MEDIA_EXTENSIONS, PLATFORM_SUPPORTED_EXTENSIONS, and met
   assert.equal(isExtensionSupportedForPlatform('123rf', 'icon.png'), false);
   assert.deepEqual([...VECTEEZY_LICENSES], ['pro', 'free', 'editorial']);
   assert.equal(MIRICANVAS_CONTENT_TYPES.includes('SVG element'), true);
+  assert.equal(MIRICANVAS_CONTENT_TYPES.includes('Video'), true);
   assert.equal(detectMiriCanvasContentType('photo.JPG'), 'Photo');
   assert.equal(detectMiriCanvasContentType('badge.png'), 'PNG element');
   assert.equal(detectMiriCanvasContentType('vector.svg'), 'SVG element');
-  assert.equal(detectMiriCanvasContentType('clip.mp4'), 'None');
+  assert.equal(detectMiriCanvasContentType('clip.mp4'), 'Video');
+  assert.equal(detectMiriCanvasContentType('anim.gif'), 'None');
+
+  assert.equal(SHUTTERSTOCK_IMAGE_CATEGORIES.length, 26);
+  assert.equal(SHUTTERSTOCK_VIDEO_CATEGORIES.length, 19);
+  assert.equal(SHUTTERSTOCK_IMAGE_CATEGORIES.includes('Arts'), true);
+  assert.equal(SHUTTERSTOCK_VIDEO_CATEGORIES.includes('Arts'), true);
+  assert.equal(SHUTTERSTOCK_IMAGE_CATEGORIES.includes('The Arts'), false);
+  assert.equal(SHUTTERSTOCK_VIDEO_CATEGORIES.includes('The Arts'), false);
+
+  assert.equal(
+    formatShutterstockEditorialDescription('Street crowd walking', {
+      editorial: 'yes',
+      location: 'Jakarta, Indonesia',
+      editorialDate: '2026-12-01'
+    }),
+    'Jakarta, Indonesia - December 1 2026: Street crowd walking'
+  );
+  assert.equal(
+    formatShutterstockEditorialDescription('Jakarta, Indonesia - December 1 2026: Street crowd walking', {
+      editorial: 'no',
+      location: 'Jakarta, Indonesia',
+      editorialDate: '2026-12-01'
+    }),
+    'Street crowd walking'
+  );
+  assert.equal(
+    stripShutterstockEditorialPrefix('Tokyo, Japan - March 5 2025: Neon crossing'),
+    'Neon crossing'
+  );
 
   assert.ok(ISO_3166_COUNTRIES.length >= 240);
   const codeSet = new Set(ISO_3166_COUNTRIES.map((c) => c.code));

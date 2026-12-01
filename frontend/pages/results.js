@@ -18,12 +18,14 @@ import {
   SHUTTERSTOCK_IMAGE_CATEGORIES,
   SHUTTERSTOCK_VIDEO_CATEGORIES,
   VECTEEZY_LICENSES,
+  formatShutterstockEditorialDescription,
   isExtensionSupportedForPlatform,
   normalizeStatusBadge,
   parseKeywordsText,
   resolveDefaultCsvOutputDir,
   resolveItemPlatformMeta,
-  stripFileExtension
+  stripFileExtension,
+  stripShutterstockEditorialPrefix
 } from '../services/validators.js';
 
 function isJobExecuting(job) {
@@ -93,7 +95,6 @@ function getPlatformColWidths(platformId) {
 const CSV_LEFT_HEADERS = new Set([
   'filename',
   'oldfilename',
-  'filename',
   'title',
   'elementname',
   'description',
@@ -923,7 +924,7 @@ export function mountResultsPage(container, ctx) {
       pageItems
         .map((it) => {
           const kwInfo = getItemKeywordsPreview(it);
-          return `${it.id}:${it.status}:${it.size_bytes || 0}:${it.title || ''}:${kwInfo.count}:${kwInfo.preview}`;
+          return `${it.id}:${it.status}:${it.title || ''}:${it.description || ''}:${kwInfo.count}:${kwInfo.preview}`;
         })
         .join('|')
     ].join('::');
@@ -975,22 +976,14 @@ export function mountResultsPage(container, ctx) {
                     ${getMediaPlaceholderIcon(item.media_type)}
                   </div>
                   <div class="rc-clip-card-body">
-                    <div class="rc-clip-card-header">
-                      <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
-                      ${
-                        Number(item.size_bytes) > 0
-                          ? `<span class="rc-clip-card-filemeta mono tabular-nums">${escapeHtml(formatByteSize(item.size_bytes))}</span>`
-                          : ''
-                      }
-                    </div>
-                    <div class="gallery-card-subtitle" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</div>
+                    <div class="gallery-card-title" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '')}</div>
+                    <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
                   </div>
                   <div class="rc-clip-card-keywords-col">
+                    <div class="gallery-card-subtitle" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</div>
                     <span class="gallery-card-keywords-text" title="${escapeHtml(kwInfo.preview)}">${escapeHtml(kwInfo.preview)}</span>
-                    <span class="badge gallery-card-kw-count tabular-nums">${kwInfo.count} kw</span>
                   </div>
                   <div class="rc-clip-card-actions">
-                    <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
                     <button type="button" class="btn btn--sm" data-edit-item-id="${item.id}">Edit</button>
                   </div>
                 </div>
@@ -1020,8 +1013,7 @@ export function mountResultsPage(container, ctx) {
                       <input type="checkbox" class="rj-checkbox" data-row-select="1" data-item-id="${item.id}" aria-label="Select ${escapeHtml(item.filename || 'item')}" ${isChecked ? 'checked' : ''} />
                     </div>
                     <div class="gallery-thumb-badges">
-                      <span class="gallery-thumb-pill"><span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span></span>
-                      <span class="gallery-thumb-pill gallery-card-kw-count tabular-nums">${kwInfo.count} kw</span>
+                      <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
                     </div>
                     <div class="gallery-thumb" data-res-thumb-id="${item.id}">
                       ${getMediaPlaceholderIcon(item.media_type)}
@@ -1257,11 +1249,16 @@ export function mountResultsPage(container, ctx) {
         const checkCell = buildCheckboxCell(item, checkedSet.has(item.id));
 
         if (platformId === 'shutterstock') {
+          const ssDescription = formatShutterstockEditorialDescription(item.description || '', {
+            editorial: meta.shutterstock_editorial,
+            location: meta.shutterstock_editorial_location,
+            editorialDate: meta.shutterstock_editorial_date
+          });
           return `
             <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
               ${checkCell}
               ${buildFilenameCell(item)}
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(ssDescription)}" ${disabledAttr} /></td>
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-center csv-select-cell"><div class="csv-inline-select-host" data-csv-select="shutterstock_category" data-item-id="${item.id}"></div></td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_editorial', meta.shutterstock_editorial)}</td>
@@ -1482,9 +1479,23 @@ export function mountResultsPage(container, ctx) {
       input.addEventListener('change', () => {
         const itemId = Number(input.dataset.itemId);
         const field = input.dataset.csvField;
-        const item = (store.getState().results?.items || []).find((it) => it.id === itemId);
+        const curState = store.getState();
+        const item = (curState.results?.items || []).find((it) => it.id === itemId);
         if (item) {
-          void saveInlineField(item, field, input.value);
+          let nextValue = input.value;
+          if (curState.results?.csvPlatform === 'shutterstock' && field === 'description') {
+            nextValue = stripShutterstockEditorialPrefix(nextValue);
+            const curMeta = resolveItemPlatformMeta(item, curState.settings);
+            const formatted = formatShutterstockEditorialDescription(nextValue, {
+              editorial: curMeta.shutterstock_editorial,
+              location: curMeta.shutterstock_editorial_location,
+              editorialDate: curMeta.shutterstock_editorial_date
+            });
+            if (input.value !== formatted) {
+              input.value = formatted;
+            }
+          }
+          void saveInlineField(item, field, nextValue);
         }
       });
       input.addEventListener('keydown', (evt) => {
@@ -1695,14 +1706,15 @@ export function mountResultsPage(container, ctx) {
     const badgesEl = container.querySelector('#resFooterBadges');
     const actionsEl = container.querySelector('#resFooterActions');
 
-    const totalItems = (state.results?.items || []).length;
-    const exifEmbeddedCount = (state.results?.items || []).filter((it) => it.exif_status === 'exif_ok').length;
-
     if (summaryEl) {
       if (!job) {
         summaryEl.textContent = 'No persisted job selected';
       } else {
-        summaryEl.textContent = `Job #${job.id} · Showing ${filtered.length} / ${totalItems} items · ${exifEmbeddedCount} EXIF embedded`;
+        const folderSource = job.output_dir || job.input_dir || '';
+        const shortFolder = String(folderSource).split(/[\\/]/).filter(Boolean).pop() || '';
+        summaryEl.textContent = shortFolder
+          ? `Showing job #${job.id} · ${shortFolder}`
+          : `Showing job #${job.id}`;
       }
     }
 

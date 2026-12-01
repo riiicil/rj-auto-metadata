@@ -52,6 +52,22 @@ export const PLATFORM_SUPPORTED_EXTENSIONS = Object.freeze({
   miricanvas: Object.freeze(['.svg', '.jpg', '.jpeg', '.png', '.mp4', '.gif'])
 });
 
+export const VIDEO_EXTENSIONS = new Set([
+  '.mp4',
+  '.mov',
+  '.mkv',
+  '.avi',
+  '.flv',
+  '.wmv',
+  '.mpeg',
+  '.mpg',
+  '.m2ts',
+  '.asf',
+  '.dv',
+  '.3gp',
+  '.webm'
+]);
+
 export const VECTEEZY_LICENSES = Object.freeze(['pro', 'free', 'editorial']);
 
 export const MIRICANVAS_TIERS = Object.freeze(['Premium', 'Standard']);
@@ -62,6 +78,7 @@ export const MIRICANVAS_CONTENT_TYPES = Object.freeze([
   'SVG element',
   'PNG element',
   'Background',
+  'Video',
   'None'
 ]);
 
@@ -351,6 +368,25 @@ export function isExtensionSupportedForPlatform(platform, filenameOrExt) {
   return Boolean(ext && allowed.includes(ext));
 }
 
+const EDITORIAL_MONTH_NAMES = Object.freeze([
+  '',
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December'
+]);
+const EDITORIAL_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const EDITORIAL_DATELINE_PREFIX_RE =
+  /^[^\r\n]{1,180}?\s-\s(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+[1-9]\d?\s+\d{4}:\s*/;
+
 export function detectMiriCanvasContentType(extensionOrFilename) {
   const ext = extractFileExtension(extensionOrFilename);
   if (ext === '.jpg' || ext === '.jpeg') {
@@ -362,7 +398,59 @@ export function detectMiriCanvasContentType(extensionOrFilename) {
   if (ext === '.svg' || ext === '.eps' || ext === '.ai') {
     return 'SVG element';
   }
+  if (VIDEO_EXTENSIONS.has(ext) && ext !== '.gif') {
+    return 'Video';
+  }
   return 'None';
+}
+
+export function formatEditorialDateLabel(rawDate) {
+  const cleaned = String(rawDate || '').trim();
+  const match = EDITORIAL_ISO_DATE_RE.exec(cleaned);
+  if (!match) {
+    return '';
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return '';
+  }
+  const dt = new Date(0);
+  dt.setUTCFullYear(year, month - 1, day);
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() + 1 !== month ||
+    dt.getUTCDate() !== day
+  ) {
+    return '';
+  }
+  return `${EDITORIAL_MONTH_NAMES[month]} ${day} ${year}`;
+}
+
+export function stripShutterstockEditorialPrefix(description) {
+  let text = String(description || '').trim();
+  while (true) {
+    const updated = text.replace(EDITORIAL_DATELINE_PREFIX_RE, '').trimStart();
+    if (updated === text) {
+      return text;
+    }
+    text = updated;
+  }
+}
+
+export function formatShutterstockEditorialDescription(
+  description,
+  { editorial = 'no', location = '', editorialDate = '' } = {}
+) {
+  const baseClean = stripShutterstockEditorialPrefix(description);
+  const isEditorial = String(editorial || '').trim().toLowerCase() === 'yes';
+  const cleanLoc = String(location || '').trim();
+  const dateLabel = formatEditorialDateLabel(editorialDate);
+  if (isEditorial && cleanLoc && dateLabel) {
+    return baseClean ? `${cleanLoc} - ${dateLabel}: ${baseClean}` : `${cleanLoc} - ${dateLabel}:`;
+  }
+  return baseClean;
 }
 
 export function stripFileExtension(filename) {
@@ -446,6 +534,12 @@ export function resolveItemPlatformMeta(item = {}, settings = {}) {
     readMetaValue(meta, 'shutterstock_illustration', 'illustration_shutterstock'),
     isVector ? 'yes' : 'no'
   );
+  const ssEditorialLocation = String(
+    readMetaValue(meta, 'shutterstock_editorial_location', 'editorial_location') || ''
+  ).trim();
+  const ssEditorialDate = String(
+    readMetaValue(meta, 'shutterstock_editorial_date', 'editorial_date') || ''
+  ).trim();
 
   const rawCountry = String(
     readMetaValue(meta, 'country_123rf', '123rf_country') || settings?.country_123rf || 'ID'
@@ -482,6 +576,8 @@ export function resolveItemPlatformMeta(item = {}, settings = {}) {
   return {
     adobe_releases: adobeReleases,
     shutterstock_editorial: ssEditorial,
+    shutterstock_editorial_location: ssEditorialLocation,
+    shutterstock_editorial_date: ssEditorialDate,
     shutterstock_mature: ssMature,
     shutterstock_illustration: ssIllustration,
     country_123rf: country123rf,
@@ -520,6 +616,7 @@ export const ADOBE_CATEGORIES = Object.freeze([
 export const SHUTTERSTOCK_IMAGE_CATEGORIES = Object.freeze([
   'Abstract',
   'Animals/Wildlife',
+  'Arts',
   'Backgrounds/Textures',
   'Beauty/Fashion',
   'Buildings/Landmarks',
@@ -541,13 +638,13 @@ export const SHUTTERSTOCK_IMAGE_CATEGORIES = Object.freeze([
   'Signs/Symbols',
   'Sports/Recreation',
   'Technology',
-  'The Arts',
   'Transportation',
   'Vintage'
 ]);
 
 export const SHUTTERSTOCK_VIDEO_CATEGORIES = Object.freeze([
   'Animals/Wildlife',
+  'Arts',
   'Backgrounds/Textures',
   'Buildings/Landmarks',
   'Business/Finance',
@@ -564,7 +661,6 @@ export const SHUTTERSTOCK_VIDEO_CATEGORIES = Object.freeze([
   'Signs/Symbols',
   'Sports/Recreation',
   'Technology',
-  'The Arts',
   'Transportation'
 ]);
 

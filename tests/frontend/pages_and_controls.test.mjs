@@ -828,12 +828,13 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     assert.equal(doc.getElementById('resViewGridBtn').textContent.trim(), '');
     assert.equal(doc.getElementById('resViewListBtn').textContent.trim(), '');
 
-    // 2. List view uses horizontal .rc-clip-card.is-list cards (zero <table> in Gallery)
+    // 2. List view uses horizontal .rc-clip-card.is-list cards (zero <table> in Gallery, zero file size / kw badges)
     doc.getElementById('resViewListBtn').click();
     assert.equal(doc.querySelector('#resGalleryViewHost table'), null);
     const listCards = () => doc.querySelectorAll('#resGalleryViewHost .gallery-grid.view-list .rc-clip-card.is-list');
     assert.equal(listCards().length, 3);
-    assert.ok(listCards()[0].textContent.includes('1.5 KB'));
+    assert.equal(listCards()[0].textContent.includes('1.5 KB'), false);
+    assert.ok(listCards()[0].querySelector('.rc-clip-card-body .status-dot-badge'));
 
     // 3. Split Studio Modal: no raw filepath, x/y chars counters, all 6 platform controls, searchable 123RF countries, autosave flush on Escape
     listCards()[0].dispatchEvent({ type: 'dblclick', bubbles: true });
@@ -1362,7 +1363,7 @@ test('openItemDetailModal supports debounced autosave, backdrop flush, searchabl
     assert.equal(doc.getElementById('modalAutosavePill').textContent, 'Read-only');
     assert.equal(doc.getElementById('modalTitleInput').disabled, true);
     assert.equal(doc.getElementById('modalReEmbedBtn').disabled, true);
-    assert.equal(doc.querySelector('#modalMiriContentTypeHost .custom-select-value').textContent, 'None');
+    assert.equal(doc.querySelector('#modalMiriContentTypeHost .custom-select-value').textContent, 'Video');
     assert.equal(doc.querySelector('#modalCountry123rfHost .custom-select-trigger').disabled, true);
     doc.getElementById('modalCloseBtn').click();
     await new Promise((r) => setTimeout(r, 20));
@@ -1796,11 +1797,13 @@ test('mountResultsPage enforces Addendum 6 inline Delete Job, single-row toolbar
     assert.equal(ctx.store.getState().results.selectedJobId, 10);
     assert.equal(ctx.store.getState().jobs.length, 2);
 
-    // 2. Grid and List cards showcase Filename, Title, Keywords preview + count, Status badge, Edit, and ZERO EXIF badges
+    // 2. Grid and List cards showcase Filename, Title, Keywords preview, Status badge, Edit, and ZERO EXIF or N kw badges
     const gridCards = () => doc.querySelectorAll('#resGalleryViewHost .gallery-card');
     assert.equal(gridCards().length, 3);
     assert.ok(gridCards()[0].querySelector('.gallery-card-keywords-text').textContent.includes('one, two, three, four'));
-    assert.equal(gridCards()[0].querySelector('.gallery-card-kw-count').textContent.trim(), '4 kw');
+    assert.equal(gridCards()[0].querySelector('.gallery-card-kw-count'), null);
+    assert.equal(gridCards()[0].querySelector('.gallery-thumb-pill'), null);
+    assert.ok(gridCards()[0].querySelector('.gallery-thumb-badges .status-dot-badge'));
     assert.equal(doc.getElementById('resGalleryViewHost').textContent.includes('EXIF Timeout'), false);
     assert.equal(doc.getElementById('resGalleryViewHost').textContent.includes('EXIF Failed'), false);
 
@@ -1921,7 +1924,8 @@ test('openItemDetailModal enforces Addendum 6 Metadata Editor title, paired card
     });
 
     assert.equal(doc.getElementById('modalItemTitle').textContent, 'Metadata Editor — photo.jpg');
-    assert.equal(doc.querySelectorAll('.platform-meta-pair').length, 2);
+    assert.equal(doc.querySelectorAll('.platform-meta-triple').length, 1);
+    assert.equal(doc.querySelectorAll('.platform-meta-pair').length, 1);
     const reEmbedBtn = doc.getElementById('modalReEmbedBtn');
     assert.equal(reEmbedBtn.classList.contains('btn--teal'), true);
     assert.equal(reEmbedBtn.classList.contains('btn--primary'), false);
@@ -2920,14 +2924,18 @@ test('Addendum 7 Sub-Phase 5.25: Results Gallery 5-col List & Grid cards, pagina
     assert.equal(doc.querySelectorAll('#resGalleryViewHost .gallery-card').length, 15);
     assert.ok(doc.getElementById('resPaginationHost').textContent.includes('Showing 51-65 of 65'));
 
-    // 3. Redesigned 5-column List row structure
+    // 3. Redesigned 5-column List row structure: [Checkbox] [Thumb] [Filename + Status] [Title + Keywords] [Edit]
     doc.getElementById('resViewListBtn').click();
     const listRow = doc.querySelector('#resGalleryViewHost .rc-clip-card.is-list');
     assert.ok(listRow.querySelector('.rc-clip-select-wrap'));
     assert.ok(listRow.querySelector('.gallery-thumb'));
-    assert.ok(listRow.querySelector('.rc-clip-card-body'));
-    assert.ok(listRow.querySelector('.rc-clip-card-keywords-col .gallery-card-kw-count'));
-    assert.ok(listRow.querySelector('.rc-clip-card-actions'));
+    assert.ok(listRow.querySelector('.rc-clip-card-body .gallery-card-title'));
+    assert.ok(listRow.querySelector('.rc-clip-card-body .status-dot-badge'));
+    assert.ok(listRow.querySelector('.rc-clip-card-keywords-col .gallery-card-subtitle'));
+    assert.ok(listRow.querySelector('.rc-clip-card-keywords-col .gallery-card-keywords-text'));
+    assert.equal(listRow.querySelector('.gallery-card-kw-count'), null);
+    assert.ok(listRow.querySelector('.rc-clip-card-actions button'));
+    assert.equal(listRow.querySelector('.rc-clip-card-actions .status-dot-badge'), null);
 
     // Reset back to Gallery page 1 via Per page selector
     doc.querySelector('#resPaginationHost .rc-ac-page-size-select [data-value="25"]').click();
@@ -3556,6 +3564,230 @@ test('Addendum 8 Sub-Phase 5.30: Workspace cards cleanup, Preview Modal ASSET DE
     assert.equal(createPayloads[0].settings_override.editorial_location, 'Jakarta, Indonesia');
     assert.equal(createPayloads[0].settings_override.editorial_date, '2026-12-01');
     assert.equal(createPayloads[0].settings_override.hint, '');
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 5.31 Results footer, live reversible Shutterstock CSV dateline, MiriCanvas Video, and Modal 3-row layout', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const patchCalls = [];
+    let currentItems = [
+      {
+        id: 701,
+        job_id: 77,
+        filename: 'street_parade.mp4',
+        extension: '.mp4',
+        output_path: 'C:\\ExportRoot\\BatchOut\\street_parade.mp4',
+        media_type: 'video',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 40960,
+        title: 'Street Parade Scene',
+        description: 'Colorful parade on main avenue',
+        keywords: ['parade', 'street'],
+        adobe_category_id: '12',
+        shutterstock_category: 'Arts',
+        platform_meta: {
+          shutterstock_editorial: 'yes',
+          shutterstock_editorial_location: 'Jakarta, Indonesia',
+          shutterstock_editorial_date: '2026-12-01',
+          depositphotos_editorial: 'yes',
+          vecteezy_license: 'editorial'
+        }
+      },
+      {
+        id: 702,
+        job_id: 77,
+        filename: 'studio_frame.jpg',
+        extension: '.jpg',
+        output_path: 'C:\\ExportRoot\\BatchOut\\studio_frame.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        size_bytes: 12288,
+        title: 'Studio Frame',
+        description: 'Clean background frame',
+        keywords: ['studio', 'frame'],
+        adobe_category_id: '8',
+        shutterstock_category: 'Objects',
+        platform_meta: {
+          shutterstock_editorial: 'no'
+        }
+      }
+    ];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async getJob() {
+          return {
+            job: {
+              id: 77,
+              status: 'completed',
+              total_items: 2,
+              completed_items: 2,
+              output_dir: 'C:\\ExportRoot\\BatchOut'
+            }
+          };
+        },
+        async getJobItems() {
+          return { items: currentItems, total: currentItems.length };
+        },
+        async getJobExports() {
+          return { files: [], output_dir: 'C:\\ExportRoot\\BatchOut\\output_csv' };
+        },
+        async patchAsset(itemId, body) {
+          patchCalls.push({ kind: 'single', itemId, body });
+          currentItems = currentItems.map((it) => {
+            if (it.id !== itemId) {
+              return it;
+            }
+            const nextMeta = body.platform_meta ? { ...(it.platform_meta || {}), ...body.platform_meta } : it.platform_meta;
+            return {
+              ...it,
+              ...(body.description !== undefined ? { description: body.description } : {}),
+              platform_meta: nextMeta
+            };
+          });
+          return currentItems.find((it) => it.id === itemId);
+        },
+        async bulkPatchAssets(itemIds, body) {
+          patchCalls.push({ kind: 'bulk', itemIds, body });
+          currentItems = currentItems.map((it) => {
+            if (!itemIds.includes(it.id)) {
+              return it;
+            }
+            const nextMeta = body.platform_meta ? { ...(it.platform_meta || {}), ...body.platform_meta } : it.platform_meta;
+            return { ...it, platform_meta: nextMeta };
+          });
+          return { updated_count: itemIds.length, items: currentItems };
+        }
+      }
+    });
+    ctx.store.setSettings({ title_max_chars: 180, desc_max_chars: 180 });
+    ctx.store.patch({
+      jobs: [
+        {
+          id: 77,
+          status: 'completed',
+          total_items: 2,
+          completed_items: 2,
+          output_dir: 'C:\\ExportRoot\\BatchOut'
+        }
+      ]
+    });
+    ctx.store.patchResults({
+      selectedJobId: 77,
+      items: currentItems,
+      total: 2,
+      activeTab: 'csv',
+      csvPlatform: 'shutterstock',
+      exports: []
+    });
+
+    const unmount = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. Results footer summary shows clean Job + short output folder only
+    assert.equal(doc.getElementById('resFooterSummary').textContent, 'Showing job #77 · BatchOut');
+
+    // 2. Shutterstock CSV displays formatted dateline live without mutating raw description
+    const ssDescInput = doc.querySelector('#resCsvTbody tr[data-csv-row-id="701"] [data-csv-field="description"]');
+    assert.equal(ssDescInput.value, 'Jakarta, Indonesia - December 1 2026: Colorful parade on main avenue');
+    assert.equal(currentItems[0].description, 'Colorful parade on main avenue');
+
+    // Editing Shutterstock CSV Description strips dateline before patching SQLite
+    ssDescInput.value = 'Jakarta, Indonesia - December 1 2026: Updated parade crowd';
+    ssDescInput.dispatchEvent({ type: 'change', bubbles: true });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(patchCalls[0].kind, 'single');
+    assert.equal(patchCalls[0].body.description, 'Updated parade crowd');
+    assert.equal(
+      doc.querySelector('#resCsvTbody tr[data-csv-row-id="701"] [data-csv-field="description"]').value,
+      'Jakarta, Indonesia - December 1 2026: Updated parade crowd'
+    );
+
+    // Toggling Editorial to 'no' immediately removes dateline preview without disturbing raw description
+    doc.querySelector('#resCsvTbody tr[data-csv-row-id="701"] [data-csv-meta-toggle="shutterstock_editorial"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(patchCalls[1].body.platform_meta.shutterstock_editorial, 'no');
+    assert.equal(
+      doc.querySelector('#resCsvTbody tr[data-csv-row-id="701"] [data-csv-field="description"]').value,
+      'Updated parade crowd'
+    );
+
+    // MiriCanvas CSV defaults .mp4 to "Video"
+    doc.querySelector('#resCsvPlatformHost [data-value="miricanvas"]').click();
+    assert.equal(
+      doc.querySelector('#resCsvTbody tr[data-csv-row-id="701"] [data-csv-select="miricanvas_content_type"] .custom-select-value').textContent.trim(),
+      'Video'
+    );
+
+    // 3. Single-Item Modal: ASSET DETAILS card order + 3-row Platform Metadata with disabled-when-no dateline
+    doc.querySelector('#resCsvTbody tr[data-csv-row-id="701"] [data-csv-open-modal="701"]').click();
+    const detailRows = Array.from(doc.querySelectorAll('.item-modal-preview-pane .card .field-label')).map((el) =>
+      el.textContent.trim().replace(/\s+/g, ' ')
+    );
+    assert.ok(detailRows[0].startsWith('Asset Status'));
+    assert.ok(detailRows[1].startsWith('EXIF Status'));
+    assert.ok(detailRows[2].startsWith('Media Type video'));
+    assert.ok(detailRows[3].startsWith('Media Format .mp4'));
+    assert.ok(detailRows[4].startsWith('File Size'));
+
+    const tripleTitles = Array.from(doc.querySelectorAll('.platform-meta-triple .platform-meta-group-title')).map((el) =>
+      el.textContent.trim()
+    );
+    assert.deepEqual(tripleTitles, ['Adobe Stock', 'Depositphotos', 'MiriCanvas']);
+    const pairTitles = Array.from(doc.querySelectorAll('.platform-meta-pair .platform-meta-group-title')).map((el) =>
+      el.textContent.trim()
+    );
+    assert.deepEqual(pairTitles, ['123RF', 'Vecteezy']);
+
+    const modalLoc = doc.getElementById('modalSsEditorialLocationInput');
+    const modalDate = doc.getElementById('modalSsEditorialDateInput');
+    assert.equal(modalLoc.disabled, true);
+    assert.equal(modalDate.disabled, true);
+    doc.querySelector('#modalSsEditorialHost [data-value="yes"]').click();
+    assert.equal(modalLoc.disabled, false);
+    assert.equal(modalDate.disabled, false);
+    modalLoc.value = 'Bandung, Indonesia';
+    modalLoc.dispatchEvent({ type: 'input', bubbles: true });
+    modalDate.value = '2026-12-05';
+    modalDate.dispatchEvent({ type: 'change', bubbles: true });
+    await new Promise((r) => setTimeout(r, 340));
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Verify Bulk Modal supports mixed editorial state & location/date patch
+    ctx.store.patchResults({ checkedItemIds: [701, 702], activeTab: 'csv', csvPlatform: 'shutterstock' });
+    doc.getElementById('resEditCheckedBtn').click();
+    assert.equal(doc.querySelectorAll('.modal-dialog--bulk .platform-meta-triple .platform-meta-group-title').length, 3);
+    const bulkLoc = doc.getElementById('bulkModalSsEditorialLocationInput');
+    const bulkDate = doc.getElementById('bulkModalSsEditorialDateInput');
+    assert.equal(bulkLoc.disabled, false); // mixed yes/no -> enabled until explicitly 'no'
+    assert.equal(bulkLoc.getAttribute('placeholder'), 'Multiple values');
+
+    doc.querySelector('#bulkModalSsEditorialHost [data-value="no"]').click();
+    assert.equal(bulkLoc.disabled, true);
+    assert.equal(bulkDate.disabled, true);
+
+    doc.querySelector('#bulkModalSsEditorialHost [data-value="yes"]').click();
+    assert.equal(bulkLoc.disabled, false);
+    bulkLoc.value = 'Surabaya, Indonesia';
+    bulkLoc.dispatchEvent({ type: 'input', bubbles: true });
+    bulkDate.value = '2026-12-10';
+    bulkDate.dispatchEvent({ type: 'change', bubbles: true });
+    doc.getElementById('bulkModalApplyBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    const lastBulk = patchCalls[patchCalls.length - 1];
+    assert.equal(lastBulk.kind, 'bulk');
+    assert.equal(lastBulk.body.platform_meta.shutterstock_editorial, 'yes');
+    assert.equal(lastBulk.body.platform_meta.shutterstock_editorial_location, 'Surabaya, Indonesia');
+    assert.equal(lastBulk.body.platform_meta.shutterstock_editorial_date, '2026-12-10');
 
     unmount();
     ctx.autosave.dispose();

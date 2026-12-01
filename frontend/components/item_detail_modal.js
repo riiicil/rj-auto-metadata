@@ -87,15 +87,26 @@ function buildPlatformMetaSectionHtml({
   prefix = 'modal',
   adobeReleases = '',
   adobeReleasesMixed = false,
+  ssEditorial = 'no',
+  ssEditorialMixed = false,
+  ssEditorialLocation = '',
+  ssEditorialLocationMixed = false,
+  ssEditorialDate = '',
+  ssEditorialDateMixed = false,
   jobLocked = false
 }) {
   const releasesPlaceholder = adobeReleasesMixed ? 'Multiple values' : 'Optional release name(s)...';
   const releasesMixedClass = adobeReleasesMixed ? ' is-mixed' : '';
+  const ssDatelineDisabled = jobLocked || (!ssEditorialMixed && ssEditorial !== 'yes');
+  const ssLocPlaceholder = ssEditorialLocationMixed ? 'Multiple values' : 'e.g. Jakarta, Indonesia';
+  const ssLocMixedClass = ssEditorialLocationMixed ? ' is-mixed' : '';
+  const ssDatePlaceholder = ssEditorialDateMixed ? 'Multiple values' : '';
+  const ssDateMixedClass = ssEditorialDateMixed ? ' is-mixed' : '';
   return `
     <div class="platform-meta-section">
-      <div class="platform-meta-group">
-        <span class="platform-meta-group-title">Adobe Stock</span>
-        <div class="settings-two-col">
+      <div class="platform-meta-triple">
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">Adobe Stock</span>
           <div class="field-group">
             <span class="field-label">Category</span>
             <div id="${prefix}AdobeCatHost"></div>
@@ -112,18 +123,38 @@ function buildPlatformMetaSectionHtml({
             />
           </div>
         </div>
+
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">Depositphotos</span>
+          <div class="field-group">
+            <span class="field-label">Nudity</span>
+            <div id="${prefix}DpNudityHost"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Editorial</span>
+            <div id="${prefix}DpEditorialHost"></div>
+          </div>
+        </div>
+
+        <div class="platform-meta-group">
+          <span class="platform-meta-group-title">MiriCanvas</span>
+          <div class="field-group">
+            <span class="field-label">Tier</span>
+            <div id="${prefix}MiriTierHost"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Content Type</span>
+            <div id="${prefix}MiriContentTypeHost"></div>
+          </div>
+        </div>
       </div>
 
       <div class="platform-meta-group">
         <span class="platform-meta-group-title">Shutterstock</span>
-        <div class="field-group">
-          <span class="field-label">Category</span>
-          <div id="${prefix}SsCatHost"></div>
-        </div>
         <div class="platform-meta-three-col">
           <div class="field-group">
-            <span class="field-label">Editorial</span>
-            <div id="${prefix}SsEditorialHost"></div>
+            <span class="field-label">Category</span>
+            <div id="${prefix}SsCatHost"></div>
           </div>
           <div class="field-group">
             <span class="field-label">Mature content</span>
@@ -132,6 +163,35 @@ function buildPlatformMetaSectionHtml({
           <div class="field-group">
             <span class="field-label">Illustration</span>
             <div id="${prefix}SsIllustrationHost"></div>
+          </div>
+        </div>
+        <div class="platform-meta-three-col">
+          <div class="field-group">
+            <span class="field-label">Editorial</span>
+            <div id="${prefix}SsEditorialHost"></div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="${prefix}SsEditorialLocationInput">City, State / Country</label>
+            <input
+              type="text"
+              class="input-control${ssLocMixedClass}"
+              id="${prefix}SsEditorialLocationInput"
+              placeholder="${escapeHtml(ssLocPlaceholder)}"
+              value="${escapeHtml(ssEditorialLocation)}"
+              ${ssDatelineDisabled ? 'disabled' : ''}
+            />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="${prefix}SsEditorialDateInput">Editorial Date</label>
+            <input
+              type="date"
+              class="input-control${ssDateMixedClass}"
+              id="${prefix}SsEditorialDateInput"
+              placeholder="${escapeHtml(ssDatePlaceholder)}"
+              title="${escapeHtml(ssDatePlaceholder)}"
+              value="${escapeHtml(ssEditorialDate)}"
+              ${ssDatelineDisabled ? 'disabled' : ''}
+            />
           </div>
         </div>
       </div>
@@ -150,36 +210,6 @@ function buildPlatformMetaSectionHtml({
           <div class="field-group">
             <span class="field-label">License</span>
             <div id="${prefix}VecteezyLicenseHost"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="platform-meta-pair">
-        <div class="platform-meta-group">
-          <span class="platform-meta-group-title">Depositphotos</span>
-          <div class="settings-two-col">
-            <div class="field-group">
-              <span class="field-label">Nudity</span>
-              <div id="${prefix}DpNudityHost"></div>
-            </div>
-            <div class="field-group">
-              <span class="field-label">Editorial</span>
-              <div id="${prefix}DpEditorialHost"></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="platform-meta-group">
-          <span class="platform-meta-group-title">MiriCanvas</span>
-          <div class="settings-two-col">
-            <div class="field-group">
-              <span class="field-label">Tier</span>
-              <div id="${prefix}MiriTierHost"></div>
-            </div>
-            <div class="field-group">
-              <span class="field-label">Content Type</span>
-              <div id="${prefix}MiriContentTypeHost"></div>
-            </div>
           </div>
         </div>
       </div>
@@ -262,6 +292,12 @@ export function openItemDetailModal({
   const ssCategories = isVideo ? SHUTTERSTOCK_VIDEO_CATEGORIES : SHUTTERSTOCK_IMAGE_CATEGORIES;
   const statusBadge = normalizeStatusBadge(currentItem.status);
   const exifBadge = normalizeStatusBadge(currentItem.exif_status || 'pending');
+  const displayPath = currentItem.output_path || currentItem.source_path || currentItem.path || '';
+  const rawName = String(currentItem.filename || displayPath || '').trim();
+  const extMatch = rawName.match(/(\.[^.\\/]+)$/);
+  const mediaFormat = (currentItem.extension || (extMatch ? extMatch[1] : '') || '-').toLowerCase();
+  const mediaTypeText = String(currentItem.media_type || '-').toLowerCase();
+  const fileSizeText = Number(currentItem.size_bytes) > 0 ? formatByteSize(currentItem.size_bytes) : '-';
   const hasOutputFile = Boolean(currentItem.output_path);
   const canEmbedExif = !jobLocked && hasOutputFile;
 
@@ -287,7 +323,8 @@ export function openItemDetailModal({
             <div class="item-preview-box" id="modalPreviewBox">
               ${getMediaPlaceholderIcon(currentItem.media_type)}
             </div>
-            <div class="card" style="padding:10px;display:flex;flex-direction:column;gap:6px;">
+            <div class="card" style="padding:11px 12px;display:flex;flex-direction:column;gap:7px;min-width:0;">
+              <span class="eyebrow-label">ASSET DETAILS</span>
               <div class="field-label">
                 <span>Asset Status</span>
                 <span class="status-dot-badge status-dot-badge--${statusBadge.tone}">${escapeHtml(statusBadge.label)}</span>
@@ -297,12 +334,16 @@ export function openItemDetailModal({
                 <span class="status-dot-badge status-dot-badge--${exifBadge.tone}" id="modalExifStatusBadge">${escapeHtml(exifBadge.label)}</span>
               </div>
               <div class="field-label">
-                <span>Media</span>
-                <span class="mono">${escapeHtml(currentItem.extension || currentItem.media_type || '-')}</span>
+                <span>Media Type</span>
+                <span class="mono">${escapeHtml(mediaTypeText)}</span>
               </div>
               <div class="field-label">
-                <span>Size</span>
-                <span class="mono tabular-nums">${escapeHtml(formatByteSize(currentItem.size_bytes))}</span>
+                <span>Media Format</span>
+                <span class="mono">${escapeHtml(mediaFormat)}</span>
+              </div>
+              <div class="field-label">
+                <span>File Size</span>
+                <span class="mono tabular-nums">${escapeHtml(fileSizeText)}</span>
               </div>
               <div style="display:flex;gap:6px;margin-top:4px;">
                 <button type="button" class="btn btn--sm" id="modalOpenFileBtn" style="flex:1;" ${currentItem.output_path || currentItem.source_path ? '' : 'disabled'}>
@@ -388,6 +429,12 @@ export function openItemDetailModal({
               prefix: 'modal',
               adobeReleases: platformMeta.adobe_releases,
               adobeReleasesMixed: false,
+              ssEditorial: platformMeta.shutterstock_editorial,
+              ssEditorialMixed: false,
+              ssEditorialLocation: platformMeta.shutterstock_editorial_location,
+              ssEditorialLocationMixed: false,
+              ssEditorialDate: platformMeta.shutterstock_editorial_date,
+              ssEditorialDateMixed: false,
               jobLocked
             })}
           </div>
@@ -431,6 +478,8 @@ export function openItemDetailModal({
   const kwChipInput = modalRoot.querySelector('#modalKwChipInput');
   const kwRawInput = modalRoot.querySelector('#modalKwRawInput');
   const adobeReleasesInput = modalRoot.querySelector('#modalAdobeReleasesInput');
+  const ssEditorialLocationInput = modalRoot.querySelector('#modalSsEditorialLocationInput');
+  const ssEditorialDateInput = modalRoot.querySelector('#modalSsEditorialDateInput');
   const autosavePill = modalRoot.querySelector('#modalAutosavePill');
   const exifStatusBadgeEl = modalRoot.querySelector('#modalExifStatusBadge');
   const errorBannerHost = modalRoot.querySelector('#modalErrorBannerHost');
@@ -548,6 +597,12 @@ export function openItemDetailModal({
     }
 
     platformMeta.adobe_releases = adobeReleasesInput ? adobeReleasesInput.value.trim() : platformMeta.adobe_releases;
+    platformMeta.shutterstock_editorial_location = ssEditorialLocationInput
+      ? ssEditorialLocationInput.value.trim()
+      : platformMeta.shutterstock_editorial_location;
+    platformMeta.shutterstock_editorial_date = ssEditorialDateInput
+      ? ssEditorialDateInput.value.trim()
+      : platformMeta.shutterstock_editorial_date;
     dirty = false;
     setAutosavePillState('saving', reEmbedExif ? 'Embedding EXIF...' : 'Saving...');
 
@@ -794,6 +849,16 @@ export function openItemDetailModal({
   });
   cleanupFns.push(() => ssSelect.destroy());
 
+  function syncSsEditorialInputs() {
+    const isDisabled = jobLocked || platformMeta.shutterstock_editorial !== 'yes';
+    if (ssEditorialLocationInput) {
+      ssEditorialLocationInput.disabled = isDisabled;
+    }
+    if (ssEditorialDateInput) {
+      ssEditorialDateInput.disabled = isDisabled;
+    }
+  }
+
   const ssEditorialSelect = new CustomSelect(modalRoot.querySelector('#modalSsEditorialHost'), {
     id: 'modalSsEditorialSelect',
     items: YES_NO_OPTIONS,
@@ -801,6 +866,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.shutterstock_editorial = val || 'no';
+      syncSsEditorialInputs();
       scheduleAutosave(true);
     }
   });
@@ -916,6 +982,21 @@ export function openItemDetailModal({
   adobeReleasesInput?.addEventListener('input', () => {
     platformMeta.adobe_releases = adobeReleasesInput.value.trim();
     scheduleAutosave(false);
+  });
+  ssEditorialLocationInput?.addEventListener('input', () => {
+    platformMeta.shutterstock_editorial_location = ssEditorialLocationInput.value.trim();
+    scheduleAutosave(false);
+  });
+  ssEditorialDateInput?.addEventListener('input', () => {
+    platformMeta.shutterstock_editorial_date = ssEditorialDateInput.value.trim();
+    scheduleAutosave(false);
+  });
+  ssEditorialDateInput?.addEventListener('change', () => {
+    const nextVal = ssEditorialDateInput.value.trim();
+    if (nextVal !== platformMeta.shutterstock_editorial_date || dirty) {
+      platformMeta.shutterstock_editorial_date = nextVal;
+      scheduleAutosave(true);
+    }
   });
 
   renderKeywordChips();
@@ -1088,6 +1169,10 @@ export function openBulkItemDetailModal({
   const metaSummaries = {
     adobe_releases: summarizeBulkText(resolvedMetas.map((m) => m.adobe_releases)),
     shutterstock_editorial: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_editorial)),
+    shutterstock_editorial_location: summarizeBulkText(
+      resolvedMetas.map((m) => m.shutterstock_editorial_location)
+    ),
+    shutterstock_editorial_date: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_editorial_date)),
     shutterstock_mature: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_mature)),
     shutterstock_illustration: summarizeBulkText(resolvedMetas.map((m) => m.shutterstock_illustration)),
     country_123rf: summarizeBulkText(resolvedMetas.map((m) => m.country_123rf)),
@@ -1239,6 +1324,12 @@ export function openBulkItemDetailModal({
             prefix: 'bulkModal',
             adobeReleases: metaSummaries.adobe_releases.value,
             adobeReleasesMixed: metaSummaries.adobe_releases.mixed,
+            ssEditorial: metaSummaries.shutterstock_editorial.value,
+            ssEditorialMixed: metaSummaries.shutterstock_editorial.mixed,
+            ssEditorialLocation: metaSummaries.shutterstock_editorial_location.value,
+            ssEditorialLocationMixed: metaSummaries.shutterstock_editorial_location.mixed,
+            ssEditorialDate: metaSummaries.shutterstock_editorial_date.value,
+            ssEditorialDateMixed: metaSummaries.shutterstock_editorial_date.mixed,
             jobLocked
           })}
         </div>
@@ -1267,6 +1358,8 @@ export function openBulkItemDetailModal({
   const titleInput = modalRoot.querySelector('#bulkModalTitleInput');
   const descInput = modalRoot.querySelector('#bulkModalDescInput');
   const adobeReleasesInput = modalRoot.querySelector('#bulkModalAdobeReleasesInput');
+  const ssEditorialLocationInput = modalRoot.querySelector('#bulkModalSsEditorialLocationInput');
+  const ssEditorialDateInput = modalRoot.querySelector('#bulkModalSsEditorialDateInput');
   const chipInput = modalRoot.querySelector('#bulkModalKwChipInput');
   const rawInput = modalRoot.querySelector('#bulkModalKwRawInput');
   const chipsModeEl = modalRoot.querySelector('#bulkModalKwChipsMode');
@@ -1297,6 +1390,12 @@ export function openBulkItemDetailModal({
     const platformMetaPatch = {};
     if (dirtyFields.has('adobe_releases')) {
       platformMetaPatch.adobe_releases = adobeReleasesInput?.value ?? '';
+    }
+    if (dirtyFields.has('shutterstock_editorial_location')) {
+      platformMetaPatch.shutterstock_editorial_location = (ssEditorialLocationInput?.value ?? '').trim();
+    }
+    if (dirtyFields.has('shutterstock_editorial_date')) {
+      platformMetaPatch.shutterstock_editorial_date = (ssEditorialDateInput?.value ?? '').trim();
     }
     for (const metaKey of [
       'shutterstock_editorial',
@@ -1500,6 +1599,19 @@ export function openBulkItemDetailModal({
   });
   cleanupFns.push(() => kwModeSeg.destroy());
 
+  function syncBulkSsEditorialInputs() {
+    const editorialExplicitNo =
+      (!metaSummaries.shutterstock_editorial.mixed || dirtyFields.has('shutterstock_editorial')) &&
+      selectValues.shutterstock_editorial === 'no';
+    const isDisabled = jobLocked || editorialExplicitNo;
+    if (ssEditorialLocationInput) {
+      ssEditorialLocationInput.disabled = isDisabled;
+    }
+    if (ssEditorialDateInput) {
+      ssEditorialDateInput.disabled = isDisabled;
+    }
+  }
+
   function mountBulkPlatformSelect(hostSelector, fieldKey, baseOptions, summary, extra = {}) {
     const host = modalRoot.querySelector(hostSelector);
     if (!host) {
@@ -1525,6 +1637,9 @@ export function openBulkItemDetailModal({
           : String(nextVal ?? '');
         dirtyFields.add(fieldKey);
         sel.root?.classList.remove('is-mixed');
+        if (fieldKey === 'shutterstock_editorial') {
+          syncBulkSsEditorialInputs();
+        }
         syncFooterButtons();
       }
     });
@@ -1602,6 +1717,21 @@ export function openBulkItemDetailModal({
   adobeReleasesInput?.addEventListener('input', () => {
     dirtyFields.add('adobe_releases');
     adobeReleasesInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+  ssEditorialLocationInput?.addEventListener('input', () => {
+    dirtyFields.add('shutterstock_editorial_location');
+    ssEditorialLocationInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+  ssEditorialDateInput?.addEventListener('input', () => {
+    dirtyFields.add('shutterstock_editorial_date');
+    ssEditorialDateInput.classList.remove('is-mixed');
+    syncFooterButtons();
+  });
+  ssEditorialDateInput?.addEventListener('change', () => {
+    dirtyFields.add('shutterstock_editorial_date');
+    ssEditorialDateInput.classList.remove('is-mixed');
     syncFooterButtons();
   });
 
