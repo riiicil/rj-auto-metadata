@@ -245,8 +245,23 @@ export class ApiBridge {
     return this.request('PATCH', `/api/assets/${encodeURIComponent(itemId)}`, { body });
   }
 
+  bulkPatchAssets(itemIds, patch) {
+    return this.request('POST', '/api/assets/bulk-patch', {
+      body: {
+        item_ids: Array.isArray(itemIds) ? itemIds : [],
+        patch: patch || {}
+      }
+    });
+  }
+
   reEmbedAssetExif(itemId) {
     return this.request('POST', `/api/assets/${encodeURIComponent(itemId)}/re-embed`);
+  }
+
+  bulkReEmbedAssetsExif(itemIds) {
+    return this.request('POST', '/api/assets/bulk-reembed-exif', {
+      body: { item_ids: Array.isArray(itemIds) ? itemIds : [] }
+    });
   }
 
   async fetchThumbnailBlob(path, query = {}) {

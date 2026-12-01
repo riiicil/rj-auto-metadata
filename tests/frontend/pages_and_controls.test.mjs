@@ -868,32 +868,32 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     // 4. CSV tab: Action header, exact 6-platform columns, format filtering & compatibility badges, custom Browse override
     doc.getElementById('resTabCsvBtn').click();
     const headerTexts = () => doc.querySelectorAll('#resCsvThead th').map((th) => th.textContent.trim());
-    assert.deepEqual(headerTexts(), ['Filename', 'Title', 'Keywords', 'Category', 'Releases', 'Action']);
+    assert.deepEqual(headerTexts(), ['', 'Filename', 'Title', 'Keywords', 'Category', 'Releases', 'Action']);
 
     doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click();
-    assert.deepEqual(headerTexts(), ['Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature content', 'illustration', 'Action']);
+    assert.deepEqual(headerTexts(), ['', 'Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature content', 'illustration', 'Action']);
     assert.equal(doc.getElementById('resCsvItemCount').textContent, '1 / 3 compatible');
     assert.equal(doc.querySelectorAll('#resCsvTbody tr[data-csv-row-id]').length, 1);
 
     doc.querySelector('#resCsvPlatformHost [data-value="123rf"]').click();
-    assert.deepEqual(headerTexts(), ['oldfilename', 'description', 'keywords', 'country', 'Action']);
+    assert.deepEqual(headerTexts(), ['', 'oldfilename', 'description', 'keywords', 'country', 'Action']);
     assert.equal(headerTexts().includes('123rf_filename'), false);
     assert.equal(headerTexts().includes('Title'), false);
 
     doc.querySelector('#resCsvPlatformHost [data-value="vecteezy"]').click();
-    assert.deepEqual(headerTexts(), ['Filename', 'Title', 'Description', 'Keywords', 'License', 'Action']);
+    assert.deepEqual(headerTexts(), ['', 'Filename', 'Title', 'Description', 'Keywords', 'License', 'Action']);
     assert.equal(headerTexts().includes('Id'), false);
 
     doc.querySelector('#resCsvPlatformHost [data-value="depositphotos"]').click();
-    assert.deepEqual(headerTexts(), ['Filename', 'description', 'Keywords', 'Nudity', 'Editorial', 'Action']);
+    assert.deepEqual(headerTexts(), ['', 'Filename', 'description', 'Keywords', 'Nudity', 'Editorial', 'Action']);
     assert.equal(headerTexts().includes('Title'), false);
     assert.equal(headerTexts().includes('Categories'), false);
 
     doc.querySelector('#resCsvPlatformHost [data-value="miricanvas"]').click();
-    assert.deepEqual(headerTexts(), ['fileName', 'elementName', 'keywords', 'tier', 'contentType', 'Action']);
+    assert.deepEqual(headerTexts(), ['', 'fileName', 'elementName', 'keywords', 'tier', 'contentType', 'Action']);
     assert.equal(headerTexts().includes('uniqueId'), false);
     assert.equal(doc.getElementById('resCsvItemCount').textContent, '3 / 3 compatible');
-    assert.equal(doc.querySelector('#resCsvTbody tr[data-csv-row-id="31"] td div').textContent, 'hero');
+    assert.equal(doc.querySelector('#resCsvTbody tr[data-csv-row-id="31"] .csv-filename-stem').textContent, 'hero');
 
     assert.equal(doc.getElementById('resCsvOutInput'), null);
     assert.equal(doc.getElementById('resBrowseCsvOutBtn'), null);
@@ -2125,12 +2125,12 @@ test('mountResultsPage enforces Addendum 6 fixed CSV table, extensionless stems,
       }
     };
 
-    checkPlatformTable('adobe_stock', 6, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
-    checkPlatformTable('shutterstock', 8, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
-    checkPlatformTable('123rf', 5, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
-    checkPlatformTable('vecteezy', 6, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
-    checkPlatformTable('depositphotos', 6, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
-    checkPlatformTable('miricanvas', 6, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+    checkPlatformTable('adobe_stock', 7, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+    checkPlatformTable('shutterstock', 9, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
+    checkPlatformTable('123rf', 6, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
+    checkPlatformTable('vecteezy', 7, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+    checkPlatformTable('depositphotos', 7, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
+    checkPlatformTable('miricanvas', 7, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
 
     // Finish job first so inline edits are unlocked
     currentItems = currentItems.map((it) =>
@@ -2822,6 +2822,181 @@ test('Addendum 7 Sub-Phase 5.24: Workspace pagination, 1-100 workers, neutral CT
 
     unmountLogs();
     logsCtx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Addendum 7 Sub-Phase 5.25: Results Gallery 5-col List & Grid cards, pagination >200 items, CSV alignment, MiriCanvas dropdown, CSV checkboxes & bulk inline edit', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const listItemCalls = [];
+    const bulkPatchCalls = [];
+
+    const mockItems = Array.from({ length: 65 }, (_, idx) => {
+      const id = 500 + idx;
+      const isVid = idx === 64;
+      return {
+        id,
+        job_id: 77,
+        filename: isVid ? `clip_${idx}.mp4` : `photo_${idx}.jpg`,
+        extension: isVid ? '.mp4' : '.jpg',
+        media_type: isVid ? 'video' : 'image',
+        status: 'completed',
+        size_bytes: 1024 + idx * 10,
+        title: `Title ${idx}`,
+        description: `Desc ${idx}`,
+        keywords: [`kw_${idx}`, 'studio'],
+        adobe_category_id: '11',
+        shutterstock_category: '',
+        platform_meta: { miricanvas_content_type: 'Photo', adobe_releases: '' }
+      };
+    });
+
+    let liveItems = mockItems.map((it) => ({ ...it }));
+    const ctx = createMockCtx(dom, {
+      api: {
+        async listJobs() {
+          return {
+            jobs: [{ id: 77, job_uid: 'uid-77', status: 'completed', total_items: 65, completed_items: 65, output_dir: 'C:\\Out' }]
+          };
+        },
+        async listJobItems(jobId, opts) {
+          listItemCalls.push({ jobId, ...(opts || {}) });
+          return { items: liveItems.map((it) => ({ ...it })), total: liveItems.length };
+        },
+        async bulkPatchAssets(itemIds, patch) {
+          bulkPatchCalls.push({ itemIds: [...itemIds], patch });
+          const idSet = new Set(itemIds);
+          const updated = [];
+          liveItems = liveItems.map((it) => {
+            if (!idSet.has(it.id)) {
+              return it;
+            }
+            const next = {
+              ...it,
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.platform_meta ? { platform_meta: { ...(it.platform_meta || {}), ...patch.platform_meta } } : {})
+            };
+            updated.push(next);
+            return next;
+          });
+          return { updated_ids: [...itemIds], updated_count: updated.length, items: updated };
+        },
+        async patchAsset(itemId, body) {
+          const idx = liveItems.findIndex((it) => it.id === itemId);
+          liveItems[idx] = {
+            ...liveItems[idx],
+            ...(body.platform_meta ? { platform_meta: { ...(liveItems[idx].platform_meta || {}), ...body.platform_meta } } : {})
+          };
+          return liveItems[idx];
+        }
+      }
+    });
+    ctx.store.patch({
+      jobs: [{ id: 77, job_uid: 'uid-77', status: 'completed', total_items: 65, completed_items: 65, output_dir: 'C:\\Out' }]
+    });
+    ctx.store.patchResults({ selectedJobId: 77 });
+
+    const unmount = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. Raises listJobItems ceiling to 5000 (removes limit: 200 truncation)
+    assert.equal(listItemCalls[0].limit, 5000);
+    assert.equal(doc.querySelectorAll('#resGalleryViewHost .gallery-card').length, 50);
+
+    // 2. Redesigned Grid card layout + overlay badges + docked Gallery pagination
+    const firstGridCard = doc.querySelector('#resGalleryViewHost .gallery-card');
+    assert.ok(firstGridCard.querySelector('.gallery-thumb-wrap .rc-clip-select-wrap'));
+    assert.ok(firstGridCard.querySelector('.gallery-thumb-wrap .gallery-thumb-badges'));
+    assert.ok(firstGridCard.querySelector('.gallery-card-head .gallery-card-edit-btn'));
+    assert.ok(firstGridCard.querySelector('.gallery-card-subtitle'));
+    assert.ok(firstGridCard.querySelector('.gallery-card-keywords'));
+    assert.equal(doc.getElementById('resPaginationHost').hidden, false);
+    assert.ok(doc.getElementById('resPaginationHost').textContent.includes('Showing 1-50 of 65'));
+
+    doc.querySelector('#resPaginationHost [data-page-action="next"]').click();
+    assert.equal(doc.querySelectorAll('#resGalleryViewHost .gallery-card').length, 15);
+    assert.ok(doc.getElementById('resPaginationHost').textContent.includes('Showing 51-65 of 65'));
+
+    // 3. Redesigned 5-column List row structure
+    doc.getElementById('resViewListBtn').click();
+    const listRow = doc.querySelector('#resGalleryViewHost .rc-clip-card.is-list');
+    assert.ok(listRow.querySelector('.rc-clip-select-wrap'));
+    assert.ok(listRow.querySelector('.gallery-thumb'));
+    assert.ok(listRow.querySelector('.rc-clip-card-body'));
+    assert.ok(listRow.querySelector('.rc-clip-card-keywords-col .gallery-card-kw-count'));
+    assert.ok(listRow.querySelector('.rc-clip-card-actions'));
+
+    // Reset back to Gallery page 1 via Per page selector
+    doc.querySelector('#resPaginationHost .rc-ac-page-size-select [data-value="25"]').click();
+    assert.equal(ctx.store.getState().results.galleryPage, 1);
+    assert.equal(doc.querySelectorAll('#resGalleryViewHost .gallery-card').length, 25);
+
+    // 4. Switch to CSV tab -> video CSV note visible, pagination active, text left vs control center alignment
+    doc.getElementById('resTabCsvBtn').click();
+    assert.equal(doc.getElementById('resVideoCsvNote').hidden, false);
+    assert.ok(doc.getElementById('resVideoCsvNote').textContent.includes('Shutterstock'));
+    assert.ok(doc.getElementById('resPaginationHost').textContent.includes('Showing 1-50 of 65'));
+
+    const ths = doc.querySelectorAll('#resCsvThead th');
+    assert.equal(ths[0].classList.contains('csv-col-center'), true);
+    assert.equal(ths[1].classList.contains('csv-col-left'), true); // Filename
+    assert.equal(ths[2].classList.contains('csv-col-left'), true); // Title
+    assert.equal(ths[3].classList.contains('csv-col-left'), true); // Keywords
+    assert.equal(ths[4].classList.contains('csv-col-center'), true); // Category
+    assert.equal(ths[5].classList.contains('csv-col-center'), true); // Releases
+    assert.equal(ths[6].classList.contains('csv-col-center'), true); // Action
+
+    // 5. Gallery-parity CSV row selection & input exclusion + Edit (N) bar
+    const row500 = doc.querySelector('#resCsvTbody tr[data-csv-row-id="500"]');
+    const row501 = doc.querySelector('#resCsvTbody tr[data-csv-row-id="501"]');
+    const titleInput500 = row500.querySelector('[data-csv-field="title"]');
+    titleInput500.click(); // Excluded from row selection
+    assert.deepEqual(ctx.store.getState().results.selectedItemIds, []);
+
+    row500.click();
+    assert.deepEqual(ctx.store.getState().results.selectedItemIds, [500]);
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+
+    row501.dispatchEvent({ type: 'click', ctrlKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, [500, 501]);
+    assert.equal(doc.getElementById('resSelectionBar').hidden, false);
+    assert.equal(doc.getElementById('resEditCheckedBtn').textContent.trim(), 'Edit (2)');
+
+    // 6. Bulk inline edit across checked CSV rows calls POST /api/assets/bulk-patch
+    const updatedTitleInput500 = doc.querySelector('#resCsvTbody tr[data-csv-row-id="500"] [data-csv-field="title"]');
+    updatedTitleInput500.value = 'Propagated Title';
+    updatedTitleInput500.dispatchEvent({ type: 'change', bubbles: true });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(bulkPatchCalls.length, 1);
+    assert.deepEqual(bulkPatchCalls[0], { itemIds: [500, 501], patch: { title: 'Propagated Title' } });
+    assert.equal(
+      doc.querySelector('#resCsvTbody tr[data-csv-row-id="501"] [data-csv-field="title"]').value,
+      'Propagated Title'
+    );
+
+    // 7. MiriCanvas inline contentType CustomSelect + bulk propagation on checked rows
+    doc.querySelector('#resCsvPlatformHost [data-value="miricanvas"]').click();
+    const ctSelect = doc.querySelector('#resCsvTbody tr[data-csv-row-id="500"] [data-csv-select="miricanvas_content_type"]');
+    assert.ok(ctSelect);
+    ctSelect.querySelector('.custom-select-trigger').click();
+    assert.equal(ctSelect.querySelector('.custom-select-menu').classList.contains('is-viewport-overlay'), true);
+    ctSelect
+      .querySelectorAll('.custom-select-option')
+      .find((opt) => opt.dataset.value === 'SVG element')
+      .click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(bulkPatchCalls.length, 2);
+    assert.equal(bulkPatchCalls[1].patch.platform_meta.miricanvas_content_type, 'SVG element');
+
+    // Clear selection hides selection bar on CSV tab too
+    doc.getElementById('resClearSelectionBtn').click();
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+
+    unmount();
+    ctx.autosave.dispose();
   } finally {
     dom.cleanup();
   }

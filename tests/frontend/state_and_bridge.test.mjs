@@ -438,4 +438,33 @@ test('Addendum 7: paginateItems slices/clamps bounds, ThumbnailLoader caps concu
   assert.equal(store.getState().logs.length, 2);
   assert.equal(store.getState().logs[0].db_job_id, 9);
   assert.equal(store.getState().logs[1].db_job_id, 10);
+
+  const bulkCalls = [];
+  const bulkBridge = new ApiBridge({
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8777',
+      getBridgeToken: async () => 'bulk-token'
+    }),
+    fetchImpl: async (url, init) => {
+      bulkCalls.push({ url, init, body: init?.body ? JSON.parse(init.body) : null });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({ updated_count: 2, embedded: 2, skipped: 0, failed: 0, items: [] })
+      };
+    }
+  });
+  await bulkBridge.bulkPatchAssets([10, 11], {
+    title: 'Shared Title',
+    platform_meta: { miricanvas_content_type: 'SVG element' }
+  });
+  await bulkBridge.bulkReEmbedAssetsExif([10, 11]);
+  assert.equal(bulkCalls[0].url, 'http://127.0.0.1:8777/api/assets/bulk-patch');
+  assert.equal(bulkCalls[0].init.method, 'POST');
+  assert.equal(bulkCalls[0].init.headers['X-Bridge-Token'], 'bulk-token');
+  assert.deepEqual(bulkCalls[0].body.item_ids, [10, 11]);
+  assert.equal(bulkCalls[0].body.patch.title, 'Shared Title');
+  assert.equal(bulkCalls[1].url, 'http://127.0.0.1:8777/api/assets/bulk-reembed-exif');
+  assert.deepEqual(bulkCalls[1].body.item_ids, [10, 11]);
 });

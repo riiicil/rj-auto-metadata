@@ -118,7 +118,7 @@ export async function refreshBootstrapData(api, store) {
       store.getState().activeJob ||
       null;
     if (runningOrRecent) {
-      const itemsPayload = await api.listJobItems(runningOrRecent.id, { limit: 200, offset: 0 }).catch(
+      const itemsPayload = await api.listJobItems(runningOrRecent.id, { limit: 5000, offset: 0 }).catch(
         () => null
       );
       patch.activeJob = runningOrRecent;
@@ -173,7 +173,7 @@ export async function bootstrapApp() {
       const curState = appStore.getState();
       if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
         void Promise.all([
-          apiBridge.listJobItems(evt.job_id, { limit: 200, offset: 0 }),
+          apiBridge.listJobItems(evt.job_id, { limit: 5000, offset: 0 }),
           apiBridge.getJobExports(evt.job_id).catch(() => null)
         ])
           .then(([itemsRes, expRes]) => {
