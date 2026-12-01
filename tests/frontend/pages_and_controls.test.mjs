@@ -2995,6 +2995,21 @@ test('Addendum 7 Sub-Phase 5.25: Results Gallery 5-col List & Grid cards, pagina
     doc.getElementById('resClearSelectionBtn').click();
     assert.equal(doc.getElementById('resSelectionBar').hidden, true);
 
+    // 8. Shift+Click range across CSV rows + header Select All checkbox
+    const freshRow500 = doc.querySelector('#resCsvTbody tr[data-csv-row-id="500"]');
+    const freshRow503 = doc.querySelector('#resCsvTbody tr[data-csv-row-id="503"]');
+    freshRow500.querySelector('[data-csv-check-id="500"]').click();
+    freshRow503.dispatchEvent({ type: 'click', shiftKey: true, bubbles: true });
+    assert.deepEqual(ctx.store.getState().results.checkedItemIds, [500, 501, 502, 503]);
+    assert.equal(doc.getElementById('resEditCheckedBtn').textContent.trim(), 'Edit (4)');
+
+    doc.getElementById('resCsvSelectAll').dispatchEvent({ type: 'change', bubbles: true });
+    assert.equal(ctx.store.getState().results.checkedItemIds.length, 65);
+    assert.equal(doc.getElementById('resSelectAllBtn').textContent.trim(), 'Deselect All');
+
+    doc.getElementById('resClearSelectionBtn').click();
+    assert.equal(doc.getElementById('resSelectionBar').hidden, true);
+
     unmount();
     ctx.autosave.dispose();
   } finally {
@@ -3200,8 +3215,12 @@ test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk 
     assert.deepEqual(bulkPatchCalls[0].patch.remove_keywords, ['beta']);
     assert.equal(doc.getElementById('modalRoot').hidden, true);
 
-    // 4. CSV tab Edit button on checked row opens Bulk Mode -> Raw CSV Replace + Batch Re-embed EXIF
+    // 4. CSV tab Edit button or double-click on checked row opens Bulk Mode -> Raw CSV Replace + Batch Re-embed EXIF
     doc.getElementById('resTabCsvBtn').click();
+    doc.querySelector('#resCsvTbody tr[data-csv-row-id="801"]').dispatchEvent({ type: 'dblclick', bubbles: true });
+    assert.equal(doc.getElementById('bulkModalTitle').textContent, 'Metadata Editor — Multiple Items (2 selected)');
+    doc.getElementById('bulkModalCancelBtn').click();
+
     doc.querySelector('#resCsvTbody tr[data-csv-row-id="802"] [data-csv-open-modal="802"]').click();
     assert.equal(doc.getElementById('bulkModalTitle').textContent, 'Metadata Editor — Multiple Items (2 selected)');
 

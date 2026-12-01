@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-01*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 (`Sub-Phase 5.26` Complete — Addendum 7 Single-Item Modal Proportions/Anchor & Multi-Select Bulk Metadata Editor)*
+*Current Milestone: Phase 5 (`Sub-Phase 5.27` Complete — Addendum 7 Test Suites, Living Docs Sync, Clean Build & Packaged CDP Verified)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.26` `[COMPLETE]`, `5.27` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7 Studio UI**: `[COMPLETE]` (`5.1`-`5.27` `[COMPLETE]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.26` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.26` `[COMPLETE]`, `5.27` `[PLANNED]`) |
+| `task/electron-vanilla-ui` | Active (`5.27` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27` `[COMPLETE]`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` & `2026-12-01.md` updated through Sub-Phase `5.26` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6/7 Studio specs | `[IN_PROGRESS]` |
-| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified in `5.22` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md` & `2026-12-01.md` updated through Sub-Phase `5.27` | Full English zero-emoji governance suite + formal ADRs + Addendum 4/5/6/7 Studio specs | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified in `5.27` | Unified v4 dev/app launchers, offline verifier, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4/5/6 + Sub-Phase `5.23` (EXIF `xmp_iptc` `IPTCDigest=new`/Headline/XP cleanup & QuickTime `ItemList`/`Keys`/`Microsoft:Category` multi-value keywords, async heavy/light media semaphores + FFmpeg `-threads 2` + 1-pass video thumbnails capped at 4, `workers` 1-100, pagination limit 5000, `POST /api/assets/bulk-patch` & `/bulk-reembed-exif`, `db_job_id` WS log filtering + collapsed cancellations) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + thumbnails + CSV lock + EXIF resilience + Addendum 5/6/7 API | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `selectFiles`/`selectFolders`/`webUtils.getPathForFile`, `source_paths` root allowlisting, plus Sub-Phase `5.13` `DEFAULT_MEDIA_EXTENSIONS` (21 extensions), expanded `ALLOWED_OPEN_FILE_EXTENSIONS` | Hardened Electron shell supporting multi-select dialogs & sandbox-safe drag-and-drop paths | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.26` RJ Suite UI (`5.24`-`5.25` Workspace/Logs/Results pagination, 4-slot thumbnails, CSV alignment/checkboxes/MiriCanvas select/bulk inline edit; `5.26` Single-Item 44% preview & `#modalReEmbedBtn` anchor + Multi-Select Bulk `Metadata Editor` w/ mixed detection, pristine guard, `All`/`Some` keywords, explicit Apply & batch EXIF); final verification/doc sync (`5.27`) next | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6/7 refinements | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.27` RJ Suite UI (`5.24`-`5.26` pagination across Workspace/Results Gallery/CSV, 4-slot `ThumbnailLoader` + `IntersectionObserver`, `Workers (1-100)`, neutral dark CTAs, disabled CSV 0-platform `Start` guard, Logs `db_job_id` selector & clean formatting, Results Grid/List redesign, CSV leading checkboxes/alignment/MiriCanvas select/bulk inline edit/video note, Single-Item 44% preview & `#modalReEmbedBtn` anchor, and Multi-Select Bulk `Metadata Editor`) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5/6/7 refinements | `[COMPLETE]` |
 
 ---
 
@@ -54,7 +54,6 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `Sub-Phase 5.27` (Addendum 7 verification expansion, doc sync, clean build & packaged CDP smoke test).
 - `Phase TBD`: `4.0.0` release manifest sync and `README`/`CHANGELOG`/`CONTRIBUTING` refresh (deferred until owner approval).
 
 ---
@@ -98,13 +97,17 @@
   - Redesigned Results Gallery Grid cards (`minmax(230px, 1fr)`, `.gallery-thumb-wrap` overlay badges, `.gallery-card-head` + compact/hover `Edit`) and 5-column List rows (`Checkbox | 84x58px Thumb | Filename + Title | Keywords + kw pill | Status + Edit`), docked `#resPaginationHost` across both Gallery and CSV, and added `IntersectionObserver` lazy thumbnails.
   - Refined Results CSV table with leading `.rj-checkbox` column + `#resCsvSelectAll`, left/center alignment (`.csv-col-left` vs `.csv-col-center`), MiriCanvas inline `miricanvas_content_type` `CustomSelect`, Gallery-parity `Ctrl/Shift/Click` row selection + `#resSelectionBar` (`Select All`/`Deselect All`, `Edit (N)`, `Delete (N)`, `Clear`), atomic multi-row propagation via `bulkPatchAssets()`, and `#resVideoCsvNote`.
   - Expanded frontend tests (`37` passing), ran `node --check`, passed `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `37` frontend `node --test`, `157` backend `pytest`, Ruff clean), and verified live isolated Electron + FastAPI CDP (`[CDP_SMOKE_525_OK]`, `0` errors on seeded 210-asset job).
-- **Sub-Phase 5.26 *(this commit)***:
+- **Sub-Phase 5.26 (`1eb3516`)**:
   - Refined Single-Item `Metadata Editor` (`frontend/styles/{components,pages}.css`, `frontend/components/item_detail_modal.js`): widened preview pane (`minmax(380px, 44%) minmax(0, 1fr)`), removed `.item-preview-box` `280px` clamp (`flex: 1 1 auto; min-height: 280px; max-height: none; aspect-ratio: auto;`), compacted `.platform-meta-*` padding, and locked `#modalReEmbedBtn` (`margin-left: auto;`).
   - Implemented `openBulkItemDetailModal()` for multi-select Bulk Mode (single-column `.modal-dialog--bulk`, header `Metadata Editor — Multiple Items (N selected)`, info banner, mixed `"Multiple values"` detection with strict pristine/dirty field guard, `All selected items have` / `Some selected items have` + `Raw CSV (Replace all)` keywords, disabled autosave with `Cancel` & `Apply to N Items` via `bulkPatchAssets`, plus batch `Re-embed EXIF (Optional)` via `bulkReEmbedAssetsExif`), and wired Gallery & CSV bulk triggers in `frontend/pages/results.js`.
   - Expanded frontend tests (`38` passing), ran `node --check`, passed `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `38` frontend `node --test`, `157` backend `pytest`, Ruff clean), and verified live Electron + FastAPI CDP (`[CDP_SMOKE_526_OK]`, `0` errors).
+- **Sub-Phase 5.27 *(this commit)***:
+  - Audited Addendum 7 (`5.23`-`5.26`) test coverage across `tests/backend/` (`157` pytest) and `tests/frontend/` (`38` node tests), adding explicit CSV `Shift+Click` range selection, header `#resCsvSelectAll`, and CSV double-click Bulk Modal trigger coverage in `tests/frontend/pages_and_controls.test.mjs`.
+  - Synchronized `DESIGN.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, and `docs/HANDOFF.md` with Addendum 7 architecture & styling details (`5.23`-`5.27` `[COMPLETE]`, Phase TBD `[DEFERRED]`).
+  - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`), ran `.\scripts\build.ps1 -Clean` cleanly (`dist/rj-auto-metadata-installer.exe`, `RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke (`[CDP_SMOKE_527_DIST_OK]`, `errors: 0`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute `Sub-Phase 5.27`: audit/expand Addendum 7 test suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `.\scripts\check.ps1` & `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke test.
+- Await owner review of `Sub-Phase 5.23`-`5.27` (Addendum 7) deliverables on `task/electron-vanilla-ui`, or explicit instruction before merging into `dev` or starting deferred `Phase TBD` (`4.0.0` release prep).
