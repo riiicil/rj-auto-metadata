@@ -873,7 +873,7 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
 
     doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click();
     assert.deepEqual(headerTexts(), ['', 'Filename', 'Description', 'Keywords', 'Categories', 'Editorial', 'Mature content', 'illustration', 'Action']);
-    assert.equal(doc.getElementById('resCsvItemCount').textContent, '1 / 3 compatible');
+    assert.equal(doc.getElementById('resCsvItemCount'), null);
     assert.equal(doc.querySelectorAll('#resCsvTbody tr[data-csv-row-id]').length, 1);
 
     doc.querySelector('#resCsvPlatformHost [data-value="123rf"]').click();
@@ -893,7 +893,7 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     doc.querySelector('#resCsvPlatformHost [data-value="miricanvas"]').click();
     assert.deepEqual(headerTexts(), ['', 'fileName', 'elementName', 'keywords', 'tier', 'contentType', 'Action']);
     assert.equal(headerTexts().includes('uniqueId'), false);
-    assert.equal(doc.getElementById('resCsvItemCount').textContent, '3 / 3 compatible');
+    assert.equal(doc.querySelectorAll('#resCsvTbody tr[data-csv-row-id]').length, 3);
     assert.equal(doc.querySelector('#resCsvTbody tr[data-csv-row-id="31"] .csv-filename-stem').textContent, 'hero');
 
     assert.equal(doc.getElementById('resCsvOutInput'), null);
@@ -928,7 +928,8 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     // Zero compatible status renders cleanly on CSV platform cards when only .jpg remains
     doc.getElementById('resTabCsvBtn').click();
     doc.querySelector('#resCsvPlatformHost [data-value="shutterstock"]').click();
-    assert.equal(doc.getElementById('resCsvItemCount').textContent, '1 / 1 compatible');
+    assert.equal(doc.querySelectorAll('#resCsvTbody tr[data-csv-row-id]').length, 1);
+    assert.ok(doc.querySelector('[data-platform-card="shutterstock"] .platform-card-compat').textContent.includes('compatible'));
 
     unmount();
     ctx.autosave.dispose();
@@ -2953,7 +2954,7 @@ test('Addendum 7 Sub-Phase 5.25: Results Gallery 5-col List & Grid cards, pagina
     assert.equal(ths[1].classList.contains('csv-col-left'), true); // Filename
     assert.equal(ths[2].classList.contains('csv-col-left'), true); // Title
     assert.equal(ths[3].classList.contains('csv-col-left'), true); // Keywords
-    assert.equal(ths[4].classList.contains('csv-col-center'), true); // Category
+    assert.equal(ths[4].classList.contains('csv-col-left'), true); // Category
     assert.equal(ths[5].classList.contains('csv-col-center'), true); // Releases
     assert.equal(ths[6].classList.contains('csv-col-center'), true); // Action
 
@@ -3790,6 +3791,249 @@ test('Sub-Phase 5.31 Results footer, live reversible Shutterstock CSV dateline, 
     assert.equal(lastBulk.body.platform_meta.shutterstock_editorial_date, '2026-12-10');
 
     unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Addendum 9 Sub-Phase 5.34: Workspace in-place row patching preserves thumbnails/glow across List and Grid views, and Results CSV uses 3-line cards & left-aligned dropdowns', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom, {
+      thumbnailLoader: {
+        async loadAsset(itemId) {
+          return `blob:test/asset-${itemId}`;
+        },
+        async loadSource(pathStr) {
+          return `blob:test/src-${pathStr}`;
+        }
+      }
+    });
+
+    const job = {
+      id: 55,
+      job_uid: 'uid-55',
+      status: 'running',
+      total_items: 2,
+      completed_items: 0,
+      failed_items: 0,
+      skipped_items: 0,
+      cancelled_items: 0,
+      input_dir: 'C:\\In',
+      output_dir: 'C:\\Out'
+    };
+    const seedItems = [
+      {
+        id: 901,
+        job_id: 55,
+        filename: 'alpha.jpg',
+        extension: '.jpg',
+        media_type: 'image',
+        status: 'running',
+        pipeline_step: 'prepare_media',
+        exif_status: 'pending',
+        source_path: 'C:\\In\\alpha.jpg',
+        output_path: '',
+        size_bytes: 1200,
+        title: 'Alpha',
+        description: 'Alpha description',
+        keywords: ['alpha', 'photo'],
+        adobe_category_id: '11',
+        shutterstock_category: 'Nature',
+        platform_meta: {}
+      },
+      {
+        id: 902,
+        job_id: 55,
+        filename: 'beta.mp4',
+        extension: '.mp4',
+        media_type: 'video',
+        status: 'pending',
+        pipeline_step: '',
+        exif_status: 'pending',
+        source_path: 'C:\\In\\beta.mp4',
+        output_path: '',
+        size_bytes: 4096,
+        title: 'Beta',
+        description: 'Beta description',
+        keywords: ['beta', 'video'],
+        adobe_category_id: '19',
+        shutterstock_category: 'Technology',
+        platform_meta: {}
+      }
+    ];
+
+    ctx.store.patch({
+      jobs: [job],
+      activeJob: job,
+      activeItems: seedItems.map((it) => ({ ...it }))
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+
+    // List view: capture exact row, img, and glow node references
+    const row901 = doc.querySelector('#wsQueueHost .hud-queue-row[data-item-key="job:901"]');
+    const img901 = row901?.querySelector('[data-thumb-key="job:901"] img');
+    const glow901 = row901?.querySelector('.row-border-glow');
+    const row902 = doc.querySelector('#wsQueueHost .hud-queue-row[data-item-key="job:902"]');
+    const img902 = row902?.querySelector('[data-thumb-key="job:902"] img');
+    assert.ok(row901 && img901 && glow901);
+    assert.ok(row902 && img902);
+    assert.equal(row901.querySelector('[data-ws-status-badge]').textContent, 'Preparing');
+
+    for (const [step, expectedLabel] of [
+      ['ai_completion', 'Generating'],
+      ['sanitize', 'Formatting'],
+      ['copy_output', 'Saving'],
+      ['embed_exif', 'Embedding']
+    ]) {
+      ctx.store.applyWsEvent({
+        type: 'item_update',
+        job_id: 55,
+        item_id: 901,
+        status: 'running',
+        pipeline_step: step
+      });
+      assert.equal(doc.querySelector('#wsQueueHost .hud-queue-row[data-item-key="job:901"]'), row901);
+      assert.equal(row901.querySelector('[data-thumb-key="job:901"] img'), img901);
+      assert.equal(row901.querySelector('.row-border-glow'), glow901);
+      assert.equal(row901.querySelector('[data-ws-status-badge]').textContent, expectedLabel);
+      assert.equal(doc.querySelector('#wsQueueHost .hud-queue-row[data-item-key="job:902"]'), row902);
+      assert.equal(row902.querySelector('[data-thumb-key="job:902"] img'), img902);
+    }
+
+    // Transition 901 to completed -> row & img preserved, glow removed, path updated, dblclick reads live item
+    ctx.store.applyWsEvent({
+      type: 'item_update',
+      job_id: 55,
+      item_id: 901,
+      status: 'completed',
+      exif_status: 'exif_ok',
+      output_path: 'C:\\Out\\alpha.jpg'
+    });
+    assert.equal(doc.querySelector('#wsQueueHost .hud-queue-row[data-item-key="job:901"]'), row901);
+    assert.equal(row901.querySelector('[data-thumb-key="job:901"] img'), img901);
+    assert.equal(row901.classList.contains('is-running'), false);
+    assert.equal(row901.querySelector('.row-border-glow'), null);
+    assert.equal(row901.querySelector('[data-ws-status-badge]').textContent, 'Completed');
+    assert.equal(row901.querySelector('[data-ws-path-label]').textContent, 'C:\\Out\\alpha.jpg');
+
+    row901.dispatchEvent({ type: 'dblclick', bubbles: true });
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.ok(doc.getElementById('modalRoot').textContent.includes('Completed'));
+    doc.getElementById('wsPreviewCloseBtn')?.click();
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+
+    // Grid view: verify in-place step patching preserves card, img, and glow node references
+    doc.getElementById('wsViewGridBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    const card902 = doc.querySelector('#wsQueueHost .studio-grid-card[data-item-key="job:902"]');
+    const gridImg902 = card902?.querySelector('[data-thumb-key="job:902"] img');
+    assert.ok(card902 && gridImg902);
+
+    ctx.store.applyWsEvent({
+      type: 'item_update',
+      job_id: 55,
+      item_id: 902,
+      status: 'running',
+      pipeline_step: 'prepare_media'
+    });
+    const gridGlow902 = card902.querySelector('.row-border-glow');
+    assert.ok(gridGlow902);
+    assert.equal(card902.querySelector('[data-thumb-key="job:902"] img'), gridImg902);
+
+    ctx.store.applyWsEvent({
+      type: 'item_update',
+      job_id: 55,
+      item_id: 902,
+      status: 'running',
+      pipeline_step: 'ai_completion'
+    });
+    assert.equal(doc.querySelector('#wsQueueHost .studio-grid-card[data-item-key="job:902"]'), card902);
+    assert.equal(card902.querySelector('[data-thumb-key="job:902"] img'), gridImg902);
+    assert.equal(card902.querySelector('.row-border-glow'), gridGlow902);
+    assert.equal(card902.querySelector('[data-ws-status-badge]').textContent, 'Generating');
+
+    unmountWs();
+
+    // Results CSV polish verification
+    const completedJob = { ...job, status: 'completed', completed_items: 2 };
+    const completedItems = [
+      { ...seedItems[0], status: 'completed', output_path: 'C:\\Out\\alpha.jpg', exif_status: 'exif_ok' },
+      { ...seedItems[1], status: 'completed', output_path: 'C:\\Out\\beta.mp4', exif_status: 'exif_ok' }
+    ];
+    const exportsList = [
+      { platform: 'adobe_stock', filename: 'adobe_stock_export.csv', path: 'C:\\Out\\output_csv\\adobe_stock_export.csv', exists: true, size_bytes: 512, needs_reexport: false, compatible_count: 2, total_completed: 2 },
+      { platform: 'shutterstock', filename: 'shutterstock_export.csv', path: 'C:\\Out\\output_csv\\shutterstock_export.csv', exists: true, size_bytes: 512, needs_reexport: false, compatible_count: 2, total_completed: 2 },
+      { platform: '123rf', filename: '123rf_export.csv', path: 'C:\\Out\\output_csv\\123rf_export.csv', exists: true, size_bytes: 512, needs_reexport: false, compatible_count: 2, total_completed: 2 },
+      { platform: 'vecteezy', filename: 'vecteezy_export.csv', path: 'C:\\Out\\output_csv\\vecteezy_export.csv', exists: true, size_bytes: 512, needs_reexport: false, compatible_count: 2, total_completed: 2 },
+      { platform: 'depositphotos', filename: 'depositphotos_export.csv', path: 'C:\\Out\\output_csv\\depositphotos_export.csv', exists: true, size_bytes: 512, needs_reexport: false, compatible_count: 2, total_completed: 2 },
+      { platform: 'miricanvas', filename: 'miri_canvas_export.csv', path: 'C:\\Out\\output_csv\\miri_canvas_export.csv', exists: true, size_bytes: 512, needs_reexport: true, compatible_count: 1, total_completed: 2 }
+    ];
+    ctx.store.patch({ jobs: [completedJob], activeJob: completedJob, activeItems: completedItems });
+    ctx.store.patchResults({
+      selectedJobId: 55,
+      activeTab: 'csv',
+      csvPlatform: 'adobe_stock',
+      items: completedItems,
+      total: 2,
+      exports: exportsList
+    });
+
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(doc.getElementById('resCsvItemCount'), null);
+    assert.equal(doc.querySelectorAll('[data-reveal-csv]').length, 0);
+    assert.equal(doc.getElementById('resFooterBadges').textContent.includes('stale CSV'), false);
+    assert.equal(doc.getElementById('resTopbarBadgeHost').textContent.trim(), '1 Needs Re-export');
+    assert.ok(
+      doc.querySelector('#resCsvViewHost .items-table-header').textContent.includes(
+        'Inline edits save to SQLite and mark affected CSVs as Needs Re-export'
+      )
+    );
+
+    const cards = doc.querySelectorAll('#resPlatformList .platform-toggle-card');
+    assert.equal(cards.length, 6);
+    const dpCard = doc.querySelector('[data-platform-card="depositphotos"]');
+    assert.equal(dpCard.querySelector('.platform-card-name').textContent, 'Depositphotos');
+    assert.equal(dpCard.querySelector('.platform-card-compat').textContent, '2/2 compatible');
+    assert.equal(dpCard.querySelector('.platform-card-filename').textContent, 'depositphotos_export.csv');
+    assert.ok(dpCard.querySelector('.platform-card-status .badge'));
+
+    // Check left-aligned inline dropdown header/cells & 100% colgroup sum across all platforms
+    for (const [platId, dropdownColIdx, expectedHeader] of [
+      ['adobe_stock', 4, 'Category'],
+      ['shutterstock', 4, 'Categories'],
+      ['123rf', 4, 'country'],
+      ['miricanvas', 5, 'contentType']
+    ]) {
+      doc.querySelector(`#resCsvPlatformHost [data-value="${platId}"]`).click();
+      const ths = doc.querySelectorAll('#resCsvThead th');
+      assert.equal(ths[dropdownColIdx].textContent.trim(), expectedHeader);
+      assert.equal(ths[dropdownColIdx].classList.contains('csv-col-left'), true);
+      const selectTd = doc.querySelector('#resCsvTbody tr[data-csv-row-id="901"] td.csv-select-cell');
+      assert.equal(selectTd.classList.contains('csv-col-left'), true);
+      assert.equal(selectTd.classList.contains('csv-col-center'), false);
+      const cols = doc.querySelectorAll('#resCsvColgroup col');
+      const sumPct = cols.reduce((acc, col) => {
+        const m = (col.getAttribute('style') || '').match(/width:\s*([\d.]+)%/i);
+        return acc + (m ? Number.parseFloat(m[1]) : 0);
+      }, 0);
+      assert.equal(Math.round(sumPct), 100);
+    }
+
+    // Vecteezy preview remains 5 data columns (+ checkbox + Action = 7 ths) without Id
+    doc.querySelector('#resCsvPlatformHost [data-value="vecteezy"]').click();
+    assert.deepEqual(
+      doc.querySelectorAll('#resCsvThead th').map((th) => th.textContent.trim()),
+      ['', 'Filename', 'Title', 'Description', 'Keywords', 'License', 'Action']
+    );
+
+    unmountRes();
     ctx.autosave.dispose();
   } finally {
     dom.cleanup();

@@ -114,7 +114,7 @@ export function mountWorkspacePage(container, ctx) {
   let lastAnchorIdx = -1;
   let stageErrorMsg = '';
   let lastJobSnapshotKey = '';
-  let lastQueueRenderKey = '';
+  let lastQueueStructureKey = '';
   let lastFooterRenderKey = '';
   let thumbObserver = null;
   cleanupFns.push(() => {
@@ -1415,7 +1415,9 @@ export function mountWorkspacePage(container, ctx) {
       removeBtn.innerHTML = `${renderIcon('trash')}<span>Delete (${checkedSet.size})</span>`;
     }
 
-    container.querySelectorAll('#wsQueueHost [data-item-key]').forEach((el) => {
+    container
+      .querySelectorAll('#wsQueueHost .hud-queue-row[data-item-key], #wsQueueHost .studio-grid-card[data-item-key]')
+      .forEach((el) => {
       const key = el.dataset.itemKey;
       const isChecked = checkedSet.has(key);
       el.classList.toggle('is-selected', selectedSet.has(key));
@@ -1472,6 +1474,87 @@ export function mountWorkspacePage(container, ctx) {
     });
   }
 
+  const buildGlowHtml = () => `
+    <div class="row-border-glow" aria-hidden="true">
+      <svg class="border-glow-svg" aria-hidden="true">
+        <rect class="glow-outline glow-blur" width="100%" height="100%" fill="none" pathLength="100" rx="8" ry="8"></rect>
+        <rect class="glow-outline glow-sharp" width="100%" height="100%" fill="none" pathLength="100" rx="8" ry="8"></rect>
+      </svg>
+    </div>
+  `;
+
+  function createGlowElement() {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = buildGlowHtml().trim();
+    return tmp.firstElementChild;
+  }
+
+  function computeRowPatchSig(item) {
+    const status = String(item?.status || 'ready').toLowerCase();
+    const pipelineStep = item?.pipeline_step || '';
+    const exifStatus = item?.exif_status || '';
+    const displayPath = item?.output_path || item?.source_path || item?.path || '';
+    const errorMessage = item?.error_message || '';
+    return JSON.stringify([status, pipelineStep, exifStatus, displayPath, errorMessage]);
+  }
+
+  function patchQueueRowsInPlace(queueHost, pageItems, startIndex) {
+    if (!queueHost || pageItems.length === 0) {
+      return;
+    }
+    const rowByKey = new Map();
+    queueHost
+      .querySelectorAll('.hud-queue-row[data-item-key], .studio-grid-card[data-item-key]')
+      .forEach((rowEl) => {
+        if (rowEl.dataset.itemKey) {
+          rowByKey.set(rowEl.dataset.itemKey, rowEl);
+        }
+      });
+
+    for (let pagePos = 0; pagePos < pageItems.length; pagePos += 1) {
+      const item = pageItems[pagePos];
+      const idx = startIndex + pagePos;
+      const itemKey = getQueueItemKey(item, idx);
+      const rowEl = rowByKey.get(itemKey);
+      if (!rowEl) {
+        continue;
+      }
+      const nextPatchSig = computeRowPatchSig(item);
+      if (rowEl.dataset.patchSig === nextPatchSig) {
+        continue;
+      }
+      rowEl.dataset.patchSig = nextPatchSig;
+
+      const status = String(item.status || 'ready').toLowerCase();
+      const isRunning = status === 'running';
+      const stBadge = normalizeStatusBadge(status, item.pipeline_step);
+      const displayPath = item.output_path || item.source_path || item.path || '';
+
+      rowEl.classList.toggle('is-running', isRunning);
+      const existingGlow = rowEl.querySelector('.row-border-glow');
+      if (isRunning && !existingGlow) {
+        const glowEl = createGlowElement();
+        if (glowEl) {
+          rowEl.insertBefore(glowEl, rowEl.firstElementChild);
+        }
+      } else if (!isRunning && existingGlow) {
+        existingGlow.remove();
+      }
+
+      const badgeEl = rowEl.querySelector('[data-ws-status-badge]');
+      if (badgeEl) {
+        badgeEl.className = `status-dot-badge status-dot-badge--${stBadge.tone}`;
+        badgeEl.textContent = stBadge.label;
+      }
+
+      const pathEl = rowEl.querySelector('[data-ws-path-label]');
+      if (pathEl) {
+        pathEl.textContent = displayPath || '-';
+        pathEl.setAttribute('title', displayPath);
+      }
+    }
+  }
+
   function renderQueueStage(state) {
     const queueHost = container.querySelector('#wsQueueHost');
     const paginationHost = container.querySelector('#wsPaginationHost');
@@ -1498,29 +1581,32 @@ export function mountWorkspacePage(container, ctx) {
       startIndex
     } = paginateItems(filtered, state.workspace?.page || 1, state.workspace?.pageSize || 50);
 
-    const renderSig = JSON.stringify({
+    const isEmptyAll = allRecords.length === 0;
+    const isEmptyFiltered = !isEmptyAll && filtered.length === 0;
+    const structureKey = JSON.stringify({
       viewMode,
       hasJob: Boolean(state.activeJob),
-      count: filtered.length,
+      jobId: state.activeJob?.id || null,
+      isEmptyAll,
+      isEmptyFiltered,
+      searchQuery: isEmptyFiltered ? state.workspace?.search || '' : '',
       page,
       pageSize,
       totalItems,
       items: pageItems.map((it, pagePos) => [
         getQueueItemKey(it, startIndex + pagePos),
-        it.status,
-        it.pipeline_step || '',
-        it.exif_status,
-        it.title,
-        it.error_message
+        it.filename || '',
+        it.media_type || ''
       ])
     });
-    if (renderSig === lastQueueRenderKey) {
+    if (structureKey === lastQueueStructureKey) {
+      patchQueueRowsInPlace(queueHost, pageItems, startIndex);
       syncSelectionUi(state);
       return;
     }
-    lastQueueRenderKey = renderSig;
+    lastQueueStructureKey = structureKey;
 
-    if (allRecords.length === 0) {
+    if (isEmptyAll) {
       thumbObserver?.disconnect?.();
       thumbObserver = null;
       destroyPaginationBar(paginationHost);
@@ -1560,7 +1646,7 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
 
-    if (filtered.length === 0) {
+    if (isEmptyFiltered) {
       thumbObserver?.disconnect?.();
       thumbObserver = null;
       destroyPaginationBar(paginationHost);
@@ -1572,15 +1658,6 @@ export function mountWorkspacePage(container, ctx) {
       syncSelectionUi(state);
       return;
     }
-
-    const buildGlowHtml = () => `
-      <div class="row-border-glow" aria-hidden="true">
-        <svg class="border-glow-svg" aria-hidden="true">
-          <rect class="glow-outline glow-blur" width="100%" height="100%" fill="none" pathLength="100" rx="8" ry="8"></rect>
-          <rect class="glow-outline glow-sharp" width="100%" height="100%" fill="none" pathLength="100" rx="8" ry="8"></rect>
-        </svg>
-      </div>
-    `;
 
     if (viewMode === 'grid') {
       queueHost.innerHTML = `<div class="studio-grid">${pageItems
@@ -1597,8 +1674,9 @@ export function mountWorkspacePage(container, ctx) {
           const runningCls = isRunning ? 'is-running' : '';
           const glowSvg = isRunning ? buildGlowHtml() : '';
           const displayPath = item.output_path || item.source_path || item.path || '';
+          const patchSig = computeRowPatchSig(item);
           return `
-            <div class="studio-grid-card ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
+            <div class="studio-grid-card ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}" data-patch-sig="${escapeHtml(patchSig)}">
               ${glowSvg}
               <div class="gallery-thumb-wrap">
                 <div class="rc-clip-select-wrap">
@@ -1612,7 +1690,7 @@ export function mountWorkspacePage(container, ctx) {
                   />
                 </div>
                 <div class="gallery-thumb-badges">
-                  <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
+                  <span class="status-dot-badge status-dot-badge--${stBadge.tone}" data-ws-status-badge="1">${escapeHtml(stBadge.label)}</span>
                 </div>
                 <div class="gallery-thumb" data-thumb-key="${escapeHtml(itemKey)}" data-item-idx="${idx}">
                   ${getMediaFallbackIcon(item.media_type)}
@@ -1622,7 +1700,7 @@ export function mountWorkspacePage(container, ctx) {
                 <span style="font-size:12px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.filename || '')}">
                   ${escapeHtml(item.filename || '')}
                 </span>
-                <span class="field-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath || '-')}</span>
+                <span class="field-hint" data-ws-path-label="1" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath || '-')}</span>
               </div>
             </div>
           `;
@@ -1643,9 +1721,10 @@ export function mountWorkspacePage(container, ctx) {
           const runningCls = isRunning ? 'is-running' : '';
           const glowSvg = isRunning ? buildGlowHtml() : '';
           const displayPath = item.output_path || item.source_path || item.path || '';
+          const patchSig = computeRowPatchSig(item);
 
           return `
-            <div class="hud-queue-row has-checkbox ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}">
+            <div class="hud-queue-row has-checkbox ${selectedCls} ${checkedCls} ${runningCls}" data-item-idx="${idx}" data-item-key="${escapeHtml(itemKey)}" data-patch-sig="${escapeHtml(patchSig)}">
               ${glowSvg}
               <input
                 type="checkbox"
@@ -1662,10 +1741,10 @@ export function mountWorkspacePage(container, ctx) {
                 <span style="font-size:12.5px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(item.filename || '')}">
                   ${escapeHtml(item.filename || '')}
                 </span>
-                <span class="field-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath || '-')}</span>
+                <span class="field-hint" data-ws-path-label="1" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath || '-')}</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
-                <span class="status-dot-badge status-dot-badge--${stBadge.tone}">${escapeHtml(stBadge.label)}</span>
+                <span class="status-dot-badge status-dot-badge--${stBadge.tone}" data-ws-status-badge="1">${escapeHtml(stBadge.label)}</span>
               </div>
             </div>
           `;
@@ -1673,7 +1752,7 @@ export function mountWorkspacePage(container, ctx) {
         .join('')}</div>`;
     }
 
-    queueHost.querySelectorAll('[data-item-idx]').forEach((rowEl) => {
+    queueHost.querySelectorAll('.hud-queue-row[data-item-idx], .studio-grid-card[data-item-idx]').forEach((rowEl) => {
       const idx = Number(rowEl.dataset.itemIdx);
       const itemKey = rowEl.dataset.itemKey;
       const checkbox = rowEl.querySelector('[data-row-select]');
@@ -1691,12 +1770,14 @@ export function mountWorkspacePage(container, ctx) {
         if (!itemKey) {
           return;
         }
-        const currentChecked = new Set(store.getState().workspace?.checkedIds || []);
+        const curState = store.getState();
+        const latestFiltered = getFilteredRecords(curState);
+        const currentChecked = new Set(curState.workspace?.checkedIds || []);
         if (evt.shiftKey && lastAnchorIdx >= 0) {
           const start = Math.min(lastAnchorIdx, idx);
           const end = Math.max(lastAnchorIdx, idx);
           for (let i = start; i <= end; i += 1) {
-            const target = filtered[i];
+            const target = latestFiltered[i];
             if (target) {
               currentChecked.add(getQueueItemKey(target, i));
             }
@@ -1717,7 +1798,9 @@ export function mountWorkspacePage(container, ctx) {
         if (!itemKey || evt.target?.closest?.('[data-row-select], .rc-clip-select-wrap')) {
           return;
         }
-        const ws = store.getState().workspace || {};
+        const curState = store.getState();
+        const latestFiltered = getFilteredRecords(curState);
+        const ws = curState.workspace || {};
         const currentSelected = new Set(ws.selectedIds || []);
         const currentChecked = new Set(ws.checkedIds || []);
 
@@ -1726,7 +1809,7 @@ export function mountWorkspacePage(container, ctx) {
           if (anchor < 0) {
             const activeKey = ws.selectedIds?.[0];
             anchor = activeKey
-              ? filtered.findIndex((it, i) => getQueueItemKey(it, i) === activeKey)
+              ? latestFiltered.findIndex((it, i) => getQueueItemKey(it, i) === activeKey)
               : -1;
           }
           if (anchor < 0) {
@@ -1735,7 +1818,7 @@ export function mountWorkspacePage(container, ctx) {
           const start = Math.min(anchor, idx);
           const end = Math.max(anchor, idx);
           for (let i = start; i <= end; i += 1) {
-            const target = filtered[i];
+            const target = latestFiltered[i];
             if (target) {
               currentChecked.add(getQueueItemKey(target, i));
             }
@@ -1795,7 +1878,8 @@ export function mountWorkspacePage(container, ctx) {
         if (evt.target?.closest?.('[data-row-select], .rc-clip-select-wrap')) {
           return;
         }
-        const item = filtered[idx];
+        const latestFiltered = getFilteredRecords(store.getState());
+        const item = latestFiltered[idx];
         if (!item) {
           return;
         }

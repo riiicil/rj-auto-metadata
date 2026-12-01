@@ -373,11 +373,12 @@
 
   .csv-preview-table th,
   .csv-preview-table td {
-    padding: 7px 8px;
+    padding: 7px 4px;
     overflow: hidden;
   }
 
   .csv-preview-table th {
+    letter-spacing: 0.03em;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
@@ -394,6 +395,11 @@
     text-align: center;
     padding-left: 6px;
     padding-right: 6px;
+  }
+
+  .csv-preview-table .csv-col-left .custom-select-trigger {
+    justify-content: space-between;
+    text-align: left;
   }
 
   .csv-preview-table .csv-col-center .csv-cell-input {
@@ -643,10 +649,51 @@
     min-width: 0;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 360px;
     gap: 12px;
     padding: 14px 16px;
     overflow: hidden;
+  }
+
+  .platform-card-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .platform-card-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .platform-card-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: inherit;
+    line-height: 1.25;
+  }
+
+  .platform-card-compat {
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    line-height: 1.25;
+  }
+
+  .platform-card-filename {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .platform-card-status {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
   }
 
   .settings-two-col {

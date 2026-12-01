@@ -77,18 +77,18 @@ function getPlatformTableHeaders(platformId) {
 function getPlatformColWidths(platformId) {
   switch (platformId) {
     case 'shutterstock':
-      return ['4%', '12%', '19%', '18%', '15%', '8%', '8%', '8%', '8%'];
+      return ['4%', '10%', '13%', '13%', '12%', '11%', '16%', '13%', '8%'];
     case '123rf':
-      return ['4%', '16%', '29%', '29%', '14%', '8%'];
+      return ['4%', '16%', '31%', '30%', '11%', '8%'];
     case 'vecteezy':
       return ['4%', '14%', '21%', '23%', '20%', '10%', '8%'];
     case 'depositphotos':
       return ['4%', '15%', '29%', '26%', '9%', '9%', '8%'];
     case 'miricanvas':
-      return ['4%', '15%', '23%', '24%', '10%', '16%', '8%'];
+      return ['4%', '15%', '25%', '25%', '10%', '13%', '8%'];
     case 'adobe_stock':
     default:
-      return ['4%', '15%', '23%', '23%', '16%', '11%', '8%'];
+      return ['4%', '15%', '25%', '24%', '13%', '11%', '8%'];
   }
 }
 
@@ -98,7 +98,11 @@ const CSV_LEFT_HEADERS = new Set([
   'title',
   'elementname',
   'description',
-  'keywords'
+  'keywords',
+  'category',
+  'categories',
+  'country',
+  'contenttype'
 ]);
 
 function getCsvColAlignClass(headerLabel) {
@@ -312,9 +316,8 @@ export function mountResultsPage(container, ctx) {
             <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
               <span class="eyebrow-label" style="margin:0;">Platform Preview</span>
               <div id="resCsvPlatformHost" style="width:185px;"></div>
-              <span class="badge tabular-nums" id="resCsvItemCount">0 / 0 compatible</span>
             </div>
-            <span class="field-hint">Inline edits save to SQLite and mark existing CSVs as Needs Re-export</span>
+            <span class="field-hint">Inline edits save to SQLite and mark affected CSVs as Needs Re-export</span>
           </div>
           <div class="res-video-csv-note" id="resVideoCsvNote" hidden>
             ${renderIcon('info')}
@@ -1126,14 +1129,6 @@ export function mountResultsPage(container, ctx) {
       videoNoteEl.hidden = !job || !hasVideoAssets;
     }
 
-    const countPill = container.querySelector('#resCsvItemCount');
-    if (countPill) {
-      countPill.textContent = `${compatibleRows.length} / ${filtered.length} compatible`;
-      countPill.className = `badge tabular-nums ${
-        filtered.length > 0 && compatibleRows.length === 0 ? 'badge--amber' : ''
-      }`.trim();
-    }
-
     const tableKey = [
       job?.id || 'none',
       platformId,
@@ -1260,7 +1255,7 @@ export function mountResultsPage(container, ctx) {
               ${buildFilenameCell(item)}
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(ssDescription)}" ${disabledAttr} /></td>
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td class="csv-col-center csv-select-cell"><div class="csv-inline-select-host" data-csv-select="shutterstock_category" data-item-id="${item.id}"></div></td>
+              <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="shutterstock_category" data-item-id="${item.id}"></div></td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_editorial', meta.shutterstock_editorial)}</td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_mature', meta.shutterstock_mature)}</td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_illustration', meta.shutterstock_illustration)}</td>
@@ -1276,7 +1271,7 @@ export function mountResultsPage(container, ctx) {
               ${buildFilenameCell(item)}
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-              <td class="csv-col-center csv-select-cell"><div class="csv-inline-select-host" data-csv-select="country_123rf" data-item-id="${item.id}"></div></td>
+              <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="country_123rf" data-item-id="${item.id}"></div></td>
               ${buildActionCell(item.id)}
             </tr>
           `;
@@ -1318,7 +1313,7 @@ export function mountResultsPage(container, ctx) {
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
               <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-center csv-toggle-cell">${buildCycleBtn(item.id, 'miricanvas_tier', meta.miricanvas_tier, ['Premium', 'Standard'])}</td>
-              <td class="csv-col-center csv-select-cell"><div class="csv-inline-select-host" data-csv-select="miricanvas_content_type" data-item-id="${item.id}"></div></td>
+              <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="miricanvas_content_type" data-item-id="${item.id}"></div></td>
               ${buildActionCell(item.id)}
             </tr>
           `;
@@ -1330,7 +1325,7 @@ export function mountResultsPage(container, ctx) {
             ${buildFilenameCell(item)}
             <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
             <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
-            <td class="csv-col-center csv-select-cell"><div class="csv-inline-select-host" data-csv-select="adobe_category_id" data-item-id="${item.id}"></div></td>
+            <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="adobe_category_id" data-item-id="${item.id}"></div></td>
             <td class="csv-col-center"><input type="text" class="csv-cell-input" data-csv-meta-key="adobe_releases" data-item-id="${item.id}" value="${escapeHtml(meta.adobe_releases)}" placeholder="Optional" ${disabledAttr} /></td>
             ${buildActionCell(item.id)}
           </tr>
@@ -1584,27 +1579,20 @@ export function mountResultsPage(container, ctx) {
           statusPill = `<span class="badge badge--green tabular-nums">${escapeHtml(formatByteSize(fileStatus.size_bytes))}</span>`;
         }
 
-        const compatSub =
-          job && totalCompleted > 0
-            ? ` · ${compatibleCount}/${totalCompleted} compatible`
-            : '';
+        const compatLine = `${compatibleCount}/${totalCompleted} compatible`;
 
         return `
           <div class="platform-toggle-card ${active ? 'is-active' : ''}" data-platform-card="${plat.id}">
-            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+            <div class="platform-card-left">
               <input type="checkbox" class="rj-checkbox" data-platform-check="${plat.id}" ${active ? 'checked' : ''} />
-              <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
-                <span style="font-size:12px;font-weight:600;color:inherit;">${escapeHtml(plat.label)}</span>
-                <span class="mono tabular-nums" style="font-size:10.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plat.filename)}${escapeHtml(compatSub)}</span>
+              <div class="platform-card-info">
+                <span class="platform-card-name">${escapeHtml(plat.label)}</span>
+                <span class="platform-card-compat tabular-nums">${escapeHtml(compatLine)}</span>
+                <span class="platform-card-filename mono">${escapeHtml(plat.filename)}</span>
               </div>
             </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <div class="platform-card-status">
               ${statusPill}
-              ${
-                fileStatus?.exists && fileStatus?.path
-                  ? `<button type="button" class="btn btn--sm" data-reveal-csv="${escapeHtml(fileStatus.path)}" title="Reveal in folder">${renderIcon('folderOpen')}</button>`
-                  : ''
-              }
             </div>
           </div>
         `;
@@ -1629,23 +1617,13 @@ export function mountResultsPage(container, ctx) {
         };
 
         card.addEventListener('click', (evt) => {
-          if (evt.target.closest('[data-reveal-csv]') || evt.target === checkbox) {
+          if (evt.target === checkbox) {
             return;
           }
           togglePlatform();
         });
         checkbox?.addEventListener('change', () => {
           togglePlatform();
-        });
-      });
-
-      listHost.querySelectorAll('[data-reveal-csv]').forEach((btn) => {
-        btn.addEventListener('click', (evt) => {
-          evt.stopPropagation();
-          const p = btn.dataset.revealCsv;
-          if (p && window.rjMeta?.showItemInFolder) {
-            void window.rjMeta.showItemInFolder(p);
-          }
         });
       });
     }
@@ -1731,11 +1709,7 @@ export function mountResultsPage(container, ctx) {
     }
 
     if (badgesEl) {
-      const parts = [];
-      if (dirtyCount > 0) {
-        parts.push(`<span class="badge badge--amber">${dirtyCount} stale CSV</span>`);
-      }
-      badgesEl.innerHTML = parts.join('');
+      badgesEl.innerHTML = '';
     }
 
     if (actionsEl) {

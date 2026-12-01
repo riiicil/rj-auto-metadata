@@ -133,6 +133,12 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(pagesCss, /\.csv-preview-table\s+\.csv-col-left\s*\{/);
   assert.match(pagesCss, /\.csv-preview-table\s+\.csv-col-center\s*\{/);
   assert.match(pagesCss, /\.csv-preview-table\s+\.csv-checkbox-col\s*\{/);
+  assert.match(pagesCss, /\.csv-preview-table\s+\.csv-col-left\s+\.custom-select-trigger\s*\{[^}]*justify-content:\s*space-between;\s*text-align:\s*left;/s);
+  assert.match(pagesCss, /\.results-csv-layout\s*\{[^}]*minmax\(0,\s*1fr\)\s+360px;/s);
+  assert.match(pagesCss, /\.platform-card-left\s*\{/);
+  assert.match(pagesCss, /\.platform-card-info\s*\{/);
+  assert.match(pagesCss, /\.platform-card-filename\s*\{[^}]*white-space:\s*nowrap;/s);
+  assert.match(pagesCss, /\.platform-card-status\s*\{/);
   assert.match(pagesCss, /\.res-video-csv-note\s*\{/);
   assert.match(pagesCss, /\.csv-filename-stem\s*\{/);
   assert.match(pagesCss, /\.csv-inline-select-host\s*\{/);

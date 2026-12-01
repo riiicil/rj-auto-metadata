@@ -241,11 +241,11 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Sanitize/redact `?token=`, `Bearer`, and `X-Bridge-Token` values inside `redactBridgeLogText()`, `appendDailyDebugLog()`, and `attachBridgeLogging()` in `electron/src/main.ts`, and deduplicate redundant Python stdlib stdout forwarding to `app_debug.log` while keeping genuine tracebacks.
 - [x] Gate: Electron `typecheck` & `build`, `preload_contract.test.mjs`, `pytest tests/backend/` (`163 passed`), and Ruff lint clean + inline docs updated & committed.
 
-#### Sub-Phase 5.34 — `fix(ui): stop Workspace batch flicker and polish Results CSV layout` `[PLANNED]`
-- [ ] Separate structural render vs in-place row patching in `frontend/pages/workspace.js` (`renderQueueStage`) so live `pipeline_step` transitions patch status badges/paths/glow without tearing down thumbnails or resetting `.row-border-glow`.
-- [ ] Clean up Results -> CSV topbar/sidebar/footer (`frontend/pages/results.js`, `frontend/styles/pages.css`: remove `#resCsvItemCount`, `[data-reveal-csv]`, footer `N stale CSV`, update hint copy, widen sidebar to `360px`, and build 3-line non-truncated `.platform-toggle-card` cards).
-- [ ] Left-align and tighten CSV inline dropdown columns (`Category`, `Categories`, `country`, `contentType`) and rebalance `getPlatformColWidths()` so Shutterstock `Editorial`, `Mature content`, and `illustration` headers render unclipped.
-- [ ] Gate: `.\scripts\check.ps1` exits 0 and live isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.34 — `fix(ui): stop Workspace batch flicker and polish Results CSV layout` `[COMPLETE]`
+- [x] Separate structural render vs in-place row patching in `frontend/pages/workspace.js` (`renderQueueStage`) so live `pipeline_step` transitions patch status badges/paths/glow without tearing down thumbnails or resetting `.row-border-glow`.
+- [x] Clean up Results -> CSV topbar/sidebar/footer (`frontend/pages/results.js`, `frontend/styles/pages.css`: remove `#resCsvItemCount`, `[data-reveal-csv]`, footer `N stale CSV`, update hint copy, widen sidebar to `360px`, and build 3-line non-truncated `.platform-toggle-card` cards).
+- [x] Left-align and tighten CSV inline dropdown columns (`Category`, `Categories`, `country`, `contentType`) and rebalance `getPlatformColWidths()` so Shutterstock `Editorial`, `Mature content`, and `illustration` headers render unclipped.
+- [x] Gate: `.\scripts\check.ps1` exits 0 and live isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
 
 #### Sub-Phase 5.35 — `test(ui): expand Addendum 9 suites and verify dev and dist builds` `[PLANNED]`
 - [ ] Expand/audit Addendum 9 backend & frontend test coverage, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
