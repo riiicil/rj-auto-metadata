@@ -324,3 +324,57 @@ test('Addendum 9 contracts: 6-col physical Vecteezy vs 5-col UI, Workspace in-pl
     /\.csv-preview-table\s+\.csv-col-left\s+\.custom-select-trigger\s*\{[^}]*text-align:\s*left;/
   );
 });
+
+test('Addendum 10 contracts: zero user-facing SQLite copy, dynamic SemVer shell, centered toasts, sidebar video note, canonical 560px thumbs, and dirty-only modal diff', () => {
+  const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
+  assert.doesNotMatch(indexHtml, /\(v4\.0\.0\)/i);
+
+  for (const dirName of ['pages', 'components']) {
+    const dirPath = path.join(frontendRoot, dirName);
+    for (const file of walkFiles(dirPath, new Set(['.js']))) {
+      const raw = fs.readFileSync(file, 'utf-8');
+      const withoutComments = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      const rel = path.relative(repoRoot, file);
+      assert.equal(
+        /\bSQLite\b/i.test(withoutComments),
+        false,
+        `User-facing code in ${rel} must not expose internal "SQLite" wording`
+      );
+    }
+  }
+
+  const compCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'components.css'), 'utf-8');
+  assert.match(compCss, /\.toast\s*\{[^}]*align-items:\s*center;/s);
+  assert.match(compCss, /\.toast-icon\s*\{[^}]*display:\s*inline-flex;/s);
+  assert.match(compCss, /\.toast-close\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;/s);
+
+  const resultsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'results.js'), 'utf-8');
+  assert.ok(resultsSrc.includes("return ['4%', '15%', '27%', '25%', '10%', '11%', '8%'];"));
+  assert.match(
+    resultsSrc,
+    /<div class="csv-platform-list" id="resPlatformList"><\/div>\s*<div class="res-video-csv-note" id="resVideoCsvNote"/
+  );
+
+  const thumbLoaderSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'thumbnail_loader.js'), 'utf-8');
+  assert.match(thumbLoaderSrc, /export const CANONICAL_THUMB_SIZE = 560;/);
+  for (const relPath of [
+    ['pages', 'workspace.js'],
+    ['pages', 'results.js'],
+    ['components', 'workspace_preview_modal.js'],
+    ['components', 'item_detail_modal.js']
+  ]) {
+    const src = fs.readFileSync(path.join(frontendRoot, ...relPath), 'utf-8');
+    assert.ok(src.includes('CANONICAL_THUMB_SIZE'), `${relPath.join('/')} must use CANONICAL_THUMB_SIZE`);
+  }
+
+  const modalSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'item_detail_modal.js'), 'utf-8');
+  assert.ok(modalSrc.includes('dirtyFields'));
+  assert.ok(modalSrc.includes('dirtyPlatformMeta'));
+
+  assert.equal(MEDIA_EXTENSIONS.length, 22);
+  assert.ok(MEDIA_EXTENSIONS.includes('.psd'));
+  assert.deepEqual(
+    [...PLATFORM_SUPPORTED_EXTENSIONS.vecteezy].sort(),
+    ['.eps', '.jpeg', '.jpg', '.mov', '.mp4', '.png', '.psd']
+  );
+});

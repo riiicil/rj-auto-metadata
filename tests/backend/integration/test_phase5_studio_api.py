@@ -2017,3 +2017,115 @@ def test_addendum10_persistent_job_logs_api_disk_fallback_cascade_and_thumb_seed
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_addendum10_vecteezy_psd_end_to_end_and_single_item_targeted_dirty_csv(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import struct
+
+    from app.services import pipeline_service
+
+    _isolated_studio_env(monkeypatch, tmp_path)
+    src_dir = tmp_path / "src_539"
+    out_dir = tmp_path / "out_539"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    w, h = 64, 48
+    header = struct.pack(">4sH6sHIIHH", b"8BPS", 1, b"\x00" * 6, 3, h, w, 8, 3)
+    empty_sections = struct.pack(">III", 0, 0, 0)
+    planes = bytes([24] * (w * h)) + bytes([150] * (w * h)) + bytes([140] * (w * h))
+    psd_path = src_dir / "layered_art.psd"
+    psd_path.write_bytes(header + empty_sections + struct.pack(">H", 0) + planes)
+    jpg_path = _make_jpg(src_dir / "photo_pair.jpg", color=(30, 140, 120))
+
+    async def fake_embed(dest_path: Path, *_args, **_kwargs) -> ExifWriteResult:
+        return ExifWriteResult(
+            ok=True,
+            status=ExifStatus.OK,
+            profile="psd_xmp" if dest_path.suffix.lower() == ".psd" else "xmp_iptc",
+            args_count=4,
+        )
+
+    monkeypatch.setattr(pipeline_service, "embed_metadata", fake_embed)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(200, json=_chat_ok("Layered Vector Design"))
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    get_queue_service()._transport = httpx.MockTransport(handler)
+
+    try:
+        headers = {"X-Bridge-Token": get_bridge_token()}
+        with TestClient(app, headers=headers) as tc:
+            tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "gpt-4o",
+                    "api_keys_by_provider": {"OpenAI": ["sk-psd-test-key"]},
+                    "output_dir": str(out_dir),
+                    "auto_export_csv": True,
+                    "csv_export_platforms": ["adobe_stock", "shutterstock", "vecteezy"],
+                },
+            )
+
+            inspect_res = tc.post(
+                "/api/folders/inspect-sources",
+                json={"source_paths": [str(psd_path), str(jpg_path)]},
+            )
+            assert inspect_res.status_code == 200
+            inspected = {row["extension"]: row for row in inspect_res.json()["files"]}
+            assert ".psd" in inspected
+            assert inspected[".psd"]["media_type"] == "image"
+
+            create_res = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(psd_path), str(jpg_path)],
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                },
+            )
+            assert create_res.status_code == 201
+            job_id = create_res.json()["job"]["id"]
+            terminal = _wait_terminal(tc, job_id)
+            assert terminal["status"] == "completed"
+
+            items = tc.get(f"/api/jobs/{job_id}/items").json()["items"]
+            assert len(items) == 2
+            psd_item = next(it for it in items if it["extension"] == ".psd")
+
+            exports_before = {
+                row["platform"]: row for row in tc.get(f"/api/exports/{job_id}").json()["files"]
+            }
+            assert exports_before["vecteezy"]["compatible_count"] == 2
+            assert exports_before["vecteezy"]["exists"] is True
+            assert exports_before["adobe_stock"]["exists"] is True
+            assert exports_before["shutterstock"]["exists"] is True
+            assert exports_before["vecteezy"]["needs_reexport"] is False
+            assert exports_before["adobe_stock"]["needs_reexport"] is False
+            assert exports_before["shutterstock"]["needs_reexport"] is False
+
+            # Single-item sparse PATCH changing ONLY vecteezy_license must leave Adobe & Shutterstock clean
+            patch_res = tc.patch(
+                f"/api/assets/{psd_item['id']}",
+                json={
+                    "platform_meta": {"vecteezy_license": "free"},
+                    "re_embed_exif": False,
+                },
+            )
+            assert patch_res.status_code == 200
+            exports_after = {
+                row["platform"]: row for row in tc.get(f"/api/exports/{job_id}").json()["files"]
+            }
+            assert exports_after["vecteezy"]["needs_reexport"] is True
+            assert exports_after["adobe_stock"]["needs_reexport"] is False
+            assert exports_after["shutterstock"]["needs_reexport"] is False
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

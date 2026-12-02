@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-02*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.38` Complete — Logs Hydration/Dedup, `560px` Canonical UI Thumbs, CSV/Toast Polish & Single-Item Modal `dirtyFields`; `5.39` Remaining)*
+*Current Milestone: Phase 5 Complete (`Sub-Phase 5.39` Complete — Addendum 10 Test Suites, Docs Sync, Clean Packaging Build & Packaged CDP Smoke; `Phase TBD` Deferred)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.38` `[COMPLETE]`, `5.39` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10 Studio UI**: `[COMPLETE]` (`5.1`-`5.39` `[COMPLETE]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.38` `[COMPLETE]`, `5.39` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), and Addendum 10 (`5.36`-`5.39`) |
+| `task/electron-vanilla-ui` | Active (`5.1`-`5.39` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), and Addendum 10 (`5.36`-`5.39`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -149,15 +149,19 @@
   - Added full `.psd` support across `media_prep_service.py` (`IMAGE_EXTENSIONS`, `img.load()` + `PSD_PREP_FAILED`, 16-bit normalization), `exif_service.py` (`psd_xmp` profile, `8BPS` magic header check, `-m` retry, `docs/references/exiftool_format_matrix.md`), `validators.js` (`22` `MEDIA_EXTENSIONS`), and `electron/src/main.ts` (`DEFAULT_MEDIA_EXTENSIONS` + `ALLOWED_OPEN_FILE_EXTENSIONS`).
   - Added `scripts/sync_version.py` (`semver_to_pep440()`, `--check` integrated into `scripts/check.ps1` & `scripts/build.ps1`), dynamic runtime version resolution (`backend/app/core/config.py:resolve_app_version()`, `electron/src/main.ts` `RJ_APP_VERSION` env injection, `frontend/index.html` + `frontend/state.js` + `frontend/app.js`), and updated `docs/GIT_POLICY.md` Section 7.B.
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `46` frontend `node --test`, `168` backend `pytest`, Ruff lint, git hygiene clean).
-- **Sub-Phase 5.38 *(this commit)***:
+- **Sub-Phase 5.38 (`2fa3038`)**:
   - Added `getLogs()` and `getJobLogs()` in `frontend/services/api_bridge.js`, `mergeLogs()` + chronological deduplication across DB hydration and live WebSocket `log`/`connected` events in `frontend/state.js`, and async hydration on mount / `#logsJobSelectHost` changes in `frontend/pages/logs.js` (with empty-state copy `'No logs match the active filters yet.'`).
   - Exported `CANONICAL_THUMB_SIZE = 560` in `frontend/services/thumbnail_loader.js` and standardized thumbnail requests across `frontend/pages/workspace.js`, `frontend/pages/results.js`, `frontend/components/workspace_preview_modal.js`, and `frontend/components/item_detail_modal.js` to share backend `cache/thumbs/` canonical master entries.
   - Tuned Depositphotos colgroup widths (`['4%', '15%', '27%', '25%', '10%', '11%', '8%']`), relocated `#resVideoCsvNote` into `<aside class="card">` between `#resPlatformList` and `#resSelectedPlatSummary`, removed user-facing `"SQLite"` copy across `frontend/pages/results.js` and `frontend/pages/settings.js`, and centered `.toast` icon/text/close button styling in `frontend/components/toast.js` + `frontend/styles/components.css`.
   - Upgraded `openItemDetailModal()` in `frontend/components/item_detail_modal.js` with `dirtyFields` + `dirtyPlatformMeta` tracking so autosave and `re_embed_exif` PATCH requests send only modified fields and roll back dirty markers cleanly on failure.
   - Expanded `tests/frontend/pages_and_controls.test.mjs`, passed `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`: `47` frontend `node --test`, `168` backend `pytest`, Ruff & Electron `tsc` clean), and live isolated dev CDP smoke (`[CDP_SMOKE_538_OK]`, `0` errors).
+- **Sub-Phase 5.39 *(this commit)***:
+  - Expanded Addendum 10 regression suites across `tests/frontend/ui_contracts_and_lint.test.mjs` (zero user-facing `"SQLite"` copy, dynamic SemVer shell, centered toasts, sidebar `#resVideoCsvNote`, `CANONICAL_THUMB_SIZE = 560`, `dirtyFields`, Vecteezy 7 formats + `.psd`), `tests/frontend/state_and_bridge.test.mjs` (`ApiBridge.getLogs`/`getJobLogs`, `AppStore.mergeLogs` chronological dedup, `ThumbnailLoader` `560px` default), and `tests/backend/integration/test_phase5_studio_api.py` (`.psd` `/inspect-sources` + Vecteezy export + single-item `vecteezy_license` PATCH leaving `adobe_stock` and `shutterstock` clean).
+  - Synchronized `DESIGN.md` and `docs/{ARCHITECTURE,ROADMAP,CURRENT_STATE,HANDOFF,agent-logs/2026-12-02}.md` (`Phase 5` `[COMPLETE]`, `Phase TBD` `[DEFERRED]`).
+  - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, Electron `tsc` + build, `49` frontend `node --test`, `169` backend `pytest`, Ruff clean), ran `.\scripts\build.ps1 -Clean` cleanly (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via isolated Chromium CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` console/runtime/CSP errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute `Sub-Phase 5.39`: expand Addendum 10 test suites across backend/frontend, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `.\scripts\check.ps1` and `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check (`--dist`).
+- Await owner review/merge of `task/electron-vanilla-ui` into `dev`, or explicit instruction to initiate deferred `Phase TBD` (`4.0.0` release prep).

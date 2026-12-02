@@ -6,24 +6,24 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.1`-`5.38` `[COMPLETE]`, `5.39` `[PLANNED]`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 Complete (`Sub-Phase 5.1`-`5.39` `[COMPLETE]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `fix(ui): hydrate Logs history, clean toasts, and guard modal diffs` (`dcbf354` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.38` commit
-- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `47` frontend `node --test`, `168` backend `pytest`, Ruff lint, git hygiene clean) + dev CDP (`[CDP_SMOKE_538_OK]`, `0` errors)
+- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 10 suites and verify dev and dist builds` (`2fa3038` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.39` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `49` frontend `node --test`, `169` backend `pytest`, Ruff lint, git hygiene clean) + `.\scripts\build.ps1 -Clean` + packaged CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Addendum 10 (`Sub-Phase 5.36`–`5.38`) is complete on `task/electron-vanilla-ui`:
-- Logs view (`#/logs`) hydrates persisted history via `GET /api/logs` on mount and job selection changes while deduplicating live WebSocket log events; UI thumbnail loaders (`workspace.js`, `results.js`, `workspace_preview_modal.js`, `item_detail_modal.js`) share `CANONICAL_THUMB_SIZE = 560`; Depositphotos `EDITORIAL` renders unclipped; `#resVideoCsvNote` lives in the `Export Platforms` sidebar; user-facing `"SQLite"` strings are removed; `.toast` layout is vertically centered; and `openItemDetailModal()` tracks `dirtyFields` / `dirtyPlatformMeta` so edits only mark affected CSV platforms as `Needs Re-export`.
+Addendum 10 (`Sub-Phase 5.36`–`5.39`) and all of Phase 5 are complete on `task/electron-vanilla-ui`:
+- Persistent SQLite `job_logs` + disk fallback, `cache/thumbs/` canonical `560px` thumbnail cache + Ghostscript/resvg/pipeline seeding, Vecteezy 7-format `.psd` prep/ExifTool/export support, single-source SemVer manifest sync (`scripts/sync_version.py`), frontend Logs hydration + WS deduplication, Depositphotos unclipped `Editorial` header, sidebar `#resVideoCsvNote`, clean user-facing copy, centered `.toast` alerts, and Single-Item modal `dirtyFields` diff guard are implemented, tested (`49` frontend, `169` pytest), built cleanly, and verified via both dev (`[CDP_SMOKE_538_OK]`) and packaged (`[CDP_SMOKE_538_DIST_OK]`) Chromium CDP runs.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. Execute **Sub-Phase 5.39**: Expand Addendum 10 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check (`--dist`).
+1. Await owner review/merge of `task/electron-vanilla-ui` into `dev`, or explicit instruction to begin deferred **Phase TBD** (`chore(release)` `4.0.0` release prep).
 
 ---
 
@@ -40,7 +40,7 @@ Addendum 10 (`Sub-Phase 5.36`–`5.38`) is complete on `task/electron-vanilla-ui
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `47` frontend tests, `168` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc`, `49` frontend tests, `169` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -51,7 +51,8 @@ Addendum 10 (`Sub-Phase 5.36`–`5.38`) is complete on `task/electron-vanilla-ui
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 58 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.38`: Hydrated Logs history from `/api/logs` w/ WS dedup, standardized UI thumbnails to `CANONICAL_THUMB_SIZE = 560`, widened Depositphotos `EDITORIAL` header, moved `#resVideoCsvNote` into `Export Platforms` sidebar, removed `"SQLite"` user-facing copy, centered `.toast` icon/close geometry, and added Single-Item modal `dirtyFields` diff guard (`47` frontend, `168` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_538_OK]`) | Sub-Phase `5.39`: Expand Addendum 10 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
+| 59 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.39`: Expanded Addendum 10 frontend/backend regression suites (`49` frontend `node --test`, `169` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 58 | 2026-12-02 | `task/electron-vanilla-ui` | `2fa3038` | Sub-Phase `5.38`: Hydrated Logs history from `/api/logs` w/ WS dedup, standardized UI thumbnails to `CANONICAL_THUMB_SIZE = 560`, widened Depositphotos `EDITORIAL` header, moved `#resVideoCsvNote` into `Export Platforms` sidebar, removed `"SQLite"` user-facing copy, centered `.toast` icon/close geometry, and added Single-Item modal `dirtyFields` diff guard (`47` frontend, `168` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_538_OK]`) | Sub-Phase `5.39`: Expand Addendum 10 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
 | 57 | 2026-12-02 | `task/electron-vanilla-ui` | `dcbf354` | Sub-Phase `5.37`: Updated Vecteezy compatible extensions to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` with full `.psd` prep/thumbnail/`psd_xmp` EXIF/`8BPS` check/picker support, and unified single-source SemVer from root `package.json` via `scripts/sync_version.py` & dynamic runtime reads (`check.ps1` `[CHECK_OK]`: `46` frontend, `168` pytest, Ruff clean) | Sub-Phase `5.38`: Logs hydration, `560px` UI thumbs, CSV/toast polish & modal `dirtyFields` |
 | 56 | 2026-12-02 | `task/electron-vanilla-ui` | `8685d94` | Sub-Phase `5.36`: Added `JobLog` SQLite persistence (`job_logs` + `ON DELETE CASCADE`), non-blocking log queue writer, `GET /api/logs` + `GET /api/jobs/{id}/logs` w/ legacy disk fallback, persistent `cache/thumbs/` canonical `560px` JPEG cache w/ LRU eviction, fast direct-JPEG Ghostscript args, bounded `resvg_py` SVG scaling, and pipeline cache seeding (`165` pytest, Ruff clean) | Sub-Phase `5.37`: Vecteezy 7-format `.psd` pipeline/EXIF & single-source SemVer sync |
 | 55 | 2026-12-02 | `task/electron-vanilla-ui` | `ee6720e` | Sub-Phase `5.35`: Expanded Addendum 9 frontend contract/table assertions (`46` frontend `node --test`, `163` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_535_DIST_OK]`, `0` errors, `0` raw tokens in `app_debug.log`) | Sub-Phase `5.36`: Persistent `job_logs` & canonical `560px` disk thumbnail cache |

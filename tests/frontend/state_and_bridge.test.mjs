@@ -4,7 +4,7 @@ import { installDomGlobals } from './_dom_shim.mjs';
 import { ApiBridge, BridgeApiError } from '../../frontend/services/api_bridge.js';
 import { BridgeWsClient } from '../../frontend/services/ws_client.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
-import { ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
+import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { AppStore, UI_SESSION_STORAGE_KEY } from '../../frontend/state.js';
 import { refreshBootstrapData } from '../../frontend/app.js';
 import { paginateItems } from '../../frontend/components/pagination.js';
@@ -579,4 +579,119 @@ test('AppStore persists UI session prefs and refreshBootstrapData restores lastD
   store3.clearWorkspaceQueue();
   assert.equal(store3.getState().workspace.lastDisplayedJobId, null);
   assert.deepEqual(store3.getState().workspace.sourcePaths, []);
+});
+
+test('Addendum 10: ApiBridge logs endpoints, AppStore.mergeLogs chronological dedup, and ThumbnailLoader 560px canonical default', async () => {
+  const calls = [];
+  const bridge = new ApiBridge({
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8777',
+      getBridgeToken: async () => 'tok-logs-539'
+    }),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      if (url.includes('/thumbnail')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'image/jpeg']]),
+          blob: async () => ({ size: 64, type: 'image/jpeg' })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({ logs: [], total: 0, source: 'sqlite' })
+      };
+    }
+  });
+
+  await bridge.getLogs({ job_id: 12, limit: 250 });
+  assert.equal(calls[0].url, 'http://127.0.0.1:8777/api/logs?job_id=12&limit=250');
+  assert.equal(calls[0].init.headers['X-Bridge-Token'], 'tok-logs-539');
+
+  await bridge.getJobLogs(12, { limit: 100 });
+  assert.equal(calls[1].url, 'http://127.0.0.1:8777/api/jobs/12/logs?limit=100');
+  assert.equal(calls[1].init.headers['X-Bridge-Token'], 'tok-logs-539');
+
+  const store = new AppStore();
+  store.applyWsEvent({
+    type: 'log',
+    timestamp: '2026-12-02 10:00:05.000',
+    level: 'SUCCESS',
+    job_id: 'uid-12',
+    db_job_id: 12,
+    message: 'Done item'
+  });
+  store.mergeLogs([
+    {
+      id: 1,
+      timestamp: '2026-12-02 10:00:01.000',
+      level: 'INFO',
+      job_id: 'uid-12',
+      db_job_id: 12,
+      message: 'Start item'
+    },
+    {
+      id: 2,
+      timestamp: '2026-12-02 10:00:05.000',
+      level: 'SUCCESS',
+      job_id: 'uid-12',
+      db_job_id: 12,
+      message: 'Done item'
+    }
+  ]);
+  store.applyWsEvent({
+    type: 'connected',
+    recent_events: [
+      {
+        type: 'log',
+        id: 2,
+        timestamp: '2026-12-02 10:00:05.000',
+        level: 'SUCCESS',
+        job_id: 'uid-12',
+        db_job_id: 12,
+        message: 'Done item'
+      },
+      {
+        type: 'log',
+        timestamp: '2026-12-02 10:00:09.000',
+        level: 'INFO',
+        job_id: 'uid-12',
+        db_job_id: 12,
+        message: 'Tail event'
+      }
+    ]
+  });
+  const logs = store.getState().logs;
+  assert.equal(logs.length, 3);
+  assert.deepEqual(
+    logs.map((l) => l.message),
+    ['Start item', 'Done item', 'Tail event']
+  );
+
+  const origCreateObjUrl = globalThis.URL?.createObjectURL;
+  const origRevokeObjUrl = globalThis.URL?.revokeObjectURL;
+  globalThis.URL.createObjectURL = () => 'blob:mock-560';
+  globalThis.URL.revokeObjectURL = () => {};
+  try {
+    const thumbCalls = [];
+    const loader = new ThumbnailLoader({
+      api: {
+        fetchThumbnailBlob: async (endpoint, query) => {
+          thumbCalls.push({ endpoint, query });
+          return { size: 64, type: 'image/jpeg' };
+        }
+      }
+    });
+    assert.equal(CANONICAL_THUMB_SIZE, 560);
+    await loader.loadAsset(99);
+    await loader.loadSource('C:\\Media\\layered.psd');
+    assert.equal(thumbCalls[0].query.size, 560);
+    assert.equal(thumbCalls[1].query.size, 560);
+  } finally {
+    globalThis.URL.createObjectURL = origCreateObjUrl;
+    globalThis.URL.revokeObjectURL = origRevokeObjUrl;
+  }
 });
