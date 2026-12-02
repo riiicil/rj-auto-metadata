@@ -441,6 +441,49 @@ def strip_external_svg_references(svg_text: str) -> tuple[str, list[str]]:
     return cleaned, blocked
 
 
+_SVG_TAG_RE = re.compile(r"<svg\b([^>]*)>", re.IGNORECASE)
+_SVG_VIEWBOX_RE = re.compile(
+    r"""\bviewBox\s*=\s*["']\s*[+-]?(?:\d+\.?\d*|\.\d+)\s+[+-]?(?:\d+\.?\d*|\.\d+)\s+([+-]?(?:\d+\.?\d*|\.\d+))\s+([+-]?(?:\d+\.?\d*|\.\d+))\s*["']""",
+    re.IGNORECASE,
+)
+_SVG_WIDTH_ATTR_RE = re.compile(
+    r"""\bwidth\s*=\s*["']\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:px)?\s*["']""",
+    re.IGNORECASE,
+)
+_SVG_HEIGHT_ATTR_RE = re.compile(
+    r"""\bheight\s*=\s*["']\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:px)?\s*["']""",
+    re.IGNORECASE,
+)
+
+
+def _parse_svg_dimensions(svg_text: str) -> tuple[float, float] | None:
+    """Extract positive pixel/user-unit (width, height) from <svg> width/height or viewBox."""
+    match = _SVG_TAG_RE.search(svg_text or "")
+    if not match:
+        return None
+    attrs = match.group(1) or ""
+    w_m = _SVG_WIDTH_ATTR_RE.search(attrs)
+    h_m = _SVG_HEIGHT_ATTR_RE.search(attrs)
+    if w_m and h_m:
+        try:
+            w = float(w_m.group(1))
+            h = float(h_m.group(1))
+            if w > 0.0 and h > 0.0:
+                return w, h
+        except ValueError:
+            pass
+    vb_m = _SVG_VIEWBOX_RE.search(attrs)
+    if vb_m:
+        try:
+            w = float(vb_m.group(1))
+            h = float(vb_m.group(2))
+            if w > 0.0 and h > 0.0:
+                return w, h
+        except ValueError:
+            pass
+    return None
+
+
 def rasterize_svg_to_vision_jpg(
     svg_path: Path | str,
     dest_path: Path | str,
@@ -458,12 +501,23 @@ def rasterize_svg_to_vision_jpg(
         raise MediaPrepError(f"SVG file is empty: {src.name}", code="SVG_RASTER_FAILED")
 
     sanitized_svg, blocked_uris = strip_external_svg_references(raw_svg)
+    safe_edge = max(64, int(max_edge_px))
+    render_kwargs: dict[str, Any] = {
+        "svg_string": sanitized_svg,
+        "background": "#ffffff",
+        "resources_dir": None,
+    }
+    dims = _parse_svg_dimensions(sanitized_svg)
+    if dims is not None:
+        svg_w, svg_h = dims
+        if max(svg_w, svg_h) > float(safe_edge):
+            if svg_w >= svg_h:
+                render_kwargs["width"] = safe_edge
+            else:
+                render_kwargs["height"] = safe_edge
+
     try:
-        png_bytes = resvg_py.svg_to_bytes(
-            svg_string=sanitized_svg,
-            background="#ffffff",
-            resources_dir=None,
-        )
+        png_bytes = resvg_py.svg_to_bytes(**render_kwargs)
     except (ValueError, RuntimeError, OSError) as exc:
         raise MediaPrepError(
             f"Failed to rasterize SVG '{src.name}': {exc}",
@@ -476,7 +530,7 @@ def rasterize_svg_to_vision_jpg(
             out_path = _save_pil_for_vision(
                 img,
                 dest,
-                max_edge_px=max_edge_px,
+                max_edge_px=safe_edge,
                 jpeg_quality=jpeg_quality,
             )
     except (OSError, ValueError) as exc:
@@ -503,6 +557,31 @@ def build_ghostscript_args(gs_exe: str, source_path: Path | str, raw_png_path: P
         "-dGraphicsAlphaBits=4",
         "-dTextAlphaBits=4",
         f"-sOutputFile={Path(raw_png_path)}",
+        "--",
+        str(src.resolve()),
+    ]
+
+
+def build_ghostscript_thumbnail_args(
+    gs_exe: str,
+    source_path: Path | str,
+    dest_jpg_path: Path | str,
+) -> list[str]:
+    """Build fast direct-to-JPEG Ghostscript args enforcing ``-dSAFER`` and ``--``."""
+    src = Path(source_path)
+    crop_flag = "-dEPSCrop" if src.suffix.lower() == ".eps" else "-dUseCropBox"
+    return [
+        gs_exe,
+        "-dSAFER",
+        "-dBATCH",
+        "-dNOPAUSE",
+        "-sDEVICE=jpeg",
+        "-dJPEGQ=80",
+        crop_flag,
+        "-r96",
+        "-dGraphicsAlphaBits=2",
+        "-dTextAlphaBits=2",
+        f"-sOutputFile={Path(dest_jpg_path)}",
         "--",
         str(src.resolve()),
     ]
@@ -565,6 +644,80 @@ async def rasterize_eps_ai_to_vision_jpg(
             )
         finally:
             raw_png.unlink(missing_ok=True)
+
+
+async def rasterize_eps_ai_to_thumbnail_jpg(
+    source_path: Path | str,
+    dest_path: Path | str,
+    *,
+    work_dir: Path,
+    max_edge_px: int = 560,
+    jpeg_quality: int = 80,
+    ghostscript_path: str | None = None,
+    timeout_seconds: float = 20.0,
+    cancel_event: asyncio.Event | None = None,
+) -> Path:
+    """Rasterize ``.eps`` or ``.ai`` via fast direct-JPEG Ghostscript for thumbnail caching."""
+    src = Path(source_path)
+    if not src.is_file():
+        raise MediaPrepError(f"Source vector file not found: {src}", code="SOURCE_NOT_FOUND")
+
+    gs_exe = (ghostscript_path or get_tool_path("ghostscript") or "").strip()
+    if not gs_exe:
+        raise MediaPrepError(
+            "Ghostscript executable not found. Download Ghostscript in Settings -> Dependencies.",
+            code="GHOSTSCRIPT_NOT_FOUND",
+        )
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    raw_jpg = work_dir / f"{uuid.uuid4().hex}_gs_thumb.jpg"
+    dest = Path(dest_path)
+    cmd = build_ghostscript_thumbnail_args(gs_exe, src, raw_jpg)
+
+    async with get_heavy_subprocess_semaphore():
+        try:
+            rc, _stdout, stderr = await _run_bounded_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                timeout_code="GHOSTSCRIPT_TIMEOUT",
+                error_code="GHOSTSCRIPT_FAILED",
+                label=f"Ghostscript Thumbnail ({src.name})",
+            )
+            if rc != 0:
+                err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                raise MediaPrepError(
+                    f"Ghostscript failed (code {rc}) for '{src.name}': {err_msg}",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+            if not raw_jpg.is_file() or raw_jpg.stat().st_size == 0:
+                raise MediaPrepError(
+                    f"Ghostscript completed without producing output for '{src.name}'.",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+
+            def _finalize_thumb() -> Path:
+                safe_edge = max(64, int(max_edge_px))
+                use_direct = False
+                with Image.open(raw_jpg) as img:
+                    if max(img.size) <= safe_edge and img.mode == "RGB":
+                        use_direct = True
+                    else:
+                        return _save_pil_for_vision(
+                            img,
+                            dest,
+                            max_edge_px=safe_edge,
+                            jpeg_quality=jpeg_quality,
+                        )
+                if use_direct:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(raw_jpg, dest)
+                    return dest
+                return dest
+
+            return await asyncio.to_thread(_finalize_thumb)
+        finally:
+            raw_jpg.unlink(missing_ok=True)
 
 
 def compute_sample_timestamps(

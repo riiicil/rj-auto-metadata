@@ -20,16 +20,20 @@ from app.core.config import get_settings, reset_settings_cache
 from app.core.logger import (
     clear_event_history,
     clear_job_log_cache,
+    emit_log,
     emit_system_log,
+    flush_db_log_queue,
     get_recent_events,
 )
 from app.core.security import get_bridge_token
 from app.db.database import get_engine, init_db, reset_engine
-from app.db.models import ItemStatus, Job, JobItem, JobStatus
+from app.db.models import ItemStatus, Job, JobItem, JobLog, JobStatus
 from app.main import app
 from app.services.csv_service import DEFAULT_CSV_SUBDIR, PLATFORM_FILENAMES, check_csv_files_locked
 from app.services.exif_service import ExifStatus, ExifWriteResult
+from app.services.media_prep_service import cleanup_stale_temp_dirs
 from app.services.queue_service import get_queue_service, reset_queue_service
+from app.services.thumbnail_service import get_or_create_thumbnail
 
 if os.name == "nt":
     import msvcrt
@@ -1830,6 +1834,185 @@ def test_addendum9_targeted_per_platform_csv_dirty_tracking_and_vecteezy_id(
                 == 200
             )
             assert dirty_set() == {"adobe_stock", "vecteezy", "miricanvas"}
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_addendum10_persistent_job_logs_api_disk_fallback_cascade_and_thumb_seeding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from datetime import datetime
+
+    from sqlmodel import select
+
+    from app.services import pipeline_service
+
+    data_dir = _isolated_studio_env(monkeypatch, tmp_path)
+    src_dir = tmp_path / "src_536"
+    out_dir = tmp_path / "out_536"
+    img_path = _make_jpg(src_dir / "studio_asset.jpg", color=(15, 160, 145))
+
+    async def fake_embed(dest_path: Path, *_args, **_kwargs) -> ExifWriteResult:
+        # Simulate ExifTool appending bytes so destination mtime/size differ from source_path.
+        with dest_path.open("ab") as fh:
+            fh.write(b"\x00EXIF_TAG_BYTES")
+        return ExifWriteResult(
+            ok=True,
+            status=ExifStatus.OK,
+            profile="xmp_iptc",
+            args_count=6,
+        )
+
+    monkeypatch.setattr(pipeline_service, "embed_metadata", fake_embed)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(200, json=_chat_ok("Persistent Studio Log Asset"))
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    get_queue_service()._transport = httpx.MockTransport(handler)
+
+    try:
+        headers = {"X-Bridge-Token": get_bridge_token()}
+        with TestClient(app) as anon_tc:
+            assert anon_tc.get("/api/logs").status_code == 401
+
+        with TestClient(app, headers=headers) as tc:
+            save_res = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "gpt-4o",
+                    "api_keys_by_provider": {"OpenAI": ["sk-secret-key-9876543210"]},
+                    "output_dir": str(out_dir),
+                    "auto_export_csv": False,
+                },
+            )
+            assert save_res.status_code == 200
+
+            create_res = tc.post(
+                "/api/jobs",
+                json={
+                    "source_paths": [str(img_path)],
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                },
+            )
+            assert create_res.status_code == 201
+            job_id = create_res.json()["job"]["id"]
+            terminal = _wait_terminal(tc, job_id)
+            assert terminal["status"] == "completed"
+
+            # Persisted SQLite job_logs must be served via GET /api/logs and GET /api/jobs/{id}/logs
+            logs_res = tc.get("/api/logs", params={"job_id": job_id})
+            assert logs_res.status_code == 200
+            logs_body = logs_res.json()
+            assert logs_body["source"] == "sqlite"
+            assert logs_body["total"] >= 3
+            assert all(entry["db_job_id"] == job_id for entry in logs_body["logs"])
+            assert "Started job #" in logs_body["logs"][0]["message"]
+            assert any("Completed 'studio_asset.jpg'" in e["message"] for e in logs_body["logs"])
+            assert all("sk-secret-key-9876543210" not in e["message"] for e in logs_body["logs"])
+
+            job_logs_res = tc.get(f"/api/jobs/{job_id}/logs", headers=headers)
+            assert job_logs_res.status_code == 200
+            assert job_logs_res.json()["logs"] == logs_body["logs"]
+            assert tc.get("/api/jobs/999999/logs", headers=headers).status_code == 404
+
+            # Verify seeded persistent thumbnail cache exists under cache/thumbs and survives temp cleanup
+            items = tc.get(f"/api/jobs/{job_id}/items", headers=headers).json()["items"]
+            assert len(items) == 1
+            out_file = Path(items[0]["output_path"])
+            assert out_file.is_file()
+            thumbs_dir = (data_dir / "cache" / "thumbs").resolve()
+            cached_jpgs = list(thumbs_dir.glob("*.jpg"))
+            assert len(cached_jpgs) >= 2
+            assert cleanup_stale_temp_dirs() >= 0
+            assert all(p.is_file() for p in cached_jpgs)
+
+            # Both source and output thumbnails hit canonical 560px disk cache cleanly
+            thumb_get = tc.get(
+                f"/api/assets/{items[0]['id']}/thumbnail",
+                headers=headers,
+                params={"size": 180},
+            )
+            assert thumb_get.status_code == 200
+            assert len(thumb_get.content) > 100
+
+            # Seed a legacy pre-job_logs job with only a date-foldered disk log file
+            legacy_uid = "legacy99-1111-2222-3333-444455556666"
+            with Session(get_engine()) as session:
+                legacy_job = Job(
+                    job_uid=legacy_uid,
+                    label="Legacy Batch",
+                    input_dir=str(src_dir),
+                    output_dir=str(out_dir),
+                    provider="OpenAI",
+                    model="gpt-4o",
+                    status=JobStatus.COMPLETED,
+                    total_items=1,
+                    completed_items=1,
+                )
+                session.add(legacy_job)
+                session.commit()
+                session.refresh(legacy_job)
+                legacy_job_id = legacy_job.id
+            assert legacy_job_id is not None
+
+            legacy_day_dir = data_dir / "logs" / "2026-11-30"
+            legacy_day_dir.mkdir(parents=True, exist_ok=True)
+            legacy_log_file = legacy_day_dir / "legacy_batch_legacy99.log"
+            legacy_log_file.write_text(
+                "[2026-11-30 10:00:00.125] [INFO] Legacy job started with Authorization: Bearer topsecret-tok\n"
+                "[2026-11-30 10:00:02.500] [SUCCESS] Legacy asset finished\n",
+                encoding="utf-8",
+            )
+
+            legacy_res = tc.get(f"/api/jobs/{legacy_job_id}/logs", headers=headers)
+            assert legacy_res.status_code == 200
+            legacy_body = legacy_res.json()
+            assert legacy_body["source"] == "disk"
+            assert legacy_body["total"] == 2
+            assert "topsecret-tok" not in legacy_body["logs"][0]["message"]
+            assert legacy_body["logs"][1]["level"] == "SUCCESS"
+
+            # All Jobs query merges SQLite + disk fallback cleanly in mixed mode
+            all_res = tc.get("/api/logs", headers=headers)
+            assert all_res.status_code == 200
+            assert all_res.json()["source"] == "mixed"
+            assert any(e["db_job_id"] == legacy_job_id for e in all_res.json()["logs"])
+            assert any(e["db_job_id"] == job_id for e in all_res.json()["logs"])
+
+            # Simulate restart by flushing/clearing in-memory log buffers and re-querying /api/logs
+            clear_event_history()
+            emit_log(
+                legacy_uid,
+                "Post-legacy SQLite row",
+                level="INFO",
+                dt=datetime(2026, 12, 2, 12, 0, 0),
+                db_job_id=legacy_job_id,
+            )
+            flush_db_log_queue()
+            after_emit = tc.get(f"/api/jobs/{legacy_job_id}/logs", headers=headers)
+            assert after_emit.status_code == 200
+            assert after_emit.json()["source"] == "sqlite"
+
+            # Deleting a job cascades ON DELETE CASCADE to job_logs
+            del_res = tc.delete(f"/api/jobs/{job_id}", headers=headers)
+            assert del_res.status_code == 200
+            with Session(get_engine()) as session:
+                remaining_logs = session.exec(
+                    select(JobLog).where(JobLog.job_id == job_id)
+                ).all()
+                assert remaining_logs == []
+
+            # Helper smoke check for unused imports / canonical thumb reuse
+            import asyncio
+
+            assert asyncio.run(get_or_create_thumbnail(out_file, max_size=560)).parent == thumbs_dir
     finally:
         reset_queue_service()
         reset_engine()

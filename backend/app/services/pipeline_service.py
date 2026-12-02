@@ -36,6 +36,7 @@ from app.services.media_prep_service import (
     classify_media_type,
     prepare_media,
 )
+from app.services.thumbnail_service import seed_thumbnail_from_preview
 
 SAFE_EXIF_STATUSES_FOR_CLEANUP: frozenset[str] = frozenset(
     {
@@ -409,6 +410,7 @@ async def process_single_asset(
 
     item_scratch = job_work_dir / f"item_{uuid.uuid4().hex[:10]}"
     item_scratch.mkdir(parents=True, exist_ok=True)
+    seeded_thumb_path: Path | None = None
 
     try:
         if on_step is not None:
@@ -439,6 +441,15 @@ async def process_single_asset(
                 error_message=str(exc),
                 is_fatal=False,
             )
+
+        if prepared.vision_paths:
+            sample_preview = prepared.vision_paths[len(prepared.vision_paths) // 2]
+            with contextlib.suppress(Exception):
+                seeded_thumb_path = await asyncio.to_thread(
+                    seed_thumbnail_from_preview,
+                    src,
+                    sample_preview,
+                )
 
         if force_cancel_event.is_set():
             return PipelineItemResult(
@@ -650,6 +661,10 @@ async def process_single_asset(
             error_code="CANCELLED",
             error_message=exif_res.error or "ExifTool embedding cancelled.",
         )
+
+    if seeded_thumb_path is not None and seeded_thumb_path.is_file() and dest_path.is_file():
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(seed_thumbnail_from_preview, dest_path, seeded_thumb_path)
 
     exif_warning_code = None if exif_res.ok else exif_res.status.value
     exif_warning_msg = None if exif_res.ok else (exif_res.error or exif_res.stderr or None)

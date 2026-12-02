@@ -722,3 +722,25 @@ class ExportFilesStatusResponse(BaseModel):
     job_id: int
     output_dir: str
     files: list[ExportFileStatusOut] = Field(default_factory=list)
+
+
+class JobLogEntryOut(BaseModel):
+    """Serialized historical or live job execution log entry."""
+
+    id: int | None = None
+    job_id: str = ""
+    db_job_id: int | None = None
+    level: str = "INFO"
+    timestamp: str = ""
+    created_at: UTCDateTimeOut | None = None
+    message: str = ""
+    source: Literal["sqlite", "disk"] = "sqlite"
+
+
+class JobLogsResponse(BaseModel):
+    """Chronological job log entries returned by GET /api/logs and GET /api/jobs/{id}/logs."""
+
+    logs: list[JobLogEntryOut] = Field(default_factory=list)
+    total: int = 0
+    job_id: int | None = None
+    source: Literal["sqlite", "disk", "mixed", "empty"] = "empty"

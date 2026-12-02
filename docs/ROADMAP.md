@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), and Addendum 9 (`5.33`-`5.35`) | `[COMPLETE]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), and Addendum 10 (`5.36`-`5.39`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -250,6 +250,20 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 #### Sub-Phase 5.35 — `test(ui): expand Addendum 9 suites and verify dev and dist builds` `[COMPLETE]`
 - [x] Expand/audit Addendum 9 backend & frontend test coverage, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
 - [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors and zero unredacted tokens in `app_debug.log` + inline docs updated & committed.
+
+#### Sub-Phase 5.36 — `feat(backend): persist job_logs in SQLite and optimize disk thumbnails` `[COMPLETE]`
+- [x] Add `JobLog` (`job_logs` table w/ `ON DELETE CASCADE`), non-blocking queue writer + `flush_db_log_queue()` in `logger.py`, and authenticated `GET /api/logs` + `GET /api/jobs/{job_id}/logs` endpoints with chronological ordering and legacy disk `.log` fallback.
+- [x] Move thumbnail storage to persistent `%LOCALAPPDATA%\.rjautometadata\cache\thumbs\` (`cache_dir / "thumbs"`, immune to `cleanup_stale_temp_dirs()`), standardize onto canonical `560px` master JPEGs with bounded LRU disk eviction, add fast direct-JPEG Ghostscript thumbnail args, add dimension-bounded `resvg_py` SVG scaling, and seed thumbnail cache from batch vision prep + post-EXIF output.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`165 passed`) + Ruff clean + inline docs updated & committed.
+
+#### Sub-Phase 5.37 — `feat(media): update Vecteezy formats with PSD and unify SemVer sync` `[PLANNED]`
+- [ ] Update Vecteezy compatible extensions to `.eps`, `.jpg`, `.jpeg`, `.png`, `.psd`, `.mov`, `.mp4`, add full `.psd` Pillow/ExifTool/Electron support, and unify single-source SemVer from root `package.json` via `scripts/sync_version.py` & dynamic runtime reads.
+
+#### Sub-Phase 5.38 — `fix(ui): hydrate Logs history, clean toasts, and guard modal diffs` `[PLANNED]`
+- [ ] Hydrate Logs view from `/api/logs` with WS deduplication, standardize UI thumbnail requests to `560px`, widen Depositphotos `EDITORIAL` column, relocate `#resVideoCsvNote` into `Export Platforms` sidebar, remove `"SQLite"` user-facing copy, vertically center toasts, and add `dirtyFields` payload guard to Single-Item modal.
+
+#### Sub-Phase 5.39 — `test(ui): expand Addendum 10 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Expand Addendum 10 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` (with `sync_version.py --check`), rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check.
 
 ---
 

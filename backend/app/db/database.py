@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
-from app.db.models import ItemStatus, Job, JobItem, JobStatus, utc_now
+from app.db.models import ItemStatus, Job, JobItem, JobLog, JobStatus, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +189,7 @@ def _ensure_schema_columns(target_engine) -> None:
 def init_db(target_engine=None) -> dict[str, int]:
     """Create all SQLModel tables, migrate additive columns, and run crash recovery."""
     active_engine = target_engine or get_engine()
+    _ = JobLog.__tablename__
     SQLModel.metadata.create_all(active_engine)
     _ensure_schema_columns(active_engine)
     return recover_interrupted_jobs(active_engine)

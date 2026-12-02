@@ -172,6 +172,10 @@ class Job(SQLModel, table=True):
         back_populates="job",
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
     )
+    logs: list["JobLog"] = Relationship(
+        back_populates="job",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"},
+    )
 
 
 class JobItem(SQLModel, table=True):
@@ -228,6 +232,31 @@ class JobItem(SQLModel, table=True):
     )
 
     job: "Job" = Relationship(back_populates="items")
+
+
+class JobLog(SQLModel, table=True):
+    """Persisted per-job execution log line stored in SQLite WAL."""
+
+    __tablename__ = "job_logs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: int = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("jobs.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    job_uid: str = Field(default="", index=True)
+    level: str = Field(default="INFO")
+    message: str = Field(default="", sa_column=Column(Text, nullable=False, default=""))
+    created_at: datetime = Field(
+        default_factory=utc_now,
+        sa_column=Column(UTCDateTime, nullable=False, index=True),
+    )
+
+    job: "Job" = Relationship(back_populates="logs")
 
 
 class AppSetting(SQLModel, table=True):

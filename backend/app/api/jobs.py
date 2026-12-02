@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlmodel import Session, func, or_, select
 
+from app.api.logs import query_job_logs
 from app.api.settings import load_merged_settings
 from app.core.ai_client import is_allowed_local_llm_url
 from app.core.ai_prompt import (
@@ -21,7 +22,7 @@ from app.core.ai_prompt import (
     sync_custom_bounds_override,
 )
 from app.core.errors import AiClientError
-from app.core.logger import emit_job_event, emit_log
+from app.core.logger import emit_job_event, emit_log, flush_db_log_queue
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
 from app.core.security import unmask_preserved_secrets, validate_ai_base_url
@@ -44,6 +45,7 @@ from app.schemas.schemas import (
     JobItemOut,
     JobItemPatchRequest,
     JobListResponse,
+    JobLogsResponse,
     JobOut,
     ReEmbedExifResponse,
     RetryJobRequest,
@@ -727,6 +729,16 @@ def get_job_endpoint(
     return _job_to_out(db, job)
 
 
+@router.get("/{job_id}/logs", response_model=JobLogsResponse)
+def get_job_logs_endpoint(
+    job_id: int,
+    db: Annotated[Session, Depends(get_session)],
+    limit: int = Query(default=500, ge=1, le=5000),
+) -> JobLogsResponse:
+    """Return chronological persisted logs for ``job_id`` with legacy disk fallback."""
+    return query_job_logs(db, job_id=job_id, limit=limit)
+
+
 @router.get("/{job_id}/items", response_model=AssetListResponse)
 def list_job_items_endpoint(
     job_id: int,
@@ -875,6 +887,7 @@ def delete_job_endpoint(
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
     if job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
         raise HTTPException(status_code=409, detail=f"Job {job_id} is currently {job.status}.")
+    flush_db_log_queue()
     db.delete(job)
     db.commit()
     return {"deleted": True, "job_id": job_id}
@@ -1311,7 +1324,7 @@ async def re_embed_asset_endpoint(
 async def get_asset_thumbnail_endpoint(
     item_id: int,
     db: Annotated[Session, Depends(get_session)],
-    size: int = Query(default=320, ge=96, le=640),
+    size: int = Query(default=560, ge=96, le=640),
 ) -> FileResponse:
     """Serve a cached JPEG thumbnail for a persisted ``JobItem``."""
     item = db.get(JobItem, item_id)

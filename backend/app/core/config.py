@@ -65,6 +65,10 @@ class Settings(BaseSettings):
         return self.app_data_dir / "temp"
 
     @property
+    def cache_dir(self) -> Path:
+        return self.app_data_dir / "cache"
+
+    @property
     def tools_dir(self) -> Path:
         override = (os.environ.get("RJ_TOOLS_DIR") or "").strip()
         if override:
@@ -96,4 +100,5 @@ def ensure_app_dirs() -> None:
     active.app_data_dir.mkdir(parents=True, exist_ok=True)
     active.logs_dir.mkdir(parents=True, exist_ok=True)
     active.temp_dir.mkdir(parents=True, exist_ok=True)
+    active.cache_dir.mkdir(parents=True, exist_ok=True)
     active.tools_dir.mkdir(parents=True, exist_ok=True)

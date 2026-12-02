@@ -317,7 +317,7 @@ def inspect_sources_endpoint(
 async def get_staged_source_thumbnail(
     db: Annotated[Session, Depends(get_session)],
     path: str = Query(..., min_length=1),
-    size: int = Query(default=320, ge=96, le=640),
+    size: int = Query(default=560, ge=96, le=640),
 ) -> FileResponse:
     """Serve a cached JPEG thumbnail for an allowlisted staged file."""
     target = Path(path.strip())
