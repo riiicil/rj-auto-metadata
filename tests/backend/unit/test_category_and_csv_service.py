@@ -316,7 +316,8 @@ def test_platform_meta_overrides_and_miricanvas_content_type_detection(tmp_path:
     assert rf_rows[2][4] == "ID"
 
     vz_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["vecteezy"])
-    assert [r[4:] for r in vz_rows[1:]] == [["editorial", ""], ["free", ""], ["pro", ""], ["pro", ""]]
+    assert [r[0] for r in vz_rows[1:]] == ["portrait.jpg", "cutout.png", "vector_override.eps"]
+    assert [r[4:] for r in vz_rows[1:]] == [["editorial", ""], ["pro", ""], ["pro", ""]]
 
     dp_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["depositphotos"])
     assert dp_rows[1][3:] == ["yes", "yes"]
@@ -338,6 +339,7 @@ def test_per_platform_format_filtering_and_zero_compatible_skip(tmp_path: Path) 
             ".png",
             ".tiff",
             ".tif",
+            ".psd",
             ".svg",
             ".eps",
             ".ai",
@@ -364,7 +366,7 @@ def test_per_platform_format_filtering_and_zero_compatible_skip(tmp_path: Path) 
     expected_by_platform: dict[str, set[str]] = {
         "shutterstock": {"asset_jpg.jpg", "asset_tiff.tiff", "asset_tif.tif", "asset_eps.eps", "asset_mp4.mp4", "asset_mov.mov"},
         "adobe_stock": {"asset_jpg.jpg", "asset_png.png", "asset_svg.svg", "asset_eps.eps", "asset_ai.ai", "asset_mp4.mp4", "asset_mov.mov", "asset_mpg.mpg", "asset_mpeg.mpeg"},
-        "vecteezy": {"asset_jpg.jpg", "asset_png.png", "asset_svg.svg", "asset_eps.eps", "asset_ai.ai", "asset_mp4.mp4", "asset_mov.mov"},
+        "vecteezy": {"asset_jpg.jpg", "asset_png.png", "asset_psd.psd", "asset_eps.eps", "asset_mp4.mp4", "asset_mov.mov"},
         "depositphotos": {"asset_jpg.jpg", "asset_png.png", "asset_eps.eps", "asset_ai.ai", "asset_mp4.mp4", "asset_mov.mov", "asset_mpg.mpg", "asset_mpeg.mpeg", "asset_avi.avi", "asset_wmv.wmv", "asset_asf.asf", "asset_dv.dv", "asset_flv.flv"},
         "123rf": {"asset_jpg.jpg", "asset_eps.eps", "asset_mp4.mp4", "asset_mov.mov", "asset_avi.avi", "asset_wmv.wmv", "asset_m2ts.m2ts"},
         "miricanvas": {"asset_jpg.jpg", "asset_png.png", "asset_svg.svg", "asset_mp4.mp4", "asset_gif.gif"},

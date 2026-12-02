@@ -1828,12 +1828,12 @@ def test_addendum9_targeted_per_platform_csv_dirty_tracking_and_vecteezy_id(
             assert dirty_set() == {"adobe_stock", "vecteezy", "depositphotos", "miricanvas"}
             reexport_all()
 
-            # 9. Bulk delete of .svg -> only platforms whose CSV included .svg
+            # 9. Bulk delete of .svg -> only platforms whose CSV included .svg (adobe_stock & miricanvas)
             assert (
                 tc.post("/api/assets/bulk-delete", json={"item_ids": [svg_item["id"]]}).status_code
                 == 200
             )
-            assert dirty_set() == {"adobe_stock", "vecteezy", "miricanvas"}
+            assert dirty_set() == {"adobe_stock", "miricanvas"}
     finally:
         reset_queue_service()
         reset_engine()

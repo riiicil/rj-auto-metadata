@@ -645,3 +645,65 @@ def test_xmp_iptc_writes_headline_digest_and_clears_legacy_xp_tags(tmp_path: Pat
     assert "-XMP-dc:Description=Minimalist studio composition on dark brushed stone." in min_vid
     assert "-QuickTime:Description=Minimalist studio composition on dark brushed stone." in min_vid
     assert "-ItemList:Comment=Minimalist studio composition on dark brushed stone." in min_vid
+
+
+@pytest.mark.asyncio
+async def test_psd_xmp_profile_magic_check_and_minor_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    psd_path = tmp_path / "layered.psd"
+    psd_path.write_bytes(b"8BPS\x00\x01" + b"\x00" * 30)
+
+    profile = get_embed_profile(psd_path)
+    assert profile.supported is True
+    assert profile.name == "psd_xmp"
+    assert detect_magic_format(psd_path.read_bytes()) == "psd"
+    assert detect_format_mismatch(psd_path) is None
+
+    disguised_psd = tmp_path / "fake_png.psd"
+    disguised_psd.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    mismatch = detect_format_mismatch(disguised_psd)
+    assert mismatch is not None
+    assert mismatch[0] == "png"
+
+    meta = ExifMetadata(
+        title="Layered PSD Template",
+        description="Clean editable Photoshop mockup.",
+        keywords=["psd mockup", "layered design"],
+    )
+    args = build_exiftool_args(psd_path, meta)
+    assert "-XMP-dc:Title=Layered PSD Template." in args
+    assert "-XMP-photoshop:Headline=Layered PSD Template." in args
+    assert "-IPTC:ObjectName=Layered PSD Template." in args
+    assert "-IPTC:Caption-Abstract=Clean editable Photoshop mockup." in args
+    assert "-XMP-dc:Subject+=psd mockup" in args
+    assert "-IPTC:Keywords+=layered design" in args
+    assert args[-3] == "-Photoshop:IPTCDigest=new"
+    assert args[-2] == "--"
+
+    # Minor error triggers -m retry on .psd cleanly
+    invoked: list[list[str]] = []
+
+    class RetryProc:
+        pid = 9191
+
+        def __init__(self, args_cmd: list[str]) -> None:
+            self.returncode = 0 if "-m" in args_cmd else 1
+            self._err = b"" if "-m" in args_cmd else b"Warning: Minor PSD MakerNotes issue"
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"1 image files updated\n" if self.returncode == 0 else b"", self._err
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        arg_lines = Path(cmd_list[cmd_list.index("-@") + 1]).read_text(encoding="utf-8").splitlines()
+        invoked.append(arg_lines)
+        return RetryProc(arg_lines)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    res = await embed_metadata(psd_path, meta, exiftool_path="C:/tools/exiftool.exe")
+    assert res.ok is True
+    assert res.status == ExifStatus.OK
+    assert res.profile == "psd_xmp"
+    assert len(invoked) == 2

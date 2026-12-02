@@ -60,7 +60,7 @@ function createInitialState(persisted = null) {
 
   return {
     route: 'workspace',
-    appVersion: '4.0.0',
+    appVersion: '',
     platform: 'win32',
     bridgeStatus: 'connecting',
     bridgeMessage: 'Connecting to backend bridge',

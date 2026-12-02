@@ -164,6 +164,7 @@ test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version 
   assert.match(indexHtml, /id="navSettingsBtn"[^>]*data-route="settings"/);
   assert.doesNotMatch(indexHtml, /navOpenLogsBtn/);
   assert.match(indexHtml, /id="appVersionTag"/);
+  assert.doesNotMatch(indexHtml, /id="appVersionTag"[^>]*>\s*\(v?4\.0\.0\)\s*</i);
   assert.match(indexHtml, /id="navResultsBtn"[\s\S]*?<path d="M18 22H4a2 2 0 0 1-2-2V6"/);
   assert.match(indexHtml, /id="navSettingsBtn"[\s\S]*?<circle cx="12" cy="12" r="3"/);
 });
@@ -183,10 +184,15 @@ test('EXPORT_PLATFORMS, MEDIA_EXTENSIONS, PLATFORM_SUPPORTED_EXTENSIONS, and met
   const mediaBlocksMatch = prepSrc.match(/IMAGE_EXTENSIONS[\s\S]*?SUPPORTED_MEDIA_EXTENSIONS/);
   assert.ok(mediaBlocksMatch, 'Expected IMAGE/VECTOR/VIDEO extension sets in media_prep_service.py');
   const backendExts = [...new Set([...mediaBlocksMatch[0].matchAll(/"(\.[a-z0-9]+)"/g)].map((m) => m[1]))];
-  assert.equal(MEDIA_EXTENSIONS.length, 21);
+  assert.equal(MEDIA_EXTENSIONS.length, 22);
+  assert.ok(MEDIA_EXTENSIONS.includes('.psd'));
   for (const ext of backendExts) {
     assert.ok(MEDIA_EXTENSIONS.includes(ext), `MEDIA_EXTENSIONS missing backend extension ${ext}`);
   }
+  assert.deepEqual(
+    [...PLATFORM_SUPPORTED_EXTENSIONS.vecteezy].sort(),
+    ['.eps', '.jpeg', '.jpg', '.mov', '.mp4', '.png', '.psd']
+  );
 
   const platExtBlockMatch = csvSrc.match(/PLATFORM_SUPPORTED_EXTENSIONS[\s\S]*?VECTEEZY_LICENSES/);
   assert.ok(platExtBlockMatch, 'Missing PLATFORM_SUPPORTED_EXTENSIONS block in csv_service.py');

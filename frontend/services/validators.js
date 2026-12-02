@@ -10,6 +10,7 @@ export const MEDIA_EXTENSIONS = Object.freeze([
   '.png',
   '.tiff',
   '.tif',
+  '.psd',
   '.svg',
   '.eps',
   '.ai',
@@ -32,7 +33,7 @@ export const PLATFORM_SUPPORTED_EXTENSIONS = Object.freeze({
   adobe_stock: Object.freeze(['.ai', '.eps', '.svg', '.jpg', '.jpeg', '.png', '.mov', '.mp4', '.mpg', '.mpeg']),
   shutterstock: Object.freeze(['.eps', '.jpg', '.jpeg', '.tiff', '.tif', '.mov', '.mp4']),
   '123rf': Object.freeze(['.eps', '.jpg', '.jpeg', '.mov', '.mp4', '.wmv', '.avi', '.m2ts']),
-  vecteezy: Object.freeze(['.eps', '.ai', '.svg', '.jpg', '.jpeg', '.png', '.mp4', '.mov']),
+  vecteezy: Object.freeze(['.eps', '.jpg', '.jpeg', '.png', '.psd', '.mov', '.mp4']),
   depositphotos: Object.freeze([
     '.eps',
     '.ai',

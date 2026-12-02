@@ -35,7 +35,11 @@ $DistOut = Join-Path $RepoRoot 'dist'
 $ReleasesOut = Join-Path $RepoRoot 'releases'
 
 $RootPkg = Get-Content (Join-Path $RepoRoot 'package.json') -Raw | ConvertFrom-Json
-$AppVersion = if ($RootPkg.version) { [string]$RootPkg.version } else { '4.0.0-dev.0' }
+$AppVersion = ([string]$RootPkg.version).Trim()
+if (-not $AppVersion) {
+    Write-Error "Root package.json is missing a valid 'version' field."
+    exit 1
+}
 
 Set-Location $RepoRoot
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
@@ -64,8 +68,10 @@ if ($Clean) {
     }
 }
 
-Write-Host "`n[1/5] Generating THIRD_PARTY_LICENSES.md and building Electron shell..." -ForegroundColor Cyan
+Write-Host "`n[1/5] Verifying version manifests, generating THIRD_PARTY_LICENSES.md, and building Electron shell..." -ForegroundColor Cyan
 if (Test-Path $VenvPython) {
+    & $VenvPython (Join-Path $RepoRoot 'scripts\sync_version.py') --check
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $VenvPython (Join-Path $RepoRoot 'scripts\generate_licenses.py')
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -124,6 +130,7 @@ if (-not $SkipBackendBundle) {
         --collect-all resvg_py `
         --collect-data certifi `
         --collect-data tzdata `
+        --copy-metadata rj-auto-metadata-backend `
         --hidden-import app.main `
         --hidden-import uvicorn.logging `
         --hidden-import uvicorn.loops.auto `

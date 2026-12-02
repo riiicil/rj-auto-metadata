@@ -67,7 +67,7 @@ PLATFORM_SUPPORTED_EXTENSIONS: dict[str, frozenset[str]] = {
     "adobe_stock": frozenset(
         {".ai", ".eps", ".svg", ".jpg", ".jpeg", ".png", ".mov", ".mp4", ".mpg", ".mpeg"}
     ),
-    "vecteezy": frozenset({".eps", ".ai", ".svg", ".jpg", ".jpeg", ".png", ".mp4", ".mov"}),
+    "vecteezy": frozenset({".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}),
     "depositphotos": frozenset(
         {
             ".eps",

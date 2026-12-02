@@ -256,8 +256,10 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Move thumbnail storage to persistent `%LOCALAPPDATA%\.rjautometadata\cache\thumbs\` (`cache_dir / "thumbs"`, immune to `cleanup_stale_temp_dirs()`), standardize onto canonical `560px` master JPEGs with bounded LRU disk eviction, add fast direct-JPEG Ghostscript thumbnail args, add dimension-bounded `resvg_py` SVG scaling, and seed thumbnail cache from batch vision prep + post-EXIF output.
 - [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`165 passed`) + Ruff clean + inline docs updated & committed.
 
-#### Sub-Phase 5.37 — `feat(media): update Vecteezy formats with PSD and unify SemVer sync` `[PLANNED]`
-- [ ] Update Vecteezy compatible extensions to `.eps`, `.jpg`, `.jpeg`, `.png`, `.psd`, `.mov`, `.mp4`, add full `.psd` Pillow/ExifTool/Electron support, and unify single-source SemVer from root `package.json` via `scripts/sync_version.py` & dynamic runtime reads.
+#### Sub-Phase 5.37 — `feat(media): update Vecteezy formats with PSD and unify SemVer sync` `[COMPLETE]`
+- [x] Update Vecteezy compatible extensions strictly to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` across `csv_service.py`, `validators.js`, `docs/references/platform_csv_schemas.md`; add full `.psd` Pillow composite prep + ExifTool `psd_xmp` / `8BPS` magic check / `-m` retry + `docs/references/exiftool_format_matrix.md` + Electron picker/allowlist support (`22` media extensions).
+- [x] Establish root `package.json` as single canonical SemVer source of truth with `scripts/sync_version.py` (`--check` integrated into `scripts/check.ps1` & `scripts/build.ps1`), dynamic runtime resolution (`electron/src/main.ts` -> `RJ_APP_VERSION`, `backend/app/core/config.py:resolve_app_version()`, `frontend/index.html` + `frontend/app.js`), and updated `docs/GIT_POLICY.md` Section 7.B.
+- [x] Gate: `.\.venv\Scripts\python.exe scripts\sync_version.py --check` exits 0 + full `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `46` frontend tests, `168` backend `pytest`, Ruff clean) + inline docs updated & committed.
 
 #### Sub-Phase 5.38 — `fix(ui): hydrate Logs history, clean toasts, and guard modal diffs` `[PLANNED]`
 - [ ] Hydrate Logs view from `/api/logs` with WS deduplication, standardize UI thumbnail requests to `560px`, widen Depositphotos `EDITORIAL` column, relocate `#resVideoCsvNote` into `Export Platforms` sidebar, remove `"SQLite"` user-facing copy, vertically center toasts, and add `dirtyFields` payload guard to Single-Item modal.

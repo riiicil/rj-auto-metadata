@@ -74,6 +74,7 @@ EMBED_PROFILES: dict[str, EmbedProfile] = {
     ".jpeg": EmbedProfile(name="xmp_iptc", supported=True),
     ".tiff": EmbedProfile(name="xmp_iptc", supported=True),
     ".tif": EmbedProfile(name="xmp_iptc", supported=True),
+    ".psd": EmbedProfile(name="psd_xmp", supported=True),
     ".png": EmbedProfile(name="png_xmp", supported=True, opt_in_png_xmp=True),
     ".ai": EmbedProfile(name="ai_xmp", supported=True),
     ".eps": EmbedProfile(name="eps_postscript_xmp", supported=True),
@@ -96,7 +97,7 @@ EMBED_PROFILES: dict[str, EmbedProfile] = {
 _UNSUPPORTED_PROFILE = EmbedProfile(name="unsupported", supported=False)
 
 _MINOR_ERROR_RETRY_EXTENSIONS: frozenset[str] = frozenset(
-    {".jpg", ".jpeg", ".tiff", ".tif", ".eps", ".ai"}
+    {".jpg", ".jpeg", ".tiff", ".tif", ".psd", ".eps", ".ai"}
 )
 
 _EXPECTED_MAGIC_BY_EXT: dict[str, frozenset[str]] = {
@@ -104,6 +105,7 @@ _EXPECTED_MAGIC_BY_EXT: dict[str, frozenset[str]] = {
     ".jpeg": frozenset({"jpeg"}),
     ".tiff": frozenset({"tiff"}),
     ".tif": frozenset({"tiff"}),
+    ".psd": frozenset({"psd"}),
     ".png": frozenset({"png"}),
     ".ai": frozenset({"pdf", "postscript"}),
     ".eps": frozenset({"postscript", "pdf"}),
@@ -114,6 +116,7 @@ _EXPECTED_MAGIC_BY_EXT: dict[str, frozenset[str]] = {
 _FRIENDLY_FORMAT_NAMES: dict[str, str] = {
     "jpeg": "JPEG",
     "png": "PNG",
+    "psd": "PSD",
     "webp": "WebP",
     "heic": "HEIC/HEIF",
     "avif": "AVIF",
@@ -160,6 +163,8 @@ def detect_magic_format(header: bytes) -> str | None:
         return "jpeg"
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
+    if header.startswith(b"8BPS"):
+        return "psd"
     if len(header) >= 12 and header[:4] == b"RIFF":
         riff_type = header[8:12]
         if riff_type == b"WEBP":
@@ -455,6 +460,40 @@ def build_exiftool_args(
                     f"-IPTC:Caption-Abstract={proc_desc[:2000]}",
                     f"-EXIF:ImageDescription={proc_desc[:2000]}",
                     f"-EXIF:XPComment={proc_desc[:2000]}",
+                ]
+            )
+        for tag in proc_tags:
+            args.append(f"-XMP-dc:Subject+={tag}")
+            args.append(f"-IPTC:Keywords+={tag[:64]}")
+        args.append("-Photoshop:IPTCDigest=new")
+
+    elif pname == "psd_xmp":
+        args.extend(
+            [
+                "-XMP-dc:Title=",
+                "-XMP-dc:Description=",
+                "-XMP-dc:Subject=",
+                "-XMP-photoshop:Headline=",
+                "-IPTC:ObjectName=",
+                "-IPTC:Headline=",
+                "-IPTC:Caption-Abstract=",
+                "-IPTC:Keywords=",
+            ]
+        )
+        if proc_title:
+            args.extend(
+                [
+                    f"-XMP-dc:Title={proc_title}",
+                    f"-XMP-photoshop:Headline={proc_title}",
+                    f"-IPTC:ObjectName={proc_title[:64]}",
+                    f"-IPTC:Headline={proc_title[:200]}",
+                ]
+            )
+        if proc_desc:
+            args.extend(
+                [
+                    f"-XMP-dc:Description={proc_desc}",
+                    f"-IPTC:Caption-Abstract={proc_desc[:2000]}",
                 ]
             )
         for tag in proc_tags:

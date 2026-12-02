@@ -6,27 +6,26 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.1`-`5.36` `[COMPLETE]`, `5.37`-`5.39` `[PLANNED]`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.1`-`5.37` `[COMPLETE]`, `5.38`-`5.39` `[PLANNED]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `feat(backend): persist job_logs in SQLite and optimize disk thumbnails` (`ee6720e` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.36` commit
-- **Build / Test State**: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`165 passed`), Ruff lint clean
+- **Latest Commit**: *(this commit)* `feat(media): update Vecteezy formats with PSD and unify SemVer sync` (`8685d94` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.37` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `46` frontend `node --test`, `168` backend `pytest`, Ruff lint, git hygiene clean)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Addendum 10 (`Sub-Phase 5.36`) is complete on `task/electron-vanilla-ui`:
-- `JobLog` (`job_logs` SQLite table with `ON DELETE CASCADE`) persists job-scoped `emit_log()` entries asynchronously via a bounded daemon writer queue (`flush_db_log_queue()`), and authenticated `GET /api/logs` + `GET /api/jobs/{job_id}/logs` return chronological logs with automatic read-only disk fallback (`logs/YYYY-MM-DD/*_<uid8>.log`) for pre-`job_logs` jobs.
-- Disk thumbnails moved out of `temp/` into persistent `%LOCALAPPDATA%\.rjautometadata\cache\thumbs\` (`Settings.cache_dir`), standardized onto canonical `560px` master JPEGs with bounded LRU eviction (`1500` files / `150 MB`), fast direct-JPEG Ghostscript args (`-sDEVICE=jpeg -dJPEGQ=80 -r96`), dimension-bounded `resvg_py` scaling, and pipeline cache seeding for both source and post-EXIF output files.
+Addendum 10 (`Sub-Phase 5.36`–`5.37`) is complete on `task/electron-vanilla-ui`:
+- Vecteezy platform compatibility is strictly `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` with full `.psd` Pillow composite prep (`PSD_PREP_FAILED` when saved without Maximize Compatibility), `psd_xmp` ExifTool embedding, `8BPS` magic detection, `-m` retry, and Electron/UI picker support (`22` `MEDIA_EXTENSIONS`).
+- Root `package.json` (`"version"`) is the canonical SemVer source of truth enforced by `scripts/sync_version.py --check` in `scripts/check.ps1` and `scripts/build.ps1`, injected dynamically via `RJ_APP_VERSION` (`electron/src/main.ts` -> `backend/app/core/config.py:resolve_app_version()`) and hydrated into `#appVersionTag` at boot.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. Execute **Sub-Phase 5.37**: Update Vecteezy compatible extensions to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` with full `.psd` media prep/ExifTool support and implement single-source SemVer synchronization from root `package.json`.
-2. Execute **Sub-Phase 5.38**: Hydrate frontend Logs view from `/api/logs`, standardize UI thumbnail calls to `560px`, rebalance Depositphotos CSV widths, relocate `#resVideoCsvNote`, remove `"SQLite"` UI strings, center toasts, and add Single-Item modal `dirtyFields` diff guard.
-3. Execute **Sub-Phase 5.39**: Expand Addendum 10 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check.
+1. Execute **Sub-Phase 5.38**: Hydrate frontend Logs view from `/api/logs` + WS deduplication, standardize UI thumbnail requests to `560px`, widen Depositphotos `EDITORIAL` column, relocate `#resVideoCsvNote` into `Export Platforms` sidebar, remove `"SQLite"` user-facing strings, center toasts, and add Single-Item modal `dirtyFields` diff guard.
+2. Execute **Sub-Phase 5.39**: Expand Addendum 10 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check.
 
 ---
 
@@ -54,7 +53,8 @@ Addendum 10 (`Sub-Phase 5.36`) is complete on `task/electron-vanilla-ui`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 56 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.36`: Added `JobLog` SQLite persistence (`job_logs` + `ON DELETE CASCADE`), non-blocking log queue writer, `GET /api/logs` + `GET /api/jobs/{id}/logs` w/ legacy disk fallback, persistent `cache/thumbs/` canonical `560px` JPEG cache w/ LRU eviction, fast direct-JPEG Ghostscript args, bounded `resvg_py` SVG scaling, and pipeline cache seeding (`165` pytest, Ruff clean) | Sub-Phase `5.37`: Vecteezy 7-format `.psd` pipeline/EXIF & single-source SemVer sync |
+| 57 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.37`: Updated Vecteezy compatible extensions to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` with full `.psd` prep/thumbnail/`psd_xmp` EXIF/`8BPS` check/picker support, and unified single-source SemVer from root `package.json` via `scripts/sync_version.py` & dynamic runtime reads (`check.ps1` `[CHECK_OK]`: `46` frontend, `168` pytest, Ruff clean) | Sub-Phase `5.38`: Logs hydration, `560px` UI thumbs, CSV/toast polish & modal `dirtyFields` |
+| 56 | 2026-12-02 | `task/electron-vanilla-ui` | `8685d94` | Sub-Phase `5.36`: Added `JobLog` SQLite persistence (`job_logs` + `ON DELETE CASCADE`), non-blocking log queue writer, `GET /api/logs` + `GET /api/jobs/{id}/logs` w/ legacy disk fallback, persistent `cache/thumbs/` canonical `560px` JPEG cache w/ LRU eviction, fast direct-JPEG Ghostscript args, bounded `resvg_py` SVG scaling, and pipeline cache seeding (`165` pytest, Ruff clean) | Sub-Phase `5.37`: Vecteezy 7-format `.psd` pipeline/EXIF & single-source SemVer sync |
 | 55 | 2026-12-02 | `task/electron-vanilla-ui` | `ee6720e` | Sub-Phase `5.35`: Expanded Addendum 9 frontend contract/table assertions (`46` frontend `node --test`, `163` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_535_DIST_OK]`, `0` errors, `0` raw tokens in `app_debug.log`) | Sub-Phase `5.36`: Persistent `job_logs` & canonical `560px` disk thumbnail cache |
 | 54 | 2026-12-02 | `task/electron-vanilla-ui` | `d40582f` | Sub-Phase `5.34`: Separated structural render vs in-place row patching in `workspace.js` (List & Grid zero thumbnail/glow flicker during `pipeline_step` transitions), cleaned Results CSV topbar/sidebar/footer (3-line unclipped `.platform-toggle-card` cards, removed `#resCsvItemCount`/`[data-reveal-csv]`/footer `N stale CSV`), left-aligned dropdown CSV columns, and rebalanced Shutterstock widths (`45` frontend tests, `163` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_534_OK]`) | Sub-Phase `5.35`: Final Addendum 9 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
 | 53 | 2026-12-02 | `task/electron-vanilla-ui` | `d429f25` | Sub-Phase `5.33`: Restored physical 6-col `vecteezy_export.csv` (`Id=""`, UI 5-col), parameterized `mark_job_csvs_dirty(job, platforms=...)` w/ exact value-diff platform targeting across single/bulk patch & delete, and added `?token=` redaction + Python stdlib stdout deduplication in `electron/src/main.ts` (`163` pytest, `4` preload tests, Ruff & Electron `tsc` clean) | Sub-Phase `5.34`: Workspace in-place row patching & Results CSV 3-line cards + aligned columns |

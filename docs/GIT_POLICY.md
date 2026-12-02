@@ -103,13 +103,13 @@ The project strictly follows **Semantic Versioning 2.0.0 (SemVer)** (`vX.Y.Z`: `
 - **PATCH (`0.0.X`)**: Backwards-compatible bug fixes, parser hardening, or documentation fixes.
 
 ### B. Version Synchronization
-Before tagging a production release on `main`, Semantic Versioning (`X.Y.Z`) must be strictly synchronized across:
-1. Root `package.json`
-2. `electron/package.json`
-3. `backend/pyproject.toml`
-4. `frontend/index.html`
-5. `backend/app/main.py`
-6. `README.md` & `CHANGELOG.md`
+Root **`package.json`** (`"version"`) is the single canonical source of truth for Semantic Versioning (`X.Y.Z` or `X.Y.Z-dev.N`). Before committing release or packaging changes:
+1. Run `python scripts/sync_version.py` (or `python scripts/sync_version.py --check`, enforced by `scripts/check.ps1` and `scripts/build.ps1`) to synchronize:
+   - Root `package.json` (canonical SemVer source)
+   - `electron/package.json` (exact SemVer)
+   - `backend/pyproject.toml` (PEP 440 conversion via `semver_to_pep440()`, e.g. `4.0.0-dev.0` -> `4.0.0.dev0`)
+2. Runtime targets (`electron/src/main.ts`, `backend/app/core/config.py`, `frontend/index.html`) resolve the version dynamically at boot (`app.getVersion()` / root `package.json` -> `RJ_APP_VERSION` / `importlib.metadata` -> UI `#appVersionTag`), never from hardcoded literals.
+3. For stable tags on `main`, ensure `README.md` and `CHANGELOG.md` also reflect the release version.
 
 ### C. Release Tagging & Merge Sequence
 1. Ensure all backend (`pytest tests/backend/`), frontend (`node --test tests/frontend/*.test.mjs`), and Electron (`tsc --noEmit`) verification suites pass and documentation is synchronized on the working branch.

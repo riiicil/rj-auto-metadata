@@ -26,6 +26,21 @@ function updateBridgePill(status, text) {
   appStore.patch({ bridgeStatus: status, bridgeMessage: text });
 }
 
+function applyAppVersion(rawVersion) {
+  const cleanVer = String(rawVersion || '')
+    .trim()
+    .replace(/^\(?v?/i, '')
+    .replace(/\)$/, '');
+  if (!cleanVer) {
+    return;
+  }
+  const badge = document.getElementById('appVersionTag');
+  if (badge) {
+    badge.textContent = `(v${cleanVer})`;
+  }
+  appStore.patch({ appVersion: cleanVer });
+}
+
 function bindWindowChrome() {
   const rjMeta = globalThis.window?.rjMeta;
 
@@ -43,15 +58,7 @@ function bindWindowChrome() {
     void rjMeta
       .getVersion()
       .then((ver) => {
-        if (!ver) {
-          return;
-        }
-        const badge = document.getElementById('appVersionTag');
-        if (badge) {
-          const cleanVer = String(ver).replace(/^\(?v?/i, '').replace(/\)$/, '');
-          badge.textContent = `(v${cleanVer})`;
-        }
-        appStore.patch({ appVersion: ver });
+        applyAppVersion(ver);
       })
       .catch(() => {});
   }
@@ -316,6 +323,9 @@ export async function bootstrapApp() {
 
   const healthPayload = await waitForBridgeHealth(apiBridge);
   if (healthPayload) {
+    if (healthPayload.version && !appStore.getState().appVersion) {
+      applyAppVersion(healthPayload.version);
+    }
     updateBridgePill('connecting', 'Loading');
     await refreshBootstrapData(apiBridge, appStore);
     appStore.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });

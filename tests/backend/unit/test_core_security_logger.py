@@ -340,3 +340,67 @@ def test_run_py_sets_proactor_policy_before_uvicorn() -> None:
     source = run_py.read_text(encoding="utf-8")
     assert "WindowsProactorEventLoopPolicy" in source
     assert source.index("WindowsProactorEventLoopPolicy") < source.index("import uvicorn")
+
+
+def test_single_source_semver_sync_and_dynamic_config_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    import json
+
+    from app.core.config import reset_settings_cache, resolve_app_version
+
+    sync_path = Path(__file__).resolve().parents[3] / "scripts" / "sync_version.py"
+    spec = importlib.util.spec_from_file_location("sync_version", sync_path)
+    assert spec is not None and spec.loader is not None
+    sync_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync_mod)
+
+    assert sync_mod.semver_to_pep440("4.0.0-dev.0") == "4.0.0.dev0"
+    assert sync_mod.semver_to_pep440("4.1.2-rc.3") == "4.1.2rc3"
+    assert sync_mod.semver_to_pep440("4.2.0-beta.1") == "4.2.0b1"
+    assert sync_mod.semver_to_pep440("5.0.0") == "5.0.0"
+
+    # Real repo manifests stay synchronized
+    repo_root = Path(__file__).resolve().parents[3]
+    ok_real, drifts_real = sync_mod.check_or_sync_versions(repo_root, check_only=True)
+    assert ok_real is True and drifts_real == []
+
+    # Isolated drift detection and write-sync in tmp_path
+    fake_root = tmp_path / "repo"
+    (fake_root / "electron").mkdir(parents=True)
+    (fake_root / "backend").mkdir(parents=True)
+    (fake_root / "package.json").write_text(
+        json.dumps({"name": "rj-auto-metadata", "version": "4.3.0-dev.2"}),
+        encoding="utf-8",
+    )
+    (fake_root / "electron" / "package.json").write_text(
+        json.dumps({"name": "@rj-auto-metadata/electron", "version": "4.0.0-dev.0"}),
+        encoding="utf-8",
+    )
+    (fake_root / "backend" / "pyproject.toml").write_text(
+        '[project]\nname = "rj-auto-metadata-backend"\nversion = "4.0.0.dev0"\n',
+        encoding="utf-8",
+    )
+
+    ok_drift, drifts = sync_mod.check_or_sync_versions(fake_root, check_only=True)
+    assert ok_drift is False
+    assert len(drifts) == 2
+
+    sync_mod.check_or_sync_versions(fake_root, check_only=False)
+    ok_synced, drifts_after = sync_mod.check_or_sync_versions(fake_root, check_only=True)
+    assert ok_synced is True and drifts_after == []
+    assert "4.3.0.dev2" in (fake_root / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+
+    # resolve_app_version reads root package.json when RJ_APP_VERSION is unset and honors RJ_APP_VERSION override
+    monkeypatch.delenv("RJ_APP_VERSION", raising=False)
+    reset_settings_cache()
+    root_ver = json.loads((repo_root / "package.json").read_text(encoding="utf-8"))["version"]
+    assert resolve_app_version() == root_ver
+
+    monkeypatch.setenv("RJ_APP_VERSION", "9.9.9-test.1")
+    reset_settings_cache()
+    assert resolve_app_version() == "9.9.9-test.1"
+    monkeypatch.delenv("RJ_APP_VERSION", raising=False)
+    reset_settings_cache()

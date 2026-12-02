@@ -66,8 +66,8 @@ test('electron main process registers every IPC channel invoked by preload', () 
   assert.match(mainSrc, /nodeIntegration\s*:\s*false/);
 });
 
-test('electron main process supports all expanded Addendum 5 media extensions', () => {
-  for (const ext of ['.tiff', '.tif', '.mpg', '.m2ts', '.asf', '.dv', '.gif']) {
+test('electron main process supports all expanded Addendum 5 and PSD media extensions and dynamic SemVer', () => {
+  for (const ext of ['.tiff', '.tif', '.psd', '.mpg', '.m2ts', '.asf', '.dv', '.gif']) {
     assert.ok(
       mainSrc.includes(`'${ext}'`),
       `Expected main.ts ALLOWED_OPEN_FILE_EXTENSIONS to include "${ext}"`
@@ -79,6 +79,8 @@ test('electron main process supports all expanded Addendum 5 media extensions', 
     );
   }
   assert.match(mainSrc, /export function buildFileDialogFilters/);
+  assert.match(mainSrc, /RJ_APP_VERSION:\s*getAppVersion\(\)/);
+  assert.doesNotMatch(mainSrc, /DEFAULT_FALLBACK_VERSION\s*=\s*['"]4\.0\.0/);
 });
 
 test('electron bridge logging redacts query tokens, bearer headers, and deduplicates python stdlib stdout', () => {

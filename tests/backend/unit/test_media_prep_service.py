@@ -735,3 +735,48 @@ async def test_addendum10_persistent_canonical_560_thumbs_fast_gs_svg_and_lru_ev
         assert sorted(p.name for p in evict_dir.glob("*.jpg")) == ["t_2.jpg", "t_3.jpg"]
     finally:
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum10_psd_composite_prep_thumbnail_and_no_composite_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import struct
+
+    from app.core.config import reset_settings_cache
+
+    assert classify_media_type("layered_card.PSD") == "image"
+
+    w, h = 160, 120
+    header = struct.pack(">4sH6sHIIHH", b"8BPS", 1, b"\x00" * 6, 3, h, w, 8, 3)
+    empty_sections = struct.pack(">III", 0, 0, 0)
+    planes = bytes([14] * (w * h)) + bytes([184] * (w * h)) + bytes([166] * (w * h))
+    valid_psd = tmp_path / "layered_card.psd"
+    valid_psd.write_bytes(header + empty_sections + struct.pack(">H", 0) + planes)
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "psd_app_data"))
+    reset_settings_cache()
+    try:
+        prep = await prepare_media(valid_psd, tmp_path / "psd_work")
+        assert prep.media_type == "image"
+        assert prep.extension == ".psd"
+        assert len(prep.vision_paths) == 1
+        with Image.open(prep.vision_paths[0]) as out_img:
+            assert out_img.format == "JPEG"
+            assert out_img.mode == "RGB"
+            assert out_img.size == (160, 120)
+
+        thumb_path = await get_or_create_thumbnail(valid_psd, max_size=560)
+        assert thumb_path.is_file()
+        assert thumb_path.stat().st_size > 0
+
+        # PSD missing composite image data raises actionable PSD_PREP_FAILED guidance
+        no_comp_psd = tmp_path / "no_composite.psd"
+        no_comp_psd.write_bytes(header + empty_sections)
+        with pytest.raises(MediaPrepError) as exc_psd:
+            await prepare_media(no_comp_psd, tmp_path / "psd_work_bad")
+        assert exc_psd.value.code == "PSD_PREP_FAILED"
+        assert "maximize compatibility" in str(exc_psd.value).lower()
+    finally:
+        reset_settings_cache()

@@ -25,7 +25,7 @@ from app.core.config import get_settings
 from app.core.logger import slugify_label
 from app.services.dependency_service import get_ffmpeg_info, get_tool_path
 
-IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".tiff", ".tif"})
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".tiff", ".tif", ".psd"})
 VECTOR_EXTENSIONS: frozenset[str] = frozenset({".svg", ".eps", ".ai"})
 VIDEO_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -316,6 +316,12 @@ def _save_pil_for_vision(
                 canvas.close()
             finally:
                 rgba.close()
+        elif working.mode in ("I", "F") or working.mode.startswith("I;16"):
+            gray = working.point(lambda px: int(px) >> 8).convert("L") if working.mode.startswith("I;16") else working.convert("L")
+            try:
+                rgb_img = gray.convert("RGB")
+            finally:
+                gray.close()
         elif working.mode != "RGB":
             rgb_img = working.convert("RGB")
         else:
@@ -362,14 +368,17 @@ def prepare_image_for_vision(
     max_edge_px: int = DEFAULT_VISION_MAX_EDGE_PX,
     jpeg_quality: int = DEFAULT_VISION_JPEG_QUALITY,
 ) -> Path:
-    """Resize/convert a raster image in a single pass with context-managed PIL I/O."""
+    """Resize/convert a raster image (including PSD composite preview) in a single pass."""
     src = Path(source_path)
     if not src.is_file():
         raise MediaPrepError(f"Source media file not found: {src}", code="SOURCE_NOT_FOUND")
     dest = Path(dest_path)
+    is_psd = src.suffix.lower() == ".psd"
 
     try:
         with Image.open(src) as img:
+            if is_psd:
+                img.load()
             return _save_pil_for_vision(
                 img,
                 dest,
@@ -378,7 +387,13 @@ def prepare_image_for_vision(
             )
     except MediaPrepError:
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, EOFError, SyntaxError, NotImplementedError, AttributeError) as exc:
+        if is_psd:
+            raise MediaPrepError(
+                f"Failed to read PSD composite preview from '{src.name}' ({exc}). "
+                "Re-save the PSD in Photoshop with 'Maximize Compatibility' enabled.",
+                code="PSD_PREP_FAILED",
+            ) from exc
         raise MediaPrepError(
             f"Failed to preprocess image '{src.name}': {exc}",
             code="IMAGE_PREP_FAILED",

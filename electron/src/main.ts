@@ -47,7 +47,7 @@ export const EXPECTED_APP_NAME = 'RJ Auto Metadata';
 export const APP_USER_MODEL_ID = 'com.rjautometadata.desktop';
 export const APP_PROTOCOL_SCHEME = 'app';
 export const APP_PROTOCOL_HOST = 'rjam';
-export const DEFAULT_FALLBACK_VERSION = '4.0.0-dev.0';
+export const DEFAULT_FALLBACK_VERSION = '0.0.0-dev';
 
 export const DEFAULT_MEDIA_EXTENSIONS: readonly string[] = [
   'jpg',
@@ -55,6 +55,7 @@ export const DEFAULT_MEDIA_EXTENSIONS: readonly string[] = [
   'png',
   'tiff',
   'tif',
+  'psd',
   'svg',
   'eps',
   'ai',
@@ -79,6 +80,7 @@ export const ALLOWED_OPEN_FILE_EXTENSIONS = new Set([
   '.png',
   '.tiff',
   '.tif',
+  '.psd',
   '.webp',
   '.gif',
   '.svg',
@@ -1046,6 +1048,7 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
     RJ_BRIDGE_HOST: BRIDGE_HOST,
     RJ_BRIDGE_PORT: String(activeBridgePort),
     RJ_BRIDGE_TOKEN: bridgeToken,
+    RJ_APP_VERSION: getAppVersion(),
     RJ_APP_DATA_DIR: getAppDataRoot(),
     RJ_TOOLS_DIR: getToolsDir(),
     RJ_LOGS_DIR: getLogsDir(),
@@ -1108,6 +1111,7 @@ async function startFastApiBridgeForProduction(): Promise<void> {
       RJ_BRIDGE_HOST: BRIDGE_HOST,
       RJ_BRIDGE_PORT: String(activeBridgePort),
       RJ_BRIDGE_TOKEN: bridgeToken,
+      RJ_APP_VERSION: getAppVersion(),
       RJ_APP_DATA_DIR: getAppDataRoot(),
       RJ_TOOLS_DIR: getToolsDir(),
       RJ_LOGS_DIR: getLogsDir(),

@@ -2133,7 +2133,7 @@ test('mountResultsPage enforces Addendum 6 fixed CSV table, extensionless stems,
     checkPlatformTable('adobe_stock', 7, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
     checkPlatformTable('shutterstock', 9, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
     checkPlatformTable('123rf', 6, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
-    checkPlatformTable('vecteezy', 7, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
+    checkPlatformTable('vecteezy', 7, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
     checkPlatformTable('depositphotos', 7, ['portrait', 'clip'], ['portrait.jpg', 'clip.mp4']);
     checkPlatformTable('miricanvas', 7, ['portrait', 'hero', 'clip'], ['portrait.jpg', 'hero.svg', 'clip.mp4']);
 
