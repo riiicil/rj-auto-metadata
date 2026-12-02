@@ -261,8 +261,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Establish root `package.json` as single canonical SemVer source of truth with `scripts/sync_version.py` (`--check` integrated into `scripts/check.ps1` & `scripts/build.ps1`), dynamic runtime resolution (`electron/src/main.ts` -> `RJ_APP_VERSION`, `backend/app/core/config.py:resolve_app_version()`, `frontend/index.html` + `frontend/app.js`), and updated `docs/GIT_POLICY.md` Section 7.B.
 - [x] Gate: `.\.venv\Scripts\python.exe scripts\sync_version.py --check` exits 0 + full `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `46` frontend tests, `168` backend `pytest`, Ruff clean) + inline docs updated & committed.
 
-#### Sub-Phase 5.38 — `fix(ui): hydrate Logs history, clean toasts, and guard modal diffs` `[PLANNED]`
-- [ ] Hydrate Logs view from `/api/logs` with WS deduplication, standardize UI thumbnail requests to `560px`, widen Depositphotos `EDITORIAL` column, relocate `#resVideoCsvNote` into `Export Platforms` sidebar, remove `"SQLite"` user-facing copy, vertically center toasts, and add `dirtyFields` payload guard to Single-Item modal.
+#### Sub-Phase 5.38 — `fix(ui): hydrate Logs history, clean toasts, and guard modal diffs` `[COMPLETE]`
+- [x] Hydrate Logs view from `/api/logs` with WS deduplication, standardize UI thumbnail requests to `560px`, widen Depositphotos `EDITORIAL` column, relocate `#resVideoCsvNote` into `Export Platforms` sidebar, remove `"SQLite"` user-facing copy, vertically center toasts, and add `dirtyFields` payload guard to Single-Item modal.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`: `47` frontend `node --test`, `168` backend `pytest`, Ruff & Electron `tsc` clean), and live dev CDP smoke (`[CDP_SMOKE_538_OK]`, `0` errors) + inline docs updated & committed.
 
 #### Sub-Phase 5.39 — `test(ui): expand Addendum 10 suites and verify dev and dist builds` `[PLANNED]`
 - [ ] Expand Addendum 10 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` (with `sync_version.py --check`), rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check.

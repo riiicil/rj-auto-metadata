@@ -1659,7 +1659,7 @@
   .toast {
     pointer-events: auto;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 10px;
     padding: 10px 12px;
     border-radius: var(--radius-md);
@@ -1667,6 +1667,43 @@
     border: 1px solid var(--rc-control-border);
     box-shadow: var(--shadow-dropdown);
     font-size: 12px;
+  }
+
+  .toast-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    line-height: 1;
+  }
+
+  .toast-icon svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+  }
+
+  .toast-close {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+  }
+
+  .toast-close:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  .toast-close svg {
+    display: block;
+    width: 13px;
+    height: 13px;
   }
 
   .toast--success {
@@ -1696,6 +1733,7 @@
 
   .toast-message {
     color: var(--text-secondary);
+    line-height: 1.35;
     word-break: break-word;
   }
 }

@@ -3,9 +3,10 @@ import test from 'node:test';
 import { installDomGlobals } from './_dom_shim.mjs';
 import { AppStore } from '../../frontend/state.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
-import { ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
+import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { CustomSelect } from '../../frontend/components/custom_select.js';
 import { openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
+import { showToast } from '../../frontend/components/toast.js';
 import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
 import { mountResultsPage } from '../../frontend/pages/results.js';
 import { mountLogsPage, formatUiLogMessage } from '../../frontend/pages/logs.js';
@@ -859,12 +860,23 @@ test('mountResultsPage enforces Addendum 5 Gallery cards, dual selection Delete 
     doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(doc.getElementById('modalRoot').hidden, true);
+    const mergedMeta = Object.assign({}, ...patchCalls.map((p) => p.body.platform_meta || {}));
+    assert.equal(mergedMeta.country_123rf, 'JP');
+    assert.equal(mergedMeta.vecteezy_license, 'editorial');
+    assert.equal(mergedMeta.miricanvas_tier, 'Standard');
+    assert.equal(mergedMeta.depositphotos_nudity, 'yes');
+    assert.equal(mergedMeta.adobe_releases, 'Model Release #1');
+    assert.equal('shutterstock_editorial' in mergedMeta, false);
+    assert.equal('depositphotos_editorial' in mergedMeta, false);
+    assert.equal('miricanvas_content_type' in mergedMeta, false);
     const lastPatch = patchCalls[patchCalls.length - 1];
-    assert.equal(lastPatch.body.platform_meta.country_123rf, 'JP');
-    assert.equal(lastPatch.body.platform_meta.vecteezy_license, 'editorial');
-    assert.equal(lastPatch.body.platform_meta.miricanvas_tier, 'Standard');
-    assert.equal(lastPatch.body.platform_meta.depositphotos_nudity, 'yes');
-    assert.equal(lastPatch.body.platform_meta.adobe_releases, 'Model Release #1');
+    assert.deepEqual(Object.keys(lastPatch.body).sort(), ['platform_meta', 're_embed_exif']);
+    assert.deepEqual(lastPatch.body.platform_meta, {
+      vecteezy_license: 'editorial',
+      miricanvas_tier: 'Standard',
+      depositphotos_nudity: 'yes',
+      adobe_releases: 'Model Release #1'
+    });
 
     // 4. CSV tab: Action header, exact 6-platform columns, format filtering & compatibility badges, custom Browse override
     doc.getElementById('resTabCsvBtn').click();
@@ -1336,8 +1348,12 @@ test('openItemDetailModal supports debounced autosave, backdrop flush, searchabl
     modalRoot.dispatchEvent({ type: 'click', target: modalRoot, bubbles: true });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(modalRoot.hidden, true);
-    assert.equal(patches[patches.length - 1].body.description, 'Flushed via backdrop click');
-    assert.equal(patches[patches.length - 1].body.platform_meta.country_123rf, 'US');
+    const countryPatch = patches[patches.length - 2];
+    assert.deepEqual(Object.keys(countryPatch.body).sort(), ['platform_meta', 're_embed_exif']);
+    assert.equal(countryPatch.body.platform_meta.country_123rf, 'US');
+    const descPatch = patches[patches.length - 1];
+    assert.deepEqual(Object.keys(descPatch.body).sort(), ['description', 're_embed_exif']);
+    assert.equal(descPatch.body.description, 'Flushed via backdrop click');
 
     // 2. jobLocked: true renders Read-only pill and disables inputs, dropdowns, and Re-embed EXIF (Optional)
     openItemDetailModal({
@@ -2370,7 +2386,7 @@ test('mountLogsPage enforces Addendum 6 footer cleanup, centered empty state, le
     assert.equal(viewport.classList.contains('is-empty'), true);
     assert.equal(
       viewport.querySelector('.logs-empty-state').textContent.trim(),
-      'No live session logs match the active filters yet.'
+      'No logs match the active filters yet.'
     );
 
     // 2. Append INFO, SUCCESS, WARNING, ERROR entries -> clean timestamp/message format without #hash or [LEVEL] pills
@@ -3992,7 +4008,7 @@ test('Addendum 9 Sub-Phase 5.34: Workspace in-place row patching preserves thumb
     assert.equal(doc.getElementById('resTopbarBadgeHost').textContent.trim(), '1 Needs Re-export');
     assert.ok(
       doc.querySelector('#resCsvViewHost .items-table-header').textContent.includes(
-        'Inline edits save to SQLite and mark affected CSVs as Needs Re-export'
+        'Inline edits auto-save and mark affected CSVs as Needs Re-export'
       )
     );
 
@@ -4059,6 +4075,175 @@ test('Addendum 9 Sub-Phase 5.34: Workspace in-place row patching preserves thumb
     );
 
     unmountRes();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video note, Depositphotos widths, clean copy, and dirty-only modal PATCH', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const logApiCalls = [];
+    const patchRequests = [];
+    const thumbRequests = [];
+    const resultsItems = [
+      {
+        id: 701,
+        job_id: 10,
+        filename: 'motion.mp4',
+        extension: '.mp4',
+        media_type: 'video',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        title: 'Clean sunset ocean clip',
+        description: 'Ocean waves at sunset in smooth motion',
+        keywords: ['ocean', 'sunset'],
+        adobe_category_id: '10',
+        shutterstock_category: 'Nature',
+        platform_meta: { vecteezy_license: 'pro', country_123rf: 'ID' }
+      }
+    ];
+
+    const ctx = createMockCtx(dom, {
+      api: {
+        getLogs: async (params = {}) => {
+          logApiCalls.push(params);
+          if (Number(params.job_id) === 11) {
+            return {
+              logs: [
+                { id: 3, timestamp: '2026-12-02T11:00:00Z', level: 'WARN', job_id: 'job-11', db_job_id: 11, message: 'Retrying job 11 asset' }
+              ],
+              total: 1,
+              job_id: 11,
+              source: 'sqlite'
+            };
+          }
+          return {
+            logs: [
+              { id: 1, timestamp: '2026-12-02T10:00:00Z', level: 'INFO', job_id: 'job-10', db_job_id: 10, message: 'Hydrated initial line' },
+              { id: 2, timestamp: '2026-12-02T10:00:05Z', level: 'SUCCESS', job_id: 'job-10', db_job_id: 10, message: 'Completed item hero.jpg' }
+            ],
+            total: 2,
+            job_id: null,
+            source: 'sqlite'
+          };
+        },
+        patchAsset: async (itemId, body) => {
+          patchRequests.push({ itemId, body });
+          return {
+            ...resultsItems[0],
+            platform_meta: { ...resultsItems[0].platform_meta, ...(body.platform_meta || {}) }
+          };
+        }
+      }
+    });
+    ctx.thumbnailLoader = {
+      loadAsset: async (id, size) => {
+        thumbRequests.push({ kind: 'asset', id, size });
+        return `blob://asset-${id}-${size}`;
+      },
+      loadSource: async (src, size) => {
+        thumbRequests.push({ kind: 'source', src, size });
+        return `blob://src-${size}`;
+      }
+    };
+    const { store } = ctx;
+    const job10 = { id: 10, job_uid: 'job-10', status: 'completed', output_dir: 'C:\\Out\\Set10', total_items: 2, completed_items: 2 };
+    const job11 = { id: 11, job_uid: 'job-11', status: 'completed', output_dir: 'C:\\Out\\Set11', total_items: 1, completed_items: 1 };
+    store.patch({ jobs: [job10, job11] });
+
+    const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(logApiCalls[0], { limit: 500 });
+    assert.equal(store.getState().logs.length, 2);
+
+    // Duplicate WS log event matching DB timestamp+level+message+db_job_id must not duplicate
+    store.applyWsEvent({
+      type: 'log',
+      timestamp: '2026-12-02T10:00:05Z',
+      level: 'SUCCESS',
+      job_id: 'job-10',
+      db_job_id: 10,
+      message: 'Completed item hero.jpg'
+    });
+    assert.equal(store.getState().logs.length, 2);
+
+    // Switching job selector fetches /api/logs?job_id=11&limit=500
+    doc.querySelector('#logsJobSelectHost [data-value="11"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(logApiCalls[1], { job_id: 11, limit: 500 });
+    assert.equal(store.getState().logs.length, 3);
+    assert.equal(doc.querySelectorAll('.log-line').length, 1);
+
+    // Filtered-out level shows updated empty text
+    doc.querySelector('#logsLevelHost [data-value="ERROR"]').click();
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('No logs match the active filters yet.'));
+    unmountLogs();
+
+    // Results: Depositphotos column widths, sidebar #resVideoCsvNote, 560px canonical thumbs, and dirty-only modal PATCH
+    store.setActiveJob(job10, resultsItems);
+    store.patchResults({
+      selectedJobId: 10,
+      activeTab: 'csv',
+      csvPlatform: 'depositphotos',
+      viewMode: 'list',
+      items: resultsItems,
+      total: 1,
+      exports: []
+    });
+
+    const unmountResults = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+
+    const dpColWidths = doc.querySelectorAll('#resCsvColgroup col').map((c) => {
+      const m = (c.getAttribute('style') || '').match(/width:\s*([\d.]+%)/i);
+      return m ? m[1] : '';
+    });
+    assert.deepEqual(dpColWidths, ['4%', '15%', '27%', '25%', '10%', '11%', '8%']);
+    const sidebarNote = doc.querySelector('.results-csv-layout aside.card #resVideoCsvNote');
+    assert.ok(sidebarNote, '#resVideoCsvNote must live inside right Export Platforms sidebar card');
+    assert.equal(sidebarNote.hidden, false);
+    assert.equal(doc.querySelector('#resCsvViewHost .items-table-card #resVideoCsvNote'), null);
+    assert.equal(doc.getElementById('appViewRoot').innerHTML.includes('SQLite'), false);
+
+    // Switch to Gallery tab -> requests 560px canonical thumbnails
+    doc.getElementById('resTabGalleryBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(thumbRequests.some((t) => t.kind === 'asset' && t.id === 701 && t.size === CANONICAL_THUMB_SIZE && t.size === 560));
+
+    // Single-Item Modal: changing only vecteezy_license sends only vecteezy_license + re_embed_exif
+    openItemDetailModal({
+      item: resultsItems[0],
+      settings: { title_max_chars: 180, desc_max_chars: 180, keywords_max: 50 },
+      api: ctx.api,
+      thumbnailLoader: ctx.thumbnailLoader,
+      modalRoot: doc.getElementById('modalRoot')
+    });
+    doc.querySelector('#modalVecteezyLicenseHost [data-value="free"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(patchRequests.length, 1);
+    assert.deepEqual(patchRequests[0].body, {
+      re_embed_exif: false,
+      platform_meta: { vecteezy_license: 'free' }
+    });
+    assert.equal(thumbRequests.filter((t) => t.size === 560).length >= 2, true);
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    unmountResults();
+
+    // Settings description must not leak SQLite branding
+    const unmountSettings = mountSettingsPage(doc.getElementById('appViewRoot'), ctx);
+    assert.equal(doc.getElementById('appViewRoot').innerHTML.includes('SQLite'), false);
+    unmountSettings();
+
+    // Toast markup exposes centered icon & close button classes
+    showToast({ message: 'Verified toast layout', type: 'success', durationMs: 0 });
+    const toastEl = doc.querySelector('#toastContainer .toast');
+    assert.ok(toastEl.querySelector('.toast-icon'));
+    assert.ok(toastEl.querySelector('.toast-close'));
+
     ctx.autosave.dispose();
   } finally {
     dom.cleanup();

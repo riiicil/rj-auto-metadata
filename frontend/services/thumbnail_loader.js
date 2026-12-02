@@ -1,3 +1,5 @@
+export const CANONICAL_THUMB_SIZE = 560;
+
 /**
  * Authenticated LRU blob-URL cache for media thumbnails served by FastAPI.
  */
@@ -85,7 +87,7 @@ export class ThumbnailLoader {
     return promise;
   }
 
-  loadAsset(itemId, size = 320) {
+  loadAsset(itemId, size = CANONICAL_THUMB_SIZE) {
     if (!itemId) {
       return Promise.resolve(null);
     }
@@ -93,7 +95,7 @@ export class ThumbnailLoader {
     return this._fetchAndCache(key, `/api/assets/${encodeURIComponent(itemId)}/thumbnail`, { size });
   }
 
-  loadSource(filePath, size = 320) {
+  loadSource(filePath, size = CANONICAL_THUMB_SIZE) {
     const clean = String(filePath || '').trim();
     if (!clean) {
       return Promise.resolve(null);

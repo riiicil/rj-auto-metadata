@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-02*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.37` Complete — Vecteezy 7-Format `.psd` Pipeline/EXIF & Single-Source SemVer Sync; `5.38`-`5.39` Remaining)*
+*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.38` Complete — Logs Hydration/Dedup, `560px` Canonical UI Thumbs, CSV/Toast Polish & Single-Item Modal `dirtyFields`; `5.39` Remaining)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.37` `[COMPLETE]`, `5.38`-`5.39` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.38` `[COMPLETE]`, `5.39` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.37` `[COMPLETE]`, `5.38`-`5.39` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), and Addendum 10 (`5.36`-`5.39`) |
+| `task/electron-vanilla-ui` | Active (`5.1`-`5.38` `[COMPLETE]`, `5.39` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), and Addendum 10 (`5.36`-`5.39`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -38,7 +38,7 @@
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified; `sync_version.py --check` gated in `check.ps1` & `build.ps1` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-9 + Sub-Phases `5.36`-`5.37` (`JobLog` SQLite `job_logs` + `GET /api/logs`, persistent `cache/thumbs/` `560px` cache, `.psd` Pillow composite prep + `psd_xmp`/`8BPS` EXIF + Vecteezy 7 formats, dynamic `resolve_app_version()`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `DEFAULT_MEDIA_EXTENSIONS` (`22` exts incl. `psd`), dynamic `getAppVersion()` + `RJ_APP_VERSION` child env injection, `redactBridgeLogText()` & deduplicated Python stdlib stdout forwarding | Hardened Electron shell supporting multi-select dialogs, `.psd`, dynamic SemVer, and secret-redacted bridge logs | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.34` RJ Suite UI (Workspace structural vs in-place row patching eliminating batch flicker, Results CSV 3-line non-truncated `Export Platforms` cards, cleaned topbar/footer, left-aligned dropdowns, unclipped Shutterstock headers, `localStorage` session persistence, `4`-slot `ThumbnailLoader`, `Workers` `1-100`, Single/Bulk `Metadata Editor`) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5-9 refinements | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.38` RJ Suite UI (Workspace in-place patching, Logs API hydration + WS dedup, canonical `560px` thumbnail reuse, Depositphotos unclipped `EDITORIAL` column, sidebar `#resVideoCsvNote`, centered toasts, zero `"SQLite"` user-facing copy, and Single/Bulk modal `dirtyFields` sparse payloads) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5-10 refinements | `[COMPLETE]` |
 
 ---
 
@@ -144,14 +144,20 @@
   - Added `JobLog` (`job_logs` SQLite table with `ON DELETE CASCADE`), non-blocking daemon writer + `flush_db_log_queue()` in `backend/app/core/logger.py` (hooked into `_shutdown_runtime()` and `delete_job_endpoint()`), `JobLogEntryOut`/`JobLogsResponse` in `schemas.py`, and authenticated `GET /api/logs` + `GET /api/jobs/{job_id}/logs` (`backend/app/api/logs.py`, `jobs.py`, `main.py`) with chronological ordering and legacy disk `*_<uid8>.log` fallback.
   - Added `Settings.cache_dir` (`%LOCALAPPDATA%\.rjautometadata\cache`), migrated thumbnail storage to `cache/thumbs/` immune to `cleanup_stale_temp_dirs()`, standardized canonical `560px` master JPEG caching (`CANONICAL_THUMB_SIZE_PX = 560`) with bounded LRU disk eviction (`THUMB_CACHE_MAX_FILES` / `THUMB_CACHE_MAX_BYTES`), added fast direct-JPEG Ghostscript thumbnail args (`build_ghostscript_thumbnail_args()` + `rasterize_eps_ai_to_thumbnail_jpg()`), added bounded `resvg_py` dimension scaling (`_parse_svg_dimensions()`), and wired `seed_thumbnail_from_preview()` into `pipeline_service.py` for both `source_path` and post-EXIF `output_path`.
   - Expanded backend unit/integration coverage (`165` `pytest` passing, Ruff clean).
-- **Sub-Phase 5.37 *(this commit)***:
+- **Sub-Phase 5.37 (`dcbf354`)**:
   - Updated `PLATFORM_SUPPORTED_EXTENSIONS["vecteezy"]` strictly to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` across `csv_service.py`, `validators.js`, `docs/references/platform_csv_schemas.md`, and impacted tests while keeping the 14-extension Depositphotos matrix intact.
   - Added full `.psd` support across `media_prep_service.py` (`IMAGE_EXTENSIONS`, `img.load()` + `PSD_PREP_FAILED`, 16-bit normalization), `exif_service.py` (`psd_xmp` profile, `8BPS` magic header check, `-m` retry, `docs/references/exiftool_format_matrix.md`), `validators.js` (`22` `MEDIA_EXTENSIONS`), and `electron/src/main.ts` (`DEFAULT_MEDIA_EXTENSIONS` + `ALLOWED_OPEN_FILE_EXTENSIONS`).
   - Added `scripts/sync_version.py` (`semver_to_pep440()`, `--check` integrated into `scripts/check.ps1` & `scripts/build.ps1`), dynamic runtime version resolution (`backend/app/core/config.py:resolve_app_version()`, `electron/src/main.ts` `RJ_APP_VERSION` env injection, `frontend/index.html` + `frontend/state.js` + `frontend/app.js`), and updated `docs/GIT_POLICY.md` Section 7.B.
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `46` frontend `node --test`, `168` backend `pytest`, Ruff lint, git hygiene clean).
+- **Sub-Phase 5.38 *(this commit)***:
+  - Added `getLogs()` and `getJobLogs()` in `frontend/services/api_bridge.js`, `mergeLogs()` + chronological deduplication across DB hydration and live WebSocket `log`/`connected` events in `frontend/state.js`, and async hydration on mount / `#logsJobSelectHost` changes in `frontend/pages/logs.js` (with empty-state copy `'No logs match the active filters yet.'`).
+  - Exported `CANONICAL_THUMB_SIZE = 560` in `frontend/services/thumbnail_loader.js` and standardized thumbnail requests across `frontend/pages/workspace.js`, `frontend/pages/results.js`, `frontend/components/workspace_preview_modal.js`, and `frontend/components/item_detail_modal.js` to share backend `cache/thumbs/` canonical master entries.
+  - Tuned Depositphotos colgroup widths (`['4%', '15%', '27%', '25%', '10%', '11%', '8%']`), relocated `#resVideoCsvNote` into `<aside class="card">` between `#resPlatformList` and `#resSelectedPlatSummary`, removed user-facing `"SQLite"` copy across `frontend/pages/results.js` and `frontend/pages/settings.js`, and centered `.toast` icon/text/close button styling in `frontend/components/toast.js` + `frontend/styles/components.css`.
+  - Upgraded `openItemDetailModal()` in `frontend/components/item_detail_modal.js` with `dirtyFields` + `dirtyPlatformMeta` tracking so autosave and `re_embed_exif` PATCH requests send only modified fields and roll back dirty markers cleanly on failure.
+  - Expanded `tests/frontend/pages_and_controls.test.mjs`, passed `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`: `47` frontend `node --test`, `168` backend `pytest`, Ruff & Electron `tsc` clean), and live isolated dev CDP smoke (`[CDP_SMOKE_538_OK]`, `0` errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute `Sub-Phase 5.38`: Logs API hydration + WS deduplication, canonical `560px` thumbnail standardization across UI, Depositphotos `EDITORIAL` width + `#resVideoCsvNote` sidebar relocation, zero `"SQLite"` copy + centered toasts, and Single-Item modal `dirtyFields` diff guard.
+- Execute `Sub-Phase 5.39`: expand Addendum 10 test suites across backend/frontend, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `.\scripts\check.ps1` and `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check (`--dist`).

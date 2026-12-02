@@ -37,6 +37,8 @@ export function mountLogsPage(container, ctx) {
   let autoScroll = initial.logsUi?.autoScroll !== false;
   let lastRenderSignature = '';
   let lastJobOptionsSignature = '';
+  let disposed = false;
+  let hydrateSeq = 0;
 
   container.innerHTML = `
     <div class="page-shell">
@@ -174,6 +176,30 @@ export function mountLogsPage(container, ctx) {
     });
   }
 
+  async function hydrateLogs(selectedJobVal) {
+    if (typeof api?.getLogs !== 'function' || disposed) {
+      return;
+    }
+    const seq = ++hydrateSeq;
+    const clean = String(selectedJobVal || 'all');
+    const query =
+      clean !== 'all' && Number.isFinite(Number(clean)) && Number(clean) > 0
+        ? { job_id: Number(clean), limit: 500 }
+        : { limit: 500 };
+    try {
+      const res = await api.getLogs(query);
+      if (disposed || seq !== hydrateSeq) {
+        return;
+      }
+      if (Array.isArray(res?.logs) && res.logs.length > 0) {
+        lastRenderSignature = '';
+        store.mergeLogs(res.logs);
+      }
+    } catch {
+      // Keep live WS logs intact when bridge is temporarily unavailable
+    }
+  }
+
   const jobSelect = new CustomSelect(container.querySelector('#logsJobSelectHost'), {
     items: buildJobSelectOptions(initial),
     value: String(jobFilter || 'all'),
@@ -184,6 +210,7 @@ export function mountLogsPage(container, ctx) {
       store.patchLogsUi({ jobId: jobFilter });
       lastRenderSignature = '';
       renderLogs(store.getState());
+      void hydrateLogs(jobFilter);
     }
   });
   cleanupFns.push(() => jobSelect.destroy());
@@ -222,7 +249,7 @@ export function mountLogsPage(container, ctx) {
     viewport.classList.toggle('is-empty', filtered.length === 0);
 
     if (filtered.length === 0) {
-      viewport.innerHTML = `<div class="empty-state logs-empty-state">No live session logs match the active filters yet.</div>`;
+      viewport.innerHTML = `<div class="empty-state logs-empty-state">No logs match the active filters yet.</div>`;
       return;
     }
 
@@ -318,8 +345,10 @@ export function mountLogsPage(container, ctx) {
   const unsub = store.subscribe(renderLogs);
   cleanupFns.push(unsub);
   renderLogs(store.getState());
+  void hydrateLogs(jobFilter);
 
   return () => {
+    disposed = true;
     cleanupFns.forEach((fn) => fn());
   };
 }

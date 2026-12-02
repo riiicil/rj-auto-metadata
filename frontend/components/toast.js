@@ -50,7 +50,7 @@ export function showToast(messageOrOptions, type = 'info', durationMs = 4200) {
       ${titleHtml}
       <div class="toast-message">${escapeHtml(opts.message || '')}</div>
     </div>
-    <button type="button" class="btn--ghost btn--sm" aria-label="Dismiss notification">
+    <button type="button" class="btn--ghost toast-close" aria-label="Dismiss notification">
       ${renderIcon('x')}
     </button>
   `;

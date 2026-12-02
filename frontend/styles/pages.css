@@ -457,19 +457,26 @@
 
   .res-video-csv-note {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
-    padding: 6px 14px;
-    border-bottom: 1px solid var(--rc-border-subtle);
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 197, 51, 0.22);
+    border-radius: var(--radius-md);
     background: rgba(255, 197, 51, 0.06);
     color: var(--text-secondary);
     font-size: 11px;
     line-height: 1.4;
   }
 
+  .res-video-csv-note[hidden] {
+    display: none;
+  }
+
   .res-video-csv-note svg {
     width: 13px;
     height: 13px;
+    margin-top: 1px;
     color: var(--status-amber);
     flex-shrink: 0;
   }

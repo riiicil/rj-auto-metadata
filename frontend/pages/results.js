@@ -10,6 +10,7 @@ import {
 import { openBulkItemDetailModal, openItemDetailModal } from '../components/item_detail_modal.js';
 import { openConfirmDialog, openCsvLockModal } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
+import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 import {
   ADOBE_CATEGORIES,
   EXPORT_PLATFORMS,
@@ -83,7 +84,7 @@ function getPlatformColWidths(platformId) {
     case 'vecteezy':
       return ['4%', '14%', '21%', '23%', '20%', '10%', '8%'];
     case 'depositphotos':
-      return ['4%', '15%', '29%', '26%', '9%', '9%', '8%'];
+      return ['4%', '15%', '27%', '25%', '10%', '11%', '8%'];
     case 'miricanvas':
       return ['4%', '15%', '25%', '25%', '10%', '13%', '8%'];
     case 'adobe_stock':
@@ -317,11 +318,7 @@ export function mountResultsPage(container, ctx) {
               <span class="eyebrow-label" style="margin:0;">Platform Preview</span>
               <div id="resCsvPlatformHost" style="width:185px;"></div>
             </div>
-            <span class="field-hint">Inline edits save to SQLite and mark affected CSVs as Needs Re-export</span>
-          </div>
-          <div class="res-video-csv-note" id="resVideoCsvNote" hidden>
-            ${renderIcon('info')}
-            <span>Video note: embedded metadata covers Adobe Stock and OS players; Shutterstock, 123RF, Depositphotos, and Vecteezy still require exported CSVs for videos.</span>
+            <span class="field-hint">Inline edits auto-save and mark affected CSVs as Needs Re-export</span>
           </div>
           <div class="items-table-scroll" id="resCsvTableScroll">
             <table class="data-table csv-preview-table">
@@ -342,6 +339,11 @@ export function mountResultsPage(container, ctx) {
           </div>
 
           <div class="csv-platform-list" id="resPlatformList"></div>
+
+          <div class="res-video-csv-note" id="resVideoCsvNote" hidden>
+            ${renderIcon('info')}
+            <span>Video note: embedded metadata covers Adobe Stock and OS players; Shutterstock, 123RF, Depositphotos, and Vecteezy still require exported CSVs for videos.</span>
+          </div>
 
           <div class="field-hint tabular-nums" id="resSelectedPlatSummary" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--rc-border-subtle);">
             Selected: 0 / 6 platforms
@@ -761,11 +763,11 @@ export function mountResultsPage(container, ctx) {
           void refreshJobItemsAndExports(job?.id || item?.job_id);
         }
         const count = res?.updated_count ?? (updatedList.length || checkedIds.length);
-        showToast(`Saved changes to ${count} checked item(s) in SQLite`, 'success');
+        showToast(`Saved changes to ${count} checked item(s)`, 'success');
       } else {
         const updated = await api.patchAsset(item.id, { ...patch, re_embed_exif: false });
         applyUpdatedItemToStore(updated);
-        showToast(`Saved ${item.filename || 'item'} to SQLite`, 'success');
+        showToast(`Saved ${item.filename || 'item'}`, 'success');
       }
     } catch (err) {
       showToast(err?.detail || err?.message || 'Failed to update metadata', 'error');
@@ -1094,7 +1096,7 @@ export function mountResultsPage(container, ctx) {
     }
 
     syncSelectionUi(state, filtered);
-    hydrateGalleryThumbnails(host, pageItems, viewMode === 'grid' ? 320 : 140);
+    hydrateGalleryThumbnails(host, pageItems, CANONICAL_THUMB_SIZE);
   }
 
   function renderCsvTable(state, job, filtered) {
@@ -1736,7 +1738,7 @@ export function mountResultsPage(container, ctx) {
     }
     openConfirmDialog({
       title: `Delete Job #${targetJob.id}?`,
-      message: 'This deletes the SQLite job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
+      message: 'This deletes the job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
       tone: 'danger',
       confirmLabel: 'Delete Job',
       confirmVariant: 'danger',
@@ -2030,7 +2032,7 @@ export function mountResultsPage(container, ctx) {
 
     openConfirmDialog({
       title: `Delete ${checkedIds.length} Item(s)?`,
-      message: 'This deletes the selected item rows from SQLite history and marks existing CSVs as Needs Re-export. Source and output media files on disk remain untouched.',
+      message: 'This deletes the selected item rows from history and marks affected CSVs as Needs Re-export. Source and output media files on disk remain untouched.',
       tone: 'danger',
       confirmLabel: `Delete (${checkedIds.length})`,
       confirmVariant: 'danger',

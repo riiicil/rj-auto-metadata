@@ -2,6 +2,7 @@ import { renderIcon } from './icons.js';
 import { CustomSelect } from './custom_select.js';
 import { escapeHtml, formatByteSize, mountSegmentedControl } from './custom_controls.js';
 import { showToast } from './toast.js';
+import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 import {
   ADOBE_CATEGORIES,
   ISO_3166_COUNTRIES,
@@ -275,6 +276,8 @@ export function openItemDetailModal({
   let closed = false;
   let closing = false;
   let reEmbedding = false;
+  const dirtyFields = new Set();
+  const dirtyPlatformMeta = new Set();
   let dirty = false;
   let sessionModified = false;
   let saveTimer = null;
@@ -460,7 +463,7 @@ export function openItemDetailModal({
 
   const previewBox = modalRoot.querySelector('#modalPreviewBox');
   if (previewBox && currentItem.id && typeof thumbnailLoader?.loadAsset === 'function') {
-    void thumbnailLoader.loadAsset(currentItem.id, 560).then((url) => {
+    void thumbnailLoader.loadAsset(currentItem.id, CANONICAL_THUMB_SIZE).then((url) => {
       if (!closed && url && previewBox.isConnected) {
         previewBox.innerHTML = `<img src="${url}" alt="${escapeHtml(currentItem.filename || '')}" />`;
       }
@@ -592,31 +595,70 @@ export function openItemDetailModal({
     }
     if (kwMode === 'chips') {
       commitPendingChipInput(false);
-    } else {
+    } else if (dirtyFields.has('keywords')) {
       keywordsList = parseKeywordsText(kwRawInput.value);
     }
 
-    platformMeta.adobe_releases = adobeReleasesInput ? adobeReleasesInput.value.trim() : platformMeta.adobe_releases;
-    platformMeta.shutterstock_editorial_location = ssEditorialLocationInput
-      ? ssEditorialLocationInput.value.trim()
-      : platformMeta.shutterstock_editorial_location;
-    platformMeta.shutterstock_editorial_date = ssEditorialDateInput
-      ? ssEditorialDateInput.value.trim()
-      : platformMeta.shutterstock_editorial_date;
+    const fieldsToSend = new Set(dirtyFields);
+    const metaKeysToSend = new Set(dirtyPlatformMeta);
+    dirtyFields.clear();
+    dirtyPlatformMeta.clear();
     dirty = false;
+
+    if (!reEmbedExif && fieldsToSend.size === 0 && metaKeysToSend.size === 0) {
+      return currentItem;
+    }
+
+    if (metaKeysToSend.has('adobe_releases') && adobeReleasesInput) {
+      platformMeta.adobe_releases = adobeReleasesInput.value.trim();
+    }
+    if (metaKeysToSend.has('shutterstock_editorial_location') && ssEditorialLocationInput) {
+      platformMeta.shutterstock_editorial_location = ssEditorialLocationInput.value.trim();
+    }
+    if (metaKeysToSend.has('shutterstock_editorial_date') && ssEditorialDateInput) {
+      platformMeta.shutterstock_editorial_date = ssEditorialDateInput.value.trim();
+    }
     setAutosavePillState('saving', reEmbedExif ? 'Embedding EXIF...' : 'Saving...');
 
     const payload = {
-      title: titleInput.value.trim(),
-      description: descInput.value.trim(),
-      keywords: [...keywordsList],
-      adobe_category_id: adobeSelect.getValue(),
-      shutterstock_category: ssSelect.getValue(),
-      platform_meta: { ...platformMeta },
       re_embed_exif: Boolean(reEmbedExif)
     };
+    if (fieldsToSend.has('title')) {
+      payload.title = titleInput.value.trim();
+    }
+    if (fieldsToSend.has('description')) {
+      payload.description = descInput.value.trim();
+    }
+    if (fieldsToSend.has('keywords')) {
+      payload.keywords = [...keywordsList];
+    }
+    if (fieldsToSend.has('adobe_category_id')) {
+      payload.adobe_category_id = adobeSelect.getValue();
+    }
+    if (fieldsToSend.has('shutterstock_category')) {
+      payload.shutterstock_category = ssSelect.getValue();
+    }
+    if (metaKeysToSend.size > 0) {
+      const metaPatch = {};
+      for (const metaKey of metaKeysToSend) {
+        metaPatch[metaKey] = platformMeta[metaKey];
+      }
+      payload.platform_meta = metaPatch;
+    }
 
-    const updated = await api.patchAsset(currentItem.id, payload);
+    let updated;
+    try {
+      updated = await api.patchAsset(currentItem.id, payload);
+    } catch (err) {
+      for (const fieldName of fieldsToSend) {
+        dirtyFields.add(fieldName);
+      }
+      for (const metaKey of metaKeysToSend) {
+        dirtyPlatformMeta.add(metaKey);
+      }
+      dirty = true;
+      throw err;
+    }
     if (updated && typeof updated === 'object') {
       currentItem = { ...currentItem, ...updated };
     }
@@ -677,6 +719,26 @@ export function openItemDetailModal({
     return result;
   }
 
+  function markFieldDirty(fieldName, immediate = false) {
+    if (jobLocked || closed) {
+      return;
+    }
+    if (fieldName) {
+      dirtyFields.add(fieldName);
+    }
+    scheduleAutosave(immediate);
+  }
+
+  function markPlatformMetaDirty(metaKey, immediate = false) {
+    if (jobLocked || closed) {
+      return;
+    }
+    if (metaKey) {
+      dirtyPlatformMeta.add(metaKey);
+    }
+    scheduleAutosave(immediate);
+  }
+
   function scheduleAutosave(immediate = false) {
     if (jobLocked || closed) {
       return;
@@ -717,7 +779,7 @@ export function openItemDetailModal({
           kwRawInput.value = keywordsList.join(', ');
           renderKeywordChips();
           updateCounters();
-          scheduleAutosave(false);
+          markFieldDirty('keywords', false);
         });
         chip.appendChild(removeBtn);
       }
@@ -747,8 +809,11 @@ export function openItemDetailModal({
     }
     kwChipInput.value = '';
     renderKeywordChips();
-    if (added && triggerAutosave) {
-      scheduleAutosave(false);
+    if (added) {
+      dirtyFields.add('keywords');
+      if (triggerAutosave) {
+        scheduleAutosave(false);
+      }
     }
     return added;
   }
@@ -767,7 +832,7 @@ export function openItemDetailModal({
       evt.preventDefault();
       keywordsList = keywordsList.slice(0, -1);
       renderKeywordChips();
-      scheduleAutosave(false);
+      markFieldDirty('keywords', false);
     }
   });
 
@@ -780,7 +845,7 @@ export function openItemDetailModal({
       kwChipInput.value = trailing.trimStart();
       renderKeywordChips();
       if (res.added) {
-        scheduleAutosave(false);
+        markFieldDirty('keywords', false);
       }
     }
   });
@@ -792,7 +857,7 @@ export function openItemDetailModal({
   kwRawInput?.addEventListener('input', () => {
     keywordsList = parseKeywordsText(kwRawInput.value);
     updateCounters();
-    scheduleAutosave(false);
+    markFieldDirty('keywords', false);
   });
 
   const kwModeSeg = mountSegmentedControl(modalRoot.querySelector('#modalKwModeHost'), {
@@ -834,7 +899,7 @@ export function openItemDetailModal({
     placeholder: 'Select category',
     searchable: true,
     disabled: jobLocked,
-    onChange: () => scheduleAutosave(true)
+    onChange: () => markFieldDirty('adobe_category_id', true)
   });
   cleanupFns.push(() => adobeSelect.destroy());
 
@@ -845,7 +910,7 @@ export function openItemDetailModal({
     placeholder: 'Select category',
     searchable: true,
     disabled: jobLocked,
-    onChange: () => scheduleAutosave(true)
+    onChange: () => markFieldDirty('shutterstock_category', true)
   });
   cleanupFns.push(() => ssSelect.destroy());
 
@@ -867,7 +932,7 @@ export function openItemDetailModal({
     onChange: (val) => {
       platformMeta.shutterstock_editorial = val || 'no';
       syncSsEditorialInputs();
-      scheduleAutosave(true);
+      markPlatformMetaDirty('shutterstock_editorial', true);
     }
   });
   cleanupFns.push(() => ssEditorialSelect.destroy());
@@ -879,7 +944,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.shutterstock_mature = val || 'no';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('shutterstock_mature', true);
     }
   });
   cleanupFns.push(() => ssMatureSelect.destroy());
@@ -891,7 +956,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.shutterstock_illustration = val || 'no';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('shutterstock_illustration', true);
     }
   });
   cleanupFns.push(() => ssIllustrationSelect.destroy());
@@ -906,7 +971,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.country_123rf = (val || 'ID').toUpperCase();
-      scheduleAutosave(true);
+      markPlatformMetaDirty('country_123rf', true);
     }
   });
   cleanupFns.push(() => country123rfSelect.destroy());
@@ -918,7 +983,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.vecteezy_license = val || 'pro';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('vecteezy_license', true);
     }
   });
   cleanupFns.push(() => vecteezyLicenseSelect.destroy());
@@ -930,7 +995,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.depositphotos_nudity = val || 'no';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('depositphotos_nudity', true);
     }
   });
   cleanupFns.push(() => dpNuditySelect.destroy());
@@ -942,7 +1007,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.depositphotos_editorial = val || 'no';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('depositphotos_editorial', true);
     }
   });
   cleanupFns.push(() => dpEditorialSelect.destroy());
@@ -954,7 +1019,7 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.miricanvas_tier = val || 'Premium';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('miricanvas_tier', true);
     }
   });
   cleanupFns.push(() => miriTierSelect.destroy());
@@ -966,35 +1031,37 @@ export function openItemDetailModal({
     disabled: jobLocked,
     onChange: (val) => {
       platformMeta.miricanvas_content_type = val || 'None';
-      scheduleAutosave(true);
+      markPlatformMetaDirty('miricanvas_content_type', true);
     }
   });
   cleanupFns.push(() => miriContentTypeSelect.destroy());
 
   titleInput.addEventListener('input', () => {
     updateCounters();
-    scheduleAutosave(false);
+    markFieldDirty('title', false);
   });
   descInput.addEventListener('input', () => {
     updateCounters();
-    scheduleAutosave(false);
+    markFieldDirty('description', false);
   });
   adobeReleasesInput?.addEventListener('input', () => {
     platformMeta.adobe_releases = adobeReleasesInput.value.trim();
-    scheduleAutosave(false);
+    markPlatformMetaDirty('adobe_releases', false);
   });
   ssEditorialLocationInput?.addEventListener('input', () => {
     platformMeta.shutterstock_editorial_location = ssEditorialLocationInput.value.trim();
-    scheduleAutosave(false);
+    markPlatformMetaDirty('shutterstock_editorial_location', false);
   });
   ssEditorialDateInput?.addEventListener('input', () => {
     platformMeta.shutterstock_editorial_date = ssEditorialDateInput.value.trim();
-    scheduleAutosave(false);
+    markPlatformMetaDirty('shutterstock_editorial_date', false);
   });
   ssEditorialDateInput?.addEventListener('change', () => {
     const nextVal = ssEditorialDateInput.value.trim();
-    if (nextVal !== platformMeta.shutterstock_editorial_date || dirty) {
+    if (nextVal !== platformMeta.shutterstock_editorial_date) {
       platformMeta.shutterstock_editorial_date = nextVal;
+      markPlatformMetaDirty('shutterstock_editorial_date', true);
+    } else if (dirty) {
       scheduleAutosave(true);
     }
   });

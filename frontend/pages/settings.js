@@ -73,7 +73,7 @@ export function mountSettingsPage(container, ctx) {
               <div class="rc-settings-section-head">
                 <div>
                   <div class="rc-settings-section-title">Vision Media Prep &amp; Global Defaults</div>
-                  <div class="rc-settings-section-desc">Changes autosave automatically to SQLite settings</div>
+                  <div class="rc-settings-section-desc">Changes autosave automatically</div>
                 </div>
               </div>
 

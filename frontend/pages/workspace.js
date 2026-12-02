@@ -14,6 +14,7 @@ import {
 } from '../components/custom_controls.js';
 import { openWorkspacePreviewModal } from '../components/workspace_preview_modal.js';
 import { showToast } from '../components/toast.js';
+import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 import {
   DEFAULT_SETTINGS,
   EXPORT_PLATFORMS,
@@ -1360,8 +1361,8 @@ export function mountWorkspacePage(container, ctx) {
       box.dataset.loaded = '1';
       const loaderPromise =
         item.id && item.job_id
-          ? thumbnailLoader.loadAsset(item.id, 180)
-          : thumbnailLoader.loadSource(item.source_path || item.path || '', 180);
+          ? thumbnailLoader.loadAsset(item.id, CANONICAL_THUMB_SIZE)
+          : thumbnailLoader.loadSource(item.source_path || item.path || '', CANONICAL_THUMB_SIZE);
       void loaderPromise.then((blobUrl) => {
         if (!blobUrl || !box.isConnected) {
           return;

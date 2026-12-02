@@ -147,6 +147,14 @@ export class ApiBridge {
     return this.request('POST', '/api/system/open-logs');
   }
 
+  getLogs(params = {}) {
+    return this.request('GET', '/api/logs', { query: params });
+  }
+
+  getJobLogs(jobId, params = {}) {
+    return this.request('GET', `/api/jobs/${encodeURIComponent(jobId)}/logs`, { query: params });
+  }
+
   getSettings() {
     return this.request('GET', '/api/settings');
   }

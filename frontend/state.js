@@ -3,6 +3,40 @@ import { DEFAULT_SETTINGS, EXPORT_PLATFORMS } from './services/validators.js';
 const MAX_LOG_ENTRIES = 500;
 export const UI_SESSION_STORAGE_KEY = 'rjam.ui.session.v1';
 
+function normalizeLogTimestampText(rawTimestamp) {
+  return String(rawTimestamp || '')
+    .replace('T', ' ')
+    .replace(/Z$/, '')
+    .trim();
+}
+
+export function buildLogDedupKey(entry) {
+  const dbId = entry?.db_job_id != null && entry.db_job_id !== '' ? String(entry.db_job_id) : '';
+  const jobUid = String(entry?.job_id || '').trim();
+  const level = String(entry?.level || 'INFO').trim().toUpperCase();
+  const tsNorm = normalizeLogTimestampText(entry?.timestamp).slice(0, 23);
+  const msg = String(entry?.message || '').trim();
+  return `${dbId}|${jobUid}|${level}|${tsNorm}|${msg}`;
+}
+
+function resolveLogSortTimeMs(entry) {
+  const createdRaw = String(entry?.created_at || '').trim();
+  if (createdRaw) {
+    const parsed = Date.parse(createdRaw);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  const tsText = normalizeLogTimestampText(entry?.timestamp);
+  if (tsText) {
+    const isoAttempt = Date.parse(tsText.replace(' ', 'T'));
+    if (Number.isFinite(isoAttempt)) {
+      return isoAttempt;
+    }
+  }
+  return 0;
+}
+
 const DEFAULT_OPEN_SECTIONS = Object.freeze({
   output: true,
   ai: true,
@@ -345,8 +379,108 @@ export class AppStore {
     this._notify();
   }
 
+  _normalizeLogEntry(entry) {
+    return {
+      ...(entry || {}),
+      id: entry?.id ?? null,
+      job_id: entry?.job_id || '',
+      db_job_id: entry?.db_job_id ?? null,
+      level: String(entry?.level || 'INFO').toUpperCase(),
+      timestamp: entry?.timestamp || '',
+      created_at: entry?.created_at || null,
+      message: entry?.message || ''
+    };
+  }
+
+  _mergeLogLists(existingList, incomingList) {
+    const merged = [];
+    const indexByRowId = new Map();
+    const indexByContent = new Map();
+
+    const upsert = (raw) => {
+      if (!raw || typeof raw !== 'object') {
+        return;
+      }
+      const item = this._normalizeLogEntry(raw);
+      const rowIdKey = item.id != null ? `id:${item.id}` : '';
+      const contentKey = buildLogDedupKey(item);
+
+      if (rowIdKey && indexByRowId.has(rowIdKey)) {
+        const idx = indexByRowId.get(rowIdKey);
+        merged[idx] = { ...merged[idx], ...item };
+        indexByContent.set(contentKey, idx);
+        return;
+      }
+      if (indexByContent.has(contentKey)) {
+        const idx = indexByContent.get(contentKey);
+        const prev = merged[idx];
+        const nextItem = item.id != null ? { ...prev, ...item } : { ...item, ...prev };
+        merged[idx] = nextItem;
+        if (nextItem.id != null) {
+          indexByRowId.set(`id:${nextItem.id}`, idx);
+        }
+        return;
+      }
+
+      const idx = merged.length;
+      merged.push(item);
+      if (rowIdKey) {
+        indexByRowId.set(rowIdKey, idx);
+      }
+      indexByContent.set(contentKey, idx);
+    };
+
+    for (const item of existingList || []) {
+      upsert(item);
+    }
+    for (const item of incomingList || []) {
+      upsert(item);
+    }
+
+    const decorated = merged.map((item, idx) => ({
+      item,
+      idx,
+      timeMs: resolveLogSortTimeMs(item)
+    }));
+    decorated.sort((a, b) => {
+      if (a.timeMs !== b.timeMs) {
+        return a.timeMs - b.timeMs;
+      }
+      const aId = a.item.id ?? Number.MAX_SAFE_INTEGER;
+      const bId = b.item.id ?? Number.MAX_SAFE_INTEGER;
+      if (aId !== bId) {
+        return aId - bId;
+      }
+      return a.idx - b.idx;
+    });
+
+    const sorted = decorated.map((d) => d.item);
+    return sorted.length > MAX_LOG_ENTRIES
+      ? sorted.slice(sorted.length - MAX_LOG_ENTRIES)
+      : sorted;
+  }
+
+  mergeLogs(entries = []) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return;
+    }
+    const nextLogs = this._mergeLogLists(this._state.logs, entries);
+    this._state = { ...this._state, logs: nextLogs };
+    this._notify();
+  }
+
   appendLog(entry) {
-    const logs = [...this._state.logs, entry];
+    const normalized = this._normalizeLogEntry(entry);
+    const key = buildLogDedupKey(normalized);
+    const duplicate = (this._state.logs || []).some(
+      (existing) =>
+        (normalized.id != null && existing?.id != null && Number(existing.id) === Number(normalized.id)) ||
+        buildLogDedupKey(existing) === key
+    );
+    if (duplicate) {
+      return;
+    }
+    const logs = [...this._state.logs, normalized];
     const trimmed = logs.length > MAX_LOG_ENTRIES ? logs.slice(logs.length - MAX_LOG_ENTRIES) : logs;
     this._state = { ...this._state, logs: trimmed };
     this._notify();
@@ -358,22 +492,20 @@ export class AppStore {
     }
     const type = evt.type;
     if (type === 'connected') {
-      if (Array.isArray(evt.recent_events) && this._state.logs.length === 0) {
+      if (Array.isArray(evt.recent_events)) {
         const recentLogs = evt.recent_events
           .filter((item) => item?.type === 'log')
           .map((item) => ({
+            id: item.id ?? null,
             job_id: item.job_id || '',
             db_job_id: item.db_job_id ?? null,
             level: String(item.level || 'INFO').toUpperCase(),
             timestamp: item.timestamp || '',
+            created_at: item.created_at || null,
             message: item.message || ''
           }));
         if (recentLogs.length > 0) {
-          this._state = {
-            ...this._state,
-            logs: recentLogs.slice(-MAX_LOG_ENTRIES)
-          };
-          this._notify();
+          this.mergeLogs(recentLogs);
         }
       }
       return;

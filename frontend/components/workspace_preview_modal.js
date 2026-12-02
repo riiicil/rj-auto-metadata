@@ -1,6 +1,7 @@
 import { renderIcon } from './icons.js';
 import { escapeHtml, formatByteSize } from './custom_controls.js';
 import { normalizeStatusBadge } from '../services/validators.js';
+import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 
 function previewFallbackIcon(mediaType) {
   if (mediaType === 'video') {
@@ -144,14 +145,14 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
       return null;
     }
     if (item.id && item.job_id) {
-      const assetUrl = await thumbnailLoader.loadAsset(item.id, 560);
+      const assetUrl = await thumbnailLoader.loadAsset(item.id, CANONICAL_THUMB_SIZE);
       if (assetUrl) {
         return assetUrl;
       }
     }
     const srcPath = item.source_path || item.path || '';
     if (srcPath) {
-      return thumbnailLoader.loadSource(srcPath, 560);
+      return thumbnailLoader.loadSource(srcPath, CANONICAL_THUMB_SIZE);
     }
     return null;
   };
