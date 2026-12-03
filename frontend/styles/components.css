@@ -184,10 +184,14 @@
 
   .btn--dep-installed,
   .btn--dep-installed:disabled {
-    background: rgba(255, 255, 255, 0.03);
-    border-color: var(--rc-border-subtle);
-    color: var(--text-muted);
-    opacity: 0.72;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+    background: transparent;
+    border-color: transparent;
+    color: var(--status-green);
+    opacity: 0.9;
     cursor: default;
   }
 

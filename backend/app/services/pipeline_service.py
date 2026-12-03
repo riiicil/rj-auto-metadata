@@ -23,7 +23,7 @@ from app.core.ai_prompt import (
     sync_custom_bounds_override,
 )
 from app.core.errors import AiClientError, is_fatal_ai_error
-from app.core.provider_presets import get_provider_preset
+from app.core.provider_presets import get_provider_preset, normalize_legacy_provider
 from app.core.sanitizer import MalformedJsonError, sanitize_filename, sanitize_metadata
 from app.db.models import ItemStatus
 from app.services.category_service import resolve_categories
@@ -217,10 +217,11 @@ def build_pipeline_config(
         sync_custom_bounds_override(merged, overrides)
 
     raw_provider = str(merged.get("provider") or "Gemini").strip()
+    custom_url = str(merged.get("custom_base_url") or "").strip()
     try:
         provider_name = get_provider_preset(raw_provider).name
     except AiClientError:
-        provider_name = raw_provider
+        provider_name = normalize_legacy_provider(raw_provider, custom_url)
 
     emb_raw = merged.get("embedding", "Enable")
     if isinstance(emb_raw, bool):

@@ -994,21 +994,12 @@ test('mountLogsPage filters entries, copies to clipboard, clears, and opens logs
   }
 });
 
-test('mountSettingsPage renders 2 tabs without 123RF country input, supports autosave, .rc-dep-table progress, Open Logs, legacy import, and zero AI/Save buttons', async () => {
-  const dom = installDomGlobals({
-    rjMeta: {
-      selectFile: async () => 'C:\\Legacy\\rjmetadata_config.json'
-    }
-  });
+test('mountSettingsPage renders single consolidated page without tabs or migration, supports autosave, .rc-dep-table progress, check-only installed icon, Open Logs, and zero AI/Save buttons', async () => {
+  const dom = installDomGlobals();
   try {
-    let legacyPayload = null;
     let logsFolderOpened = false;
     const ctx = createMockCtx(dom, {
       api: {
-        async importLegacySettings(body) {
-          legacyPayload = body;
-          return { imported: true, settings: { ...ctx.store.getState().settings, vision_max_edge_px: 1280, legacy_payload: body } };
-        },
         async openLogsFolder() {
           logsFolderOpened = true;
           return { status: 'ok' };
@@ -1019,13 +1010,23 @@ test('mountSettingsPage renders 2 tabs without 123RF country input, supports aut
     const unmount = mountSettingsPage(dom.document.getElementById('appViewRoot'), ctx);
     const doc = dom.document;
 
-    assert.equal(doc.getElementById('setVisionPane').hidden, false);
-    assert.equal(doc.getElementById('setToolsPane').hidden, true);
+    assert.equal(doc.querySelector('.centered-topbar'), null);
+    assert.equal(doc.getElementById('setTabVisionBtn'), null);
+    assert.equal(doc.getElementById('setTabToolsBtn'), null);
+    assert.equal(doc.getElementById('setGoWorkspaceBtn'), null);
+    assert.equal(doc.getElementById('setImportLegacyBtn'), null);
     assert.equal(doc.querySelector('[data-provider-card]'), null);
     assert.equal(doc.querySelector('#setSaveBtn'), null);
     assert.equal(doc.getElementById('setCountry123rfInput'), null);
     assert.equal(doc.getElementById('setViewLiveLogsBtn'), null);
     assert.equal(doc.getElementById('setAutosavePill').hidden, true);
+
+    const sectionTitles = doc.querySelectorAll('.rc-settings-section-title').map((el) => el.textContent.trim());
+    assert.deepEqual(sectionTitles, [
+      'Vision Media Prep & Global Defaults',
+      'External CLI Dependencies',
+      'App Data & Diagnostic Logs'
+    ]);
 
     const stepperIncBtn = doc.querySelectorAll('#setMaxEdgeHost .stepper-btn')[1];
     stepperIncBtn.click();
@@ -1034,13 +1035,8 @@ test('mountSettingsPage renders 2 tabs without 123RF country input, supports aut
     assert.equal(doc.getElementById('setAutosavePill').dataset.state, 'saved');
     assert.equal(doc.getElementById('setAutosavePill').hidden, false);
 
-    doc.getElementById('setImportLegacyBtn').click();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(legacyPayload, { source_path: 'C:\\Legacy\\rjmetadata_config.json', overwrite: true });
-
-    doc.getElementById('setTabToolsBtn').click();
-    assert.equal(doc.getElementById('setToolsPane').hidden, false);
     assert.equal(doc.querySelectorAll('#setDepsTbody [data-tool-row]').length, 3);
+    assert.ok(doc.querySelector('[data-tool-row="exiftool"]').textContent.includes('PSD'));
     assert.equal(
       doc.querySelector('[data-tool-row="ghostscript"] .status-dot-badge--amber').textContent.trim(),
       'Downloading'
@@ -1052,10 +1048,12 @@ test('mountSettingsPage renders 2 tabs without 123RF country input, supports aut
     assert.ok(
       doc.querySelector('[data-tool-row="ghostscript"] [data-dep-state="downloading"]').textContent.includes('42%')
     );
-    assert.equal(
-      doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]').disabled,
-      true
-    );
+    const installedBtn = doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]');
+    assert.equal(installedBtn.disabled, true);
+    assert.equal(installedBtn.textContent.trim(), '');
+    assert.equal(installedBtn.getAttribute('title'), 'Installed');
+    assert.equal(installedBtn.getAttribute('aria-label'), 'Installed');
+    assert.ok(installedBtn.innerHTML.includes('<svg'));
     assert.equal(
       doc.querySelector('[data-tool-row="ffmpeg"] [data-dep-state="missing"]').disabled,
       true
@@ -2275,8 +2273,7 @@ test('mountSettingsPage enforces Addendum 6 column order, 4-state dependency loc
     assert.equal(pill.dataset.state, 'idle');
     assert.equal(pill.hidden, true);
 
-    // 2. Table columns: Tool | Path | Version | Status | Action (no / Source or · path)
-    doc.getElementById('setTabToolsBtn').click();
+    // 2. Table columns: Tool | Path | Version | Status | Action (no / Source or · path, single-page visible immediately)
     const headers = doc.querySelectorAll('.rc-dep-table thead th').map((th) => th.textContent.trim());
     assert.deepEqual(headers, ['Tool', 'Path', 'Version', 'Status', 'Action']);
 
@@ -2286,11 +2283,14 @@ test('mountSettingsPage enforces Addendum 6 column order, 4-state dependency loc
     assert.equal(exifCells[2].textContent.includes('path'), false);
     assert.equal(exifCells[3].textContent.trim(), 'Installed');
 
-    // Installed row renders disabled subtle Installed button (never triggers downloadTool)
+    // Installed row renders disabled check-only icon button (no "Installed" text, never triggers downloadTool)
     const installedBtn = doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]');
     assert.equal(installedBtn.disabled, true);
     assert.equal(installedBtn.classList.contains('btn--dep-installed'), true);
-    assert.equal(installedBtn.textContent.trim(), 'Installed');
+    assert.equal(installedBtn.textContent.trim(), '');
+    assert.equal(installedBtn.getAttribute('title'), 'Installed');
+    assert.equal(installedBtn.getAttribute('aria-label'), 'Installed');
+    assert.ok(installedBtn.innerHTML.includes('<svg'));
     installedBtn.click();
     assert.equal(downloadCalls.length, 0);
 

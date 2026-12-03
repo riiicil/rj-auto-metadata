@@ -4,7 +4,7 @@ import { showToast } from '../components/toast.js';
 import { NUMERIC_BOUNDS } from '../services/validators.js';
 
 const TOOL_METADATA = [
-  { id: 'exiftool', name: 'ExifTool', purpose: 'IPTC/XMP embedding for JPG, PNG, MP4, MOV' },
+  { id: 'exiftool', name: 'ExifTool', purpose: 'IPTC/XMP embedding for JPG, PNG, PSD, MP4, MOV' },
   { id: 'ghostscript', name: 'Ghostscript', purpose: 'EPS and Adobe Illustrator (-dSAFER) rasterizer' },
   { id: 'ffmpeg', name: 'FFmpeg', purpose: 'Uniform multi-frame video sampler' }
 ];
@@ -43,151 +43,102 @@ function resolveProgressButtonLabel(dl) {
 }
 
 /**
- * Mount the 2-tab global Settings view (Vision & Defaults | External Tools & Runtime).
+ * Mount the consolidated single-page global Settings view.
  */
 export function mountSettingsPage(container, ctx) {
-  const { store, api, autosave, router, refreshAll } = ctx;
+  const { store, api, autosave } = ctx;
   const cleanupFns = [];
 
-  let activeTab = store.getState().settingsTab === 'tools' ? 'tools' : 'vision';
   let pollTimer = null;
   let pendingToolId = null;
 
   container.innerHTML = `
     <div class="page-shell">
-      <div class="centered-topbar">
-        <div class="topbar-tabs" role="tablist" aria-label="Settings tabs">
-          <button type="button" class="topbar-tab" id="setTabVisionBtn" role="tab" data-tab="vision">
-            ${renderIcon('sliders')}<span>Vision &amp; Defaults</span>
-          </button>
-          <button type="button" class="topbar-tab" id="setTabToolsBtn" role="tab" data-tab="tools">
-            ${renderIcon('wrench')}<span>External Tools &amp; Runtime</span>
-          </button>
-        </div>
-      </div>
-
       <div class="page-scroll">
         <div class="rc-settings-pane">
-          <div id="setVisionPane" style="display:flex;flex-direction:column;gap:20px;">
-            <section class="rc-settings-section">
-              <div class="rc-settings-section-head">
-                <div>
-                  <div class="rc-settings-section-title">Vision Media Prep &amp; Global Defaults</div>
-                  <div class="rc-settings-section-desc">Changes autosave automatically</div>
+          <section class="rc-settings-section">
+            <div class="rc-settings-section-head">
+              <div>
+                <div class="rc-settings-section-title">Vision Media Prep &amp; Global Defaults</div>
+                <div class="rc-settings-section-desc">Changes autosave automatically</div>
+              </div>
+            </div>
+
+            <div class="rc-settings-panel">
+              <div class="rc-settings-row">
+                <div class="rc-settings-row-info">
+                  <span class="rc-settings-row-label">Vision Max Edge (px)</span>
+                  <span class="rc-settings-row-desc">Longest edge resize cap sent to AI vision models (512-2048 px)</span>
                 </div>
+                <div class="rc-settings-row-control" style="width:140px;" id="setMaxEdgeHost"></div>
               </div>
 
-              <div class="rc-settings-panel">
-                <div class="rc-settings-row">
-                  <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">Vision Max Edge (px)</span>
-                    <span class="rc-settings-row-desc">Longest edge resize cap sent to AI vision models (512-2048 px)</span>
-                  </div>
-                  <div class="rc-settings-row-control" style="width:140px;" id="setMaxEdgeHost"></div>
+              <div class="rc-settings-row">
+                <div class="rc-settings-row-info">
+                  <span class="rc-settings-row-label">Vision JPEG Quality</span>
+                  <span class="rc-settings-row-desc">Encoding quality for AI vision frame preparation (50-95)</span>
                 </div>
+                <div class="rc-settings-row-control" style="width:140px;" id="setJpegQualityHost"></div>
+              </div>
+            </div>
+          </section>
 
-                <div class="rc-settings-row">
-                  <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">Vision JPEG Quality</span>
-                    <span class="rc-settings-row-desc">Encoding quality for AI vision frame preparation (50-95)</span>
-                  </div>
-                  <div class="rc-settings-row-control" style="width:140px;" id="setJpegQualityHost"></div>
+          <section class="rc-settings-section">
+            <div class="rc-settings-section-head">
+              <div>
+                <div class="rc-settings-section-title">External CLI Dependencies</div>
+                <div class="rc-settings-section-desc">On-demand local tools installed into %LOCALAPPDATA%\\RJ Auto Metadata\\tools\\</div>
+              </div>
+              <button type="button" class="btn btn--sm" id="setRefreshDepsBtn">
+                ${renderIcon('refresh')}<span>Refresh Status</span>
+              </button>
+            </div>
+
+            <div class="rc-dep-table-wrap">
+              <table class="rc-dep-table">
+                <colgroup>
+                  <col style="width:28%;" />
+                  <col style="width:30%;" />
+                  <col style="width:12%;" />
+                  <col style="width:15%;" />
+                  <col style="width:15%;" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Tool</th>
+                    <th>Path</th>
+                    <th>Version</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="setDepsTbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="rc-settings-section">
+            <div class="rc-settings-section-head">
+              <div>
+                <div class="rc-settings-section-title">App Data &amp; Diagnostic Logs</div>
+                <div class="rc-settings-section-desc">Open the rotating diagnostic log directory in Explorer (%LOCALAPPDATA%\\.rjautometadata\\logs)</div>
+              </div>
+            </div>
+
+            <div class="rc-settings-panel">
+              <div class="rc-settings-row">
+                <div class="rc-settings-row-info">
+                  <span class="rc-settings-row-label">Diagnostic Logs Directory</span>
+                  <span class="rc-settings-row-desc">Inspect local session logs and backend diagnostics</span>
+                </div>
+                <div class="rc-settings-row-control">
+                  <button type="button" class="btn btn--sm" id="setOpenLogsBtn">
+                    ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
+                  </button>
                 </div>
               </div>
-            </section>
-
-            <section class="rc-settings-section">
-              <div class="rc-settings-section-head">
-                <div>
-                  <div class="rc-settings-section-title">Workspace Studio &amp; Migration</div>
-                  <div class="rc-settings-section-desc">AI Engine providers, keys, models, and prompt bounds autosave inside Workspace</div>
-                </div>
-              </div>
-
-              <div class="rc-settings-panel">
-                <div class="rc-settings-row">
-                  <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">AI Engine &amp; Pipeline Settings</span>
-                    <span class="rc-settings-row-desc">Configure API keys, models, output directory, and platform export toggles</span>
-                  </div>
-                  <div class="rc-settings-row-control">
-                    <button type="button" class="btn btn--sm" id="setGoWorkspaceBtn">Open Workspace</button>
-                  </div>
-                </div>
-
-                <div class="rc-settings-row">
-                  <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">Import Legacy v3 Config</span>
-                    <span class="rc-settings-row-desc">Migrate settings from a legacy v3 rjmetadata_config.json without writing plaintext secrets back</span>
-                  </div>
-                  <div class="rc-settings-row-control">
-                    <button type="button" class="btn btn--sm" id="setImportLegacyBtn">
-                      ${renderIcon('upload')}<span>Import Legacy Config</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          <div id="setToolsPane" style="display:flex;flex-direction:column;gap:20px;" hidden>
-            <section class="rc-settings-section">
-              <div class="rc-settings-section-head">
-                <div>
-                  <div class="rc-settings-section-title">External CLI Dependencies</div>
-                  <div class="rc-settings-section-desc">On-demand local tools installed into %LOCALAPPDATA%\\RJ Auto Metadata\\tools\\</div>
-                </div>
-                <button type="button" class="btn btn--sm" id="setRefreshDepsBtn">
-                  ${renderIcon('refresh')}<span>Refresh Status</span>
-                </button>
-              </div>
-
-              <div class="rc-dep-table-wrap">
-                <table class="rc-dep-table">
-                  <colgroup>
-                    <col style="width:28%;" />
-                    <col style="width:30%;" />
-                    <col style="width:12%;" />
-                    <col style="width:15%;" />
-                    <col style="width:15%;" />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th>Tool</th>
-                      <th>Path</th>
-                      <th>Version</th>
-                      <th>Status</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody id="setDepsTbody"></tbody>
-                </table>
-              </div>
-            </section>
-
-            <section class="rc-settings-section">
-              <div class="rc-settings-section-head">
-                <div>
-                  <div class="rc-settings-section-title">App Data &amp; Diagnostic Logs</div>
-                  <div class="rc-settings-section-desc">Open the rotating diagnostic log directory in Explorer (%LOCALAPPDATA%\\.rjautometadata\\logs)</div>
-                </div>
-              </div>
-
-              <div class="rc-settings-panel">
-                <div class="rc-settings-row">
-                  <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">Diagnostic Logs Directory</span>
-                    <span class="rc-settings-row-desc">Inspect local session logs and backend diagnostics</span>
-                  </div>
-                  <div class="rc-settings-row-control">
-                    <button type="button" class="btn btn--sm" id="setOpenLogsBtn">
-                      ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -203,12 +154,6 @@ export function mountSettingsPage(container, ctx) {
       </footer>
     </div>
   `;
-
-  function setTab(nextTab) {
-    activeTab = nextTab === 'tools' ? 'tools' : 'vision';
-    store.patch({ settingsTab: activeTab });
-    renderAll(store.getState());
-  }
 
   function renderAutosavePill(state) {
     const pill = container.querySelector('#setAutosavePill');
@@ -296,11 +241,11 @@ export function mountSettingsPage(container, ctx) {
             type="button"
             class="btn btn--sm btn--dep-installed"
             data-dep-state="installed"
-            style="white-space:nowrap;"
             disabled
-            title="Already installed"
+            title="Installed"
+            aria-label="Installed"
           >
-            ${renderIcon('check')}<span>Installed</span>
+            ${renderIcon('check')}
           </button>
         `;
       } else if (dlState === 'failed' || dlState === 'error') {
@@ -449,13 +394,6 @@ export function mountSettingsPage(container, ctx) {
   });
   cleanupFns.push(() => jpegQualityStepper.destroy());
 
-  container.querySelector('#setTabVisionBtn')?.addEventListener('click', () => setTab('vision'));
-  container.querySelector('#setTabToolsBtn')?.addEventListener('click', () => setTab('tools'));
-
-  container.querySelector('#setGoWorkspaceBtn')?.addEventListener('click', () => {
-    router?.navigate?.('workspace');
-  });
-
   container.querySelector('#setRefreshDepsBtn')?.addEventListener('click', async () => {
     try {
       const [depRes, dlRes] = await Promise.all([
@@ -480,39 +418,7 @@ export function mountSettingsPage(container, ctx) {
     }
   });
 
-  container.querySelector('#setImportLegacyBtn')?.addEventListener('click', async () => {
-    if (!window.rjMeta?.selectFile) {
-      showToast('Desktop file picker unavailable outside Electron', 'warning');
-      return;
-    }
-    const chosen = await window.rjMeta.selectFile(['json']);
-    if (!chosen) {
-      return;
-    }
-    try {
-      const res = await api.importLegacySettings({ source_path: chosen, overwrite: true });
-      if (res?.settings) {
-        store.setSettings(res.settings);
-      }
-      if (typeof refreshAll === 'function') {
-        await refreshAll();
-      }
-      showToast('Imported legacy v3 configuration cleanly', 'success');
-    } catch (err) {
-      showToast(err?.detail || err?.message || 'Legacy config import failed', 'error');
-    }
-  });
-
   function renderAll(state) {
-    if (state.settingsTab === 'tools' || state.settingsTab === 'vision') {
-      activeTab = state.settingsTab;
-    }
-
-    container.querySelector('#setTabVisionBtn')?.classList.toggle('is-active', activeTab === 'vision');
-    container.querySelector('#setTabToolsBtn')?.classList.toggle('is-active', activeTab === 'tools');
-    container.querySelector('#setVisionPane').hidden = activeTab !== 'vision';
-    container.querySelector('#setToolsPane').hidden = activeTab !== 'tools';
-
     const settings = state.settings || {};
     maxEdgeStepper.setValue(settings.vision_max_edge_px ?? 1024);
     jpegQualityStepper.setValue(settings.vision_jpeg_quality ?? 82);

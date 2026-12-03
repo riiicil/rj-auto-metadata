@@ -6,24 +6,25 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 Complete (`Sub-Phase 5.1`-`5.39` `[COMPLETE]`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.40` `[COMPLETE]`; `5.41`-`5.42` `[PLANNED]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 10 suites and verify dev and dist builds` (`2fa3038` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.39` commit
-- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `49` frontend `node --test`, `169` backend `pytest`, Ruff lint, git hygiene clean) + `.\scripts\build.ps1 -Clean` + packaged CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors)
+- **Latest Commit**: *(this commit)* `feat(providers): update AI presets, add Aivene, and unify Settings` (`bd73729` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.40` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `49` frontend `node --test`, `170` backend `pytest`, Ruff lint, git hygiene clean) + dev CDP (`[CDP_SMOKE_540_OK]`, `0` errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Addendum 10 (`Sub-Phase 5.36`–`5.39`) and all of Phase 5 are complete on `task/electron-vanilla-ui`:
-- Persistent SQLite `job_logs` + disk fallback, `cache/thumbs/` canonical `560px` thumbnail cache + Ghostscript/resvg/pipeline seeding, Vecteezy 7-format `.psd` prep/ExifTool/export support, single-source SemVer manifest sync (`scripts/sync_version.py`), frontend Logs hydration + WS deduplication, Depositphotos unclipped `Editorial` header, sidebar `#resVideoCsvNote`, clean user-facing copy, centered `.toast` alerts, and Single-Item modal `dirtyFields` diff guard are implemented, tested (`49` frontend, `169` pytest), built cleanly, and verified via both dev (`[CDP_SMOKE_538_OK]`) and packaged (`[CDP_SMOKE_538_DIST_OK]`) Chromium CDP runs.
+Sub-Phase `5.40` (Addendum 11 part 1) is complete on `task/electron-vanilla-ui`:
+- Reduced `PROVIDER_PRESETS` to 6 canonical presets (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM` `https://api.koboillm.com/v1`, `Aivene` `https://api.aivene.com/v1`, `Custom`), added graceful legacy fallback (`normalize_legacy_provider`) in `settings.py` and `pipeline_service.py`, exposed non-sensitive `api_key_lengths_by_provider` on `GET`/`PUT /api/settings`, and consolidated `frontend/pages/settings.js` into a single scrollable page with `PSD` in ExifTool's description and a check-only icon in the `installed` Action cell.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. Await owner review/merge of `task/electron-vanilla-ui` into `dev`, or explicit instruction to begin deferred **Phase TBD** (`chore(release)` `4.0.0` release prep).
+1. **Step 1 (`Sub-Phase 5.41`)**: Sync Results & Logs job dropdown (remove `All Jobs`, embed hover trash delete in Logs), render full-length hidden API key bullets in `#wsApiKeysInput` with 1:1 placeholder save mapping, implement Workspace rotating donation CTA (`https://s.id/rjsupport`) beside `Stop` -> `Force Stop`, add 2-button Workspace `Job Finished` (+ Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
+2. **Step 2 (`Sub-Phase 5.42`)**: Expand Addendum 11 backend/frontend test suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke test.
 
 ---
 
@@ -51,7 +52,8 @@ Addendum 10 (`Sub-Phase 5.36`–`5.39`) and all of Phase 5 are complete on `task
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 59 | 2026-12-02 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.39`: Expanded Addendum 10 frontend/backend regression suites (`49` frontend `node --test`, `169` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 60 | 2026-12-03 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.40`: Updated provider registry to 6 canonical presets (`KoboiLLM` `https://api.koboillm.com/v1`, new `Aivene` `https://api.aivene.com/v1`, removed `Groq`/`Mistral`/`Blackbox`/`iLabs` w/ graceful legacy fallback), exposed `api_key_lengths_by_provider` on settings API, and consolidated `settings.js` into 1 scrollable page with `PSD` in ExifTool copy & check-only installed Action icon (`49` frontend, `170` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_540_OK]`) | Sub-Phase `5.41`: Synced Logs/Results dropdown, full-length hidden key bullets, completion popups + SFX, donation CTA & UI motion |
+| 59 | 2026-12-02 | `task/electron-vanilla-ui` | `bd73729` | Sub-Phase `5.39`: Expanded Addendum 10 frontend/backend regression suites (`49` frontend `node --test`, `169` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors) | Sub-Phase `5.40`: Provider cleanup + Aivene, key lengths & single-page Settings |
 | 58 | 2026-12-02 | `task/electron-vanilla-ui` | `2fa3038` | Sub-Phase `5.38`: Hydrated Logs history from `/api/logs` w/ WS dedup, standardized UI thumbnails to `CANONICAL_THUMB_SIZE = 560`, widened Depositphotos `EDITORIAL` header, moved `#resVideoCsvNote` into `Export Platforms` sidebar, removed `"SQLite"` user-facing copy, centered `.toast` icon/close geometry, and added Single-Item modal `dirtyFields` diff guard (`47` frontend, `168` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_538_OK]`) | Sub-Phase `5.39`: Expand Addendum 10 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
 | 57 | 2026-12-02 | `task/electron-vanilla-ui` | `dcbf354` | Sub-Phase `5.37`: Updated Vecteezy compatible extensions to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` with full `.psd` prep/thumbnail/`psd_xmp` EXIF/`8BPS` check/picker support, and unified single-source SemVer from root `package.json` via `scripts/sync_version.py` & dynamic runtime reads (`check.ps1` `[CHECK_OK]`: `46` frontend, `168` pytest, Ruff clean) | Sub-Phase `5.38`: Logs hydration, `560px` UI thumbs, CSV/toast polish & modal `dirtyFields` |
 | 56 | 2026-12-02 | `task/electron-vanilla-ui` | `8685d94` | Sub-Phase `5.36`: Added `JobLog` SQLite persistence (`job_logs` + `ON DELETE CASCADE`), non-blocking log queue writer, `GET /api/logs` + `GET /api/jobs/{id}/logs` w/ legacy disk fallback, persistent `cache/thumbs/` canonical `560px` JPEG cache w/ LRU eviction, fast direct-JPEG Ghostscript args, bounded `resvg_py` SVG scaling, and pipeline cache seeding (`165` pytest, Ruff clean) | Sub-Phase `5.37`: Vecteezy 7-format `.psd` pipeline/EXIF & single-source SemVer sync |

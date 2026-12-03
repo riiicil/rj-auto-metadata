@@ -20,9 +20,14 @@ from app.core.ai_prompt import (
 )
 from app.core.errors import AiClientError
 from app.core.logger import emit_system_log
-from app.core.provider_presets import get_provider_preset
+from app.core.provider_presets import (
+    REMOVED_LEGACY_PROVIDERS,
+    get_provider_preset,
+    normalize_legacy_provider,
+)
 from app.core.security import (
     SECRET_FIELD_KEYS,
+    compute_api_key_lengths_by_provider,
     decrypt_settings_secrets,
     encrypt_settings_secrets,
     mask_settings_secrets,
@@ -45,6 +50,7 @@ from app.schemas.schemas import (
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 _VALID_SETTING_KEYS = frozenset(AppSettingsSchema.model_fields.keys())
+_READ_ONLY_COMPUTED_SETTING_KEYS = frozenset({"api_key_lengths_by_provider"})
 _LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "delay": (0, 3600),
     "workers": (1, 100),
@@ -121,7 +127,24 @@ def _load_stored_settings_raw(db: Session) -> dict[str, Any]:
             result[record.key] = json.loads(record.value)
         except (ValueError, TypeError):
             result[record.key] = record.value
+
+    raw_provider = str(result.get("provider") or "").strip()
+    if raw_provider.lower() in REMOVED_LEGACY_PROVIDERS:
+        fallback_provider = normalize_legacy_provider(
+            raw_provider, str(result.get("custom_base_url") or "")
+        )
+        result["provider"] = fallback_provider
+        result["model"] = _resolve_synced_provider_model(
+            fallback_provider, result.get("selected_model_by_provider")
+        )
     return result
+
+
+def _serialize_masked_settings(decrypted_settings: dict[str, Any]) -> dict[str, Any]:
+    """Return masked settings paired with non-sensitive per-key length metadata."""
+    masked = mask_settings_secrets(decrypted_settings)
+    masked["api_key_lengths_by_provider"] = compute_api_key_lengths_by_provider(decrypted_settings)
+    return masked
 
 
 def load_merged_settings(db: Session, *, decrypt: bool = True) -> dict[str, Any]:
@@ -178,6 +201,18 @@ def _persist_validated_settings(
             prepared[key] = unmask_preserved_secrets(value, current_decrypted[key])
         else:
             prepared[key] = value
+
+    if "provider" in prepared:
+        raw_new_provider = str(prepared.get("provider") or "").strip()
+        effective_custom_url = str(
+            prepared.get("custom_base_url")
+            if "custom_base_url" in prepared
+            else current_decrypted.get("custom_base_url") or ""
+        ).strip()
+        if raw_new_provider.lower() in REMOVED_LEGACY_PROVIDERS:
+            prepared["provider"] = normalize_legacy_provider(
+                raw_new_provider, effective_custom_url
+            )
 
     if "provider" in prepared and "model" not in prepared:
         prev_provider = str(current_decrypted.get("provider") or "").strip().lower()
@@ -247,7 +282,7 @@ def _persist_validated_settings(
             f"Settings save ignored legacy/unsupported keys: {', '.join(sorted(dropped_keys))}",
             level="INFO",
         )
-    return list(saved_payload.keys()), mask_settings_secrets(merged_after)
+    return list(saved_payload.keys()), _serialize_masked_settings(merged_after)
 
 
 def _resolve_provider_keys_for_reveal(
@@ -286,7 +321,7 @@ def _resolve_provider_keys_for_reveal(
 @router.get("")
 def get_settings_endpoint(db: Annotated[Session, Depends(get_session)]) -> dict[str, Any]:
     """Return all application settings with all API keys masked."""
-    return mask_settings_secrets(load_merged_settings(db, decrypt=True))
+    return _serialize_masked_settings(load_merged_settings(db, decrypt=True))
 
 
 @router.post("/reveal-keys", response_model=RevealKeysResponse)
@@ -319,7 +354,10 @@ def update_settings_endpoint(
     )
 
     dropped_keys = [
-        k for k in raw_updates if k in DEAD_LEGACY_SETTING_KEYS or k not in _VALID_SETTING_KEYS
+        k
+        for k in raw_updates
+        if k not in _READ_ONLY_COMPUTED_SETTING_KEYS
+        and (k in DEAD_LEGACY_SETTING_KEYS or k not in _VALID_SETTING_KEYS)
     ]
     filtered_updates = {
         k: v
@@ -389,9 +427,16 @@ def import_legacy_config_endpoint(
     # Fold flat legacy `api_keys` into `api_keys_by_provider[provider]` when no provider pool exists.
     legacy_flat_keys = legacy_data.get("api_keys")
     if isinstance(legacy_flat_keys, list) and legacy_flat_keys:
-        provider_name = str(
-            legacy_data.get("provider") or current_decrypted.get("provider") or "Gemini"
+        effective_custom_url = str(
+            updates.get("custom_base_url")
+            or legacy_data.get("custom_base_url")
+            or current_decrypted.get("custom_base_url")
+            or ""
         ).strip()
+        provider_name = normalize_legacy_provider(
+            str(legacy_data.get("provider") or current_decrypted.get("provider") or "Gemini").strip(),
+            effective_custom_url,
+        )
         base_map = deepcopy(
             updates.get("api_keys_by_provider")
             or current_decrypted.get("api_keys_by_provider")

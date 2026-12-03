@@ -269,9 +269,9 @@ def test_folder_validation_and_job_preflight_errors(
                     "input_dir": str(in_dir),
                     "output_dir": str(out_dir),
                     "settings_override": {
-                        "provider": "Mistral",
+                        "provider": "Aivene",
                         "model": "test-vision-model",
-                        "api_keys_by_provider": {"Mistral": []},
+                        "api_keys_by_provider": {"Aivene": []},
                     },
                 },
             )

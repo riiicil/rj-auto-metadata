@@ -184,6 +184,28 @@ def mask_secret_value(secret: Any) -> Any:
     return f"{trimmed[:4]}...{trimmed[-4:]}"
 
 
+def compute_api_key_lengths_by_provider(settings_dict: dict[str, Any]) -> dict[str, list[int]]:
+    """Return non-sensitive character lengths per saved API key (0 for undecrypted blobs)."""
+    raw_map = settings_dict.get("api_keys_by_provider")
+    if not isinstance(raw_map, dict):
+        return {}
+    lengths_by_provider: dict[str, list[int]] = {}
+    for provider, raw_pool in raw_map.items():
+        name = str(provider or "").strip()
+        if not name:
+            continue
+        if isinstance(raw_pool, list):
+            items = [str(item).strip() for item in raw_pool if str(item).strip()]
+        elif isinstance(raw_pool, str):
+            items = [ln.strip() for ln in raw_pool.replace(",", "\n").splitlines() if ln.strip()]
+        else:
+            items = []
+        lengths_by_provider[name] = [
+            0 if tok.startswith(_ENC_V1_PREFIX) else len(tok) for tok in items
+        ]
+    return lengths_by_provider
+
+
 def mask_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
     """Return a deep copy of settings with all API keys masked for safe UI reads."""
     cloned = copy.deepcopy(settings_dict)

@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), and Addendum 10 (`5.36`-`5.39`) | `[COMPLETE]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[IN_PROGRESS]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -268,6 +268,19 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 #### Sub-Phase 5.39 — `test(ui): expand Addendum 10 suites and verify dev and dist builds` `[COMPLETE]`
 - [x] Expand Addendum 10 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` (with `sync_version.py --check`), rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check.
 - [x] Gate: `.\scripts\check.ps1` exits 0 (`49` frontend `node --test`, `169` backend `pytest`, `sync_version.py --check`, Ruff & Electron `tsc` clean), `.\scripts\build.ps1 -Clean` exits 0, and packaged `dist/win-unpacked/RJ Auto Metadata.exe` passes isolated CDP smoke (`[CDP_SMOKE_538_DIST_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.40 — `feat(providers): update AI presets, add Aivene, and unify Settings` `[COMPLETE]`
+- [x] Update `backend/app/core/provider_presets.py` to 6 canonical presets (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM` `https://api.koboillm.com/v1`, `Aivene` `https://api.aivene.com/v1`, `Custom`), removing `Groq`/`Mistral`/`Blackbox`/`iLabs`, with graceful legacy normalization in `backend/app/api/settings.py` and `backend/app/services/pipeline_service.py` plus non-sensitive `api_key_lengths_by_provider` on `GET`/`PUT /api/settings`.
+- [x] Consolidate `frontend/pages/settings.js` into a single scrollable page (removing top tabs & `Workspace Studio & Migration`), include `PSD` in ExifTool description, and change `installed` Action button to a clean check-only icon (`title="Installed"`, `aria-label="Installed"`).
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`170` backend `pytest`, `49` frontend `node --test`, Ruff & Electron `tsc` clean) and live isolated CDP smoke (`[CDP_SMOKE_540_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.41 — `feat(ui): sync Logs/Results jobs, add popups, donation CTA, and motion` `[PLANNED]`
+- [ ] Sync Results & Logs job dropdown (remove `All Jobs`, embed hover trash delete in Logs), add full-length hidden API key bullets with 1:1 placeholder save mapping, add Workspace rotating donation CTA beside `Stop` -> `Force Stop`, add 2-button Workspace `Job Finished` (+ Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
+- [ ] Gate: `.\scripts\check.ps1` exits 0 and live isolated CDP smoke passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.42 — `test(ui): expand Addendum 11 suites and verify dev and dist builds` `[PLANNED]`
+- [ ] Expand Addendum 11 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke check.
+- [ ] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
 
 ---
 

@@ -553,11 +553,11 @@ async def test_retry_failed_honors_provider_and_model_override(
                 "workers": 1,
                 "selected_model_by_provider": {
                     "OpenAI": "test-openai-model",
-                    "Groq": "test-groq-model",
+                    "KoboiLLM": "test-koboillm-model",
                 },
                 "api_keys_by_provider": {
                     "OpenAI": [encrypt_secret_for_storage("sk-openai-initial-1111")],
-                    "Groq": [encrypt_secret_for_storage("gsk-groq-override-2222")],
+                    "KoboiLLM": [encrypt_secret_for_storage("kb-koboillm-override-2222")],
                 },
             },
         )
@@ -608,18 +608,18 @@ async def test_retry_failed_honors_provider_and_model_override(
         assert observed_calls[0]["model"] == "test-openai-model"
         assert "api.openai.com" in observed_calls[0]["url"]
 
-        # Retry with provider override only (no explicit model): resolves selected_model_by_provider["Groq"]
+        # Retry with provider override only (no explicit model): resolves selected_model_by_provider["KoboiLLM"]
         retried = await queue.retry_failed_items(
             job.id,
-            settings_override={"provider": "Groq"},
+            settings_override={"provider": "KoboiLLM"},
             wait=True,
         )
         assert retried.status == JobStatus.COMPLETED
-        assert retried.provider == "Groq"
-        assert retried.model == "test-groq-model"
-        assert observed_calls[1]["model"] == "test-groq-model"
-        assert "api.groq.com" in observed_calls[1]["url"]
-        assert observed_calls[1]["auth"] == "Bearer gsk-groq-override-2222"
+        assert retried.provider == "KoboiLLM"
+        assert retried.model == "test-koboillm-model"
+        assert observed_calls[1]["model"] == "test-koboillm-model"
+        assert "api.koboillm.com/v1" in observed_calls[1]["url"]
+        assert observed_calls[1]["auth"] == "Bearer kb-koboillm-override-2222"
     finally:
         reset_engine()
         reset_settings_cache()

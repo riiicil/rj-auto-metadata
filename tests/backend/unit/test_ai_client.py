@@ -63,26 +63,27 @@ def test_provider_presets_zero_fallback_models_and_strict_resolution() -> None:
         "Gemini",
         "OpenAI",
         "OpenRouter",
-        "Groq",
-        "Mistral",
-        "Blackbox",
         "KoboiLLM",
-        "iLabs",
+        "Aivene",
         "Custom",
     ]
-    assert len(PROVIDER_PRESETS) == 9
+    assert len(PROVIDER_PRESETS) == 6
     for preset in presets:
         assert "default_model" not in preset
         assert "models" not in preset
 
     assert get_provider_preset("gemini").base_url.endswith("/v1beta/openai/")
     assert resolve_provider_base_url("OpenAI") == "https://api.openai.com/v1"
+    assert resolve_provider_base_url("KoboiLLM") == "https://api.koboillm.com/v1"
+    assert resolve_provider_base_url("Aivene") == "https://api.aivene.com/v1"
+    assert get_provider_preset("aivene").name == "Aivene"
     assert resolve_provider_base_url("Custom", "https://my.proxy/v1") == "https://my.proxy/v1"
 
-    with pytest.raises(AiClientError) as exc_unknown:
-        get_provider_preset("NonExistentProvider")
-    assert exc_unknown.value.code == "PROVIDER_NOT_CONFIGURED"
-    assert is_fatal_ai_error(exc_unknown.value.code) is True
+    for removed in ("Groq", "Mistral", "Blackbox", "iLabs", "NonExistentProvider"):
+        with pytest.raises(AiClientError) as exc_unknown:
+            get_provider_preset(removed)
+        assert exc_unknown.value.code == "PROVIDER_NOT_CONFIGURED"
+        assert is_fatal_ai_error(exc_unknown.value.code) is True
 
     with pytest.raises(AiClientError) as exc_custom:
         resolve_provider_base_url("Custom", "")
@@ -327,7 +328,7 @@ async def test_rate_limit_rotates_keys_with_retry_after_and_sleeps_when_all_cool
         now[0] += delay
 
     client = AsyncAiClient(
-        provider="Groq",
+        provider="KoboiLLM",
         model="vision-model",
         api_keys=["key-one", "key-two"],
         base_delay=0.5,
@@ -371,8 +372,8 @@ async def test_fast_fail_on_401_402_403_404_zero_retries(
         return httpx.Response(status_code, json={"error": {"message": "fail"}}, request=request)
 
     client = AsyncAiClient(
-        provider="Mistral",
-        model="pixtral-large-latest",
+        provider="Aivene",
+        model="vision-large-latest",
         api_keys=["k1", "k2"],
         max_retries=4,
         transport=httpx.MockTransport(handler),
@@ -574,9 +575,9 @@ async def test_fetch_models_and_verify_keys_async() -> None:
         return httpx.Response(500, request=request)
 
     results = await verify_provider_api_keys(
-        provider="Mistral",
+        provider="Aivene",
         api_keys=["k-valid-0001", "k-bad-0002", "k-pay-0003", "k-fallback-0004"],
-        model="pixtral-12b",
+        model="vision-12b",
         transport=httpx.MockTransport(verify_handler),
     )
     assert [r["valid"] for r in results] == [True, False, False, True]
@@ -631,7 +632,9 @@ def test_providers_api_endpoints_auth_saved_keys_and_ssrf(
         providers_resp = client.get("/api/providers")
         assert providers_resp.status_code == 200
         by_name = {p["name"]: p for p in providers_resp.json()["providers"]}
-        assert len(by_name) == 9
+        assert len(by_name) == 6
+        assert by_name["KoboiLLM"]["base_url"] == "https://api.koboillm.com/v1"
+        assert by_name["Aivene"]["base_url"] == "https://api.aivene.com/v1"
         assert by_name["OpenRouter"]["has_saved_keys"] is True
         assert by_name["OpenRouter"]["saved_key_count"] == 1
         assert by_name["OpenRouter"]["selected_model"] == "qwen/qwen2.5-vl"
