@@ -4520,3 +4520,75 @@ test('Global non-native tooltip portal upgrades title attributes, preserves DOM 
     dom.cleanup();
   }
 });
+
+test('Workspace avoids re-mounting banners/notices during autosave cycles, never emits raw bullet keys, and Results video note uses alertTriangle icon', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    let fetchedKeysPayload = null;
+    const ctx = createMockCtx(dom, {
+      api: {
+        fetchProviderModels: async (payload) => {
+          fetchedKeysPayload = payload.api_keys;
+          return {
+            models: ['vision-alpha'],
+            recommended_models: ['vision-alpha'],
+            displayed_models: ['vision-alpha'],
+            total_count: 1,
+            recommended_count: 1
+          };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      ...ctx.store.getState().settings,
+      provider: 'Custom',
+      csv_export_platforms: [],
+      auto_export_csv: true,
+      api_keys_by_provider: { Custom: ['sk-a...1111'] },
+      api_key_lengths_by_provider: { Custom: [42] }
+    });
+    ctx.store.patch({
+      circuitBreaker: { fatal: true, reason: 'Payment required' }
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    const initialZeroHint = doc.getElementById('wsCsvZeroPlatformHint');
+    const initialFatalBanner = doc.querySelector('#wsPreflightBannerHost .banner');
+    assert.ok(initialZeroHint);
+    assert.ok(initialFatalBanner);
+
+    // Autosave status transitions must NOT destroy/re-create identical notices or banners (no animation flicker)
+    ctx.store.patch({ autosaveStatus: 'saving' });
+    ctx.store.patch({ autosaveStatus: 'saved' });
+    ctx.store.patch({ autosaveStatus: 'idle' });
+    assert.equal(doc.getElementById('wsCsvZeroPlatformHint'), initialZeroHint);
+    assert.equal(doc.querySelector('#wsPreflightBannerHost .banner'), initialFatalBanner);
+
+    // Corrupted/orphan bullet lines typed while hidden must NEVER leak into fetchProviderModels or saved settings
+    const keysInput = doc.getElementById('wsApiKeysInput');
+    keysInput.value = `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(18)}`;
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    const lastSavedKeys = ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Custom || [];
+    assert.equal(lastSavedKeys.some((k) => k.includes('\u2022')), false);
+    assert.deepEqual(lastSavedKeys, ['sk-a...1111']);
+
+    doc.getElementById('wsFetchModelsBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(Array.isArray(fetchedKeysPayload));
+    assert.equal(fetchedKeysPayload.some((k) => k.includes('\u2022')), false);
+    unmountWs();
+
+    // Results #resVideoCsvNote uses alertTriangle SVG matching Inspector amber warnings
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    const videoNote = doc.getElementById('resVideoCsvNote');
+    assert.ok(videoNote);
+    assert.equal(videoNote.innerHTML.includes('m10.3 3.9-8 14'), true);
+    unmountRes();
+
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});

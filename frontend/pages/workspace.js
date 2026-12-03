@@ -586,6 +586,9 @@ export function mountWorkspacePage(container, ctx) {
     }
     const rawLines = splitKeyLinesPreserveOrder(rawText || '');
     const slots = maskedKeySlotsByProvider[providerName] || [];
+    const fallbackSaved = Array.isArray(draft.api_keys_by_provider?.[providerName])
+      ? draft.api_keys_by_provider[providerName]
+      : [];
     const usedSlots = new Set();
     const seenResolved = new Set();
     const resolved = [];
@@ -607,7 +610,18 @@ export function mountWorkspacePage(container, ctx) {
             usedSlots.add(matchIdx);
             mappedKey = slots[matchIdx].canonicalMask;
             mappedLen = slots[matchIdx].length;
+          } else if (idx < slots.length && !usedSlots.has(idx)) {
+            usedSlots.add(idx);
+            mappedKey = slots[idx].canonicalMask;
+            mappedLen = slots[idx].length;
+          } else if (idx < fallbackSaved.length && !isBulletMaskLine(fallbackSaved[idx])) {
+            mappedKey = fallbackSaved[idx];
+            mappedLen = getKnownKeyLengths(providerName)[idx] || DEFAULT_MASKED_KEY_LEN;
           }
+        }
+        // Never allow raw Unicode bullet placeholders to leak into saved settings or HTTP headers
+        if (isBulletMaskLine(mappedKey)) {
+          continue;
         }
       } else if (isMaskedKeyPlaceholder(line)) {
         mappedLen = getKnownKeyLengths(providerName)[idx] || DEFAULT_MASKED_KEY_LEN;
@@ -1157,6 +1171,8 @@ export function mountWorkspacePage(container, ctx) {
         } else {
           apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
         }
+      } else if (keysMasked && keys.length > 0 && !(maskedKeySlotsByProvider[providerName]?.length > 0)) {
+        buildHiddenKeyDisplayLines(providerName, keys);
       }
       const activeKeysList = keepRevealed
         ? parseApiKeysInput(apiKeysInput.value)
@@ -1200,68 +1216,67 @@ export function mountWorkspacePage(container, ctx) {
     updateModelFilterToggleUi();
   }
 
+  let lastCsvNoticeHtml = null;
+
   function renderCsvCompatNotice(state) {
     const noticeHost = container.querySelector('#wsCsvCompatNoticeHost');
     if (!noticeHost) {
       return;
     }
+
+    let nextHtml = '';
     const autoExportEnabled = Boolean(draft.auto_export_csv ?? true);
-    if (!autoExportEnabled) {
-      noticeHost.innerHTML = '';
-      return;
-    }
     const activePlatforms = Array.isArray(draft.csv_export_platforms)
       ? draft.csv_export_platforms
       : [];
-    if (activePlatforms.length === 0) {
-      noticeHost.innerHTML = `
+
+    if (autoExportEnabled) {
+      if (activePlatforms.length === 0) {
+        nextHtml = `
         <div class="rc-inline-note rc-inline-note--warning" id="wsCsvZeroPlatformHint">
           ${renderIcon('alertTriangle')}
           <span>Auto-export is enabled, but 0 CSV platforms are selected. Select at least one platform to generate CSVs on finish.</span>
         </div>
       `;
-      return;
-    }
-    const records = getActiveQueueRecords(state);
-    if (records.length === 0) {
-      noticeHost.innerHTML = '';
-      return;
-    }
-
-    const queuedExts = Array.from(
-      new Set(
-        records
-          .map((item) =>
-            extractFileExtension(item.extension || item.filename || item.source_path || item.path || '')
-          )
-          .filter(Boolean)
-      )
-    );
-    if (queuedExts.length === 0) {
-      noticeHost.innerHTML = '';
-      return;
-    }
-
-    const warnings = [];
-    for (const platId of activePlatforms) {
-      const unsupported = queuedExts.filter((ext) => !isExtensionSupportedForPlatform(platId, ext));
-      if (unsupported.length > 0) {
-        const label = EXPORT_PLATFORMS.find((p) => p.id === platId)?.label || platId;
-        warnings.push(`${label} skips ${unsupported.join(', ')}`);
-      }
-    }
-
-    if (warnings.length === 0) {
-      noticeHost.innerHTML = '';
-      return;
-    }
-
-    noticeHost.innerHTML = `
+      } else {
+        const records = getActiveQueueRecords(state);
+        if (records.length > 0) {
+          const queuedExts = Array.from(
+            new Set(
+              records
+                .map((item) =>
+                  extractFileExtension(item.extension || item.filename || item.source_path || item.path || '')
+                )
+                .filter(Boolean)
+            )
+          );
+          if (queuedExts.length > 0) {
+            const warnings = [];
+            for (const platId of activePlatforms) {
+              const unsupported = queuedExts.filter((ext) => !isExtensionSupportedForPlatform(platId, ext));
+              if (unsupported.length > 0) {
+                const label = EXPORT_PLATFORMS.find((p) => p.id === platId)?.label || platId;
+                warnings.push(`${label} skips ${unsupported.join(', ')}`);
+              }
+            }
+            if (warnings.length > 0) {
+              nextHtml = `
       <div class="rc-inline-note rc-inline-note--info" id="wsCsvCompatNotice">
         ${renderIcon('info')}
         <span>Format compatibility: ${escapeHtml(warnings.join('; '))}.</span>
       </div>
     `;
+            }
+          }
+        }
+      }
+    }
+
+    if (nextHtml === lastCsvNoticeHtml) {
+      return;
+    }
+    lastCsvNoticeHtml = nextHtml;
+    noticeHost.innerHTML = nextHtml;
   }
 
   function renderQuickPlatforms() {
@@ -1366,9 +1381,12 @@ export function mountWorkspacePage(container, ctx) {
     }
   }
 
+  let lastAiBannerHtml = null;
+
   function renderAiBannerAndVerify() {
     const bannerHost = container.querySelector('#wsAiBannerHost');
     if (bannerHost) {
+      let nextBannerHtml = '';
       if (aiBanner) {
         const iconName =
           aiBanner.tone === 'success'
@@ -1380,12 +1398,14 @@ export function mountWorkspacePage(container, ctx) {
           aiBanner.tone !== 'success'
             ? `<button type="button" class="btn btn--sm btn--ghost banner-dismiss" id="wsDismissAiBannerBtn" title="Dismiss" aria-label="Dismiss message">${renderIcon('x')}</button>`
             : '';
-        bannerHost.innerHTML = `<div class="banner banner--${aiBanner.tone}">${renderIcon(iconName)}<span style="flex:1;min-width:0;">${escapeHtml(aiBanner.message)}</span>${dismissBtn}</div>`;
+        nextBannerHtml = `<div class="banner banner--${aiBanner.tone}">${renderIcon(iconName)}<span style="flex:1;min-width:0;">${escapeHtml(aiBanner.message)}</span>${dismissBtn}</div>`;
+      }
+      if (nextBannerHtml !== lastAiBannerHtml) {
+        lastAiBannerHtml = nextBannerHtml;
+        bannerHost.innerHTML = nextBannerHtml;
         bannerHost.querySelector('#wsDismissAiBannerBtn')?.addEventListener('click', () => {
           setAiBanner(null);
         });
-      } else {
-        bannerHost.innerHTML = '';
       }
     }
 
@@ -1450,7 +1470,15 @@ export function mountWorkspacePage(container, ctx) {
 
     verifyHost.querySelector('#wsToggleVerifyDetailsBtn')?.addEventListener('click', () => {
       verifyDetailsOpen = !verifyDetailsOpen;
-      renderAiBannerAndVerify();
+      const detailsList = verifyHost.querySelector('#wsVerifyDetailsList');
+      const toggleBtn = verifyHost.querySelector('#wsToggleVerifyDetailsBtn');
+      if (detailsList) {
+        detailsList.hidden = !verifyDetailsOpen;
+      }
+      if (toggleBtn) {
+        toggleBtn.setAttribute('aria-expanded', verifyDetailsOpen ? 'true' : 'false');
+        toggleBtn.textContent = verifyDetailsOpen ? 'Hide' : 'Details';
+      }
     });
     verifyHost.querySelector('#wsDismissVerifyBtn')?.addEventListener('click', () => {
       verifyResults = [];
@@ -1578,6 +1606,8 @@ export function mountWorkspacePage(container, ctx) {
     });
   }
 
+  let lastPreflightHtml = null;
+
   function renderPreflightBanners(state) {
     const preflightHost = container.querySelector('#wsPreflightBannerHost');
     const inspection = state.workspace?.inspection;
@@ -1617,7 +1647,12 @@ export function mountWorkspacePage(container, ctx) {
       );
     }
 
-    preflightHost.innerHTML = banners.join('');
+    const nextHtml = banners.join('');
+    if (nextHtml === lastPreflightHtml) {
+      return;
+    }
+    lastPreflightHtml = nextHtml;
+    preflightHost.innerHTML = nextHtml;
     preflightHost.querySelectorAll('.ws-open-settings-tools').forEach((btn) => {
       btn.addEventListener('click', () => router.navigate('settings'));
     });

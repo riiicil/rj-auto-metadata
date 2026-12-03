@@ -881,6 +881,14 @@ class QueueService:
                 raise JobNotFoundError(job_id)
 
             ai_client = self._build_ai_client(config)
+            if ai_client.on_retry is None:
+                ai_client.on_retry = lambda msg: emit_log(
+                    job_uid,
+                    msg,
+                    level="WARNING",
+                    label=job_label,
+                    db_job_id=job_id,
+                )
             if config.embedding_enabled:
                 resolved_exif = (config.exiftool_path or get_tool_path("exiftool") or "").strip()
                 if resolved_exif:

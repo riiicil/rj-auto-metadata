@@ -341,7 +341,7 @@ export function mountResultsPage(container, ctx) {
           <div class="csv-platform-list" id="resPlatformList"></div>
 
           <div class="res-video-csv-note" id="resVideoCsvNote" hidden>
-            ${renderIcon('info')}
+            ${renderIcon('alertTriangle')}
             <span>Video note: embedded metadata covers Adobe Stock and OS players; Shutterstock, 123RF, Depositphotos, and Vecteezy still require exported CSVs for videos.</span>
           </div>
 
