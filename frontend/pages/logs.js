@@ -127,13 +127,17 @@ export function mountLogsPage(container, ctx) {
       .filter((job) => job && normalizeJobId(job.id) !== null)
       .sort((a, b) => Number(b.id) - Number(a.id));
 
-    return sorted.map((job) => ({
-      value: String(job.id),
-      label: formatJobOptionLabel(job),
-      actionIcon: renderIcon('trash'),
-      actionTitle: 'Delete job',
-      actionDisabled: isJobExecuting(job)
-    }));
+    return sorted.map((job) => {
+      const executing = isJobExecuting(job);
+      return {
+        value: String(job.id),
+        label: formatJobOptionLabel(job),
+        actionIcon: 'trash',
+        actionTitle: executing ? 'Cannot delete a running job' : `Delete Job #${job.id}`,
+        actionTone: 'danger',
+        actionDisabled: executing
+      };
+    });
   }
 
   function resolveJobUidForFilter(state, targetId) {
@@ -220,8 +224,11 @@ export function mountLogsPage(container, ctx) {
       title: `Delete Job #${targetJob.id}?`,
       message: 'This deletes the job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
       tone: 'danger',
+      iconName: 'trash',
       confirmLabel: 'Delete Job',
+      confirmIcon: 'trash',
       confirmVariant: 'danger',
+      hideCancel: true,
       onConfirm: async () => {
         await api.deleteJob(targetJob.id);
         const cur = store.getState();

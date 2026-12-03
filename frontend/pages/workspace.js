@@ -414,7 +414,7 @@ export function mountWorkspacePage(container, ctx) {
                   />
                 </div>
               </div>
-              <div class="banner banner--warning" id="wsMoveOriginalsWarning" hidden>
+              <div class="rc-inline-note rc-inline-note--warning" id="wsMoveOriginalsWarning" hidden>
                 ${renderIcon('alertTriangle')}
                 <span>Destructive cleanup enabled: originals are removed only after copy, EXIF, DB, and CSV verification succeed.</span>
               </div>
@@ -1215,7 +1215,7 @@ export function mountWorkspacePage(container, ctx) {
       : [];
     if (activePlatforms.length === 0) {
       noticeHost.innerHTML = `
-        <div class="banner banner--warning" id="wsCsvZeroPlatformHint">
+        <div class="rc-inline-note rc-inline-note--warning" id="wsCsvZeroPlatformHint">
           ${renderIcon('alertTriangle')}
           <span>Auto-export is enabled, but 0 CSV platforms are selected. Select at least one platform to generate CSVs on finish.</span>
         </div>
@@ -1257,7 +1257,7 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     noticeHost.innerHTML = `
-      <div class="banner banner--info" id="wsCsvCompatNotice">
+      <div class="rc-inline-note rc-inline-note--info" id="wsCsvCompatNotice">
         ${renderIcon('info')}
         <span>Format compatibility: ${escapeHtml(warnings.join('; '))}.</span>
       </div>

@@ -428,7 +428,11 @@ test('Addendum 11 contracts: 6 canonical providers, Aivene/KoboiLLM URLs, donati
   assert.match(tokensCss, /--motion-base:/);
   assert.match(compCss, /\.hud-section-collapse\s*\{/);
   assert.match(compCss, /\.btn--donation\s*\{/);
-  assert.match(compCss, /\.modal-dialog--completion\s*\{/);
+  assert.match(compCss, /\.modal-dialog--completion/);
+  assert.match(compCss, /\.modal-footer\.completion-modal-footer\s*\{/);
+  assert.match(compCss, /\.rc-inline-note\s*\{[^}]*align-items:\s*center;/s);
+  assert.match(compCss, /\.rj-tooltip\s*\{/);
+  assert.match(pagesCss, /\.res-video-csv-note\s*\{[^}]*align-items:\s*center;/s);
   assert.match(compCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(pagesCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });

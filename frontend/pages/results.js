@@ -1757,8 +1757,11 @@ export function mountResultsPage(container, ctx) {
       title: `Delete Job #${targetJob.id}?`,
       message: 'This deletes the job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
       tone: 'danger',
+      iconName: 'trash',
       confirmLabel: 'Delete Job',
+      confirmIcon: 'trash',
       confirmVariant: 'danger',
+      hideCancel: true,
       onConfirm: async () => {
         await api.deleteJob(targetJob.id);
         const cur = store.getState();

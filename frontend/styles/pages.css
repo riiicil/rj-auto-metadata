@@ -82,6 +82,7 @@
     gap: 6px;
     flex-shrink: 0;
     white-space: nowrap;
+    animation: rjPanelReveal var(--motion-fast) var(--ease-out-expo);
   }
 
   .rc-studio-selection-bar .btn {
@@ -457,7 +458,7 @@
 
   .res-video-csv-note {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     margin-top: 8px;
     padding: 8px 10px;
@@ -473,10 +474,13 @@
     display: none;
   }
 
+  .res-video-csv-note:not([hidden]) {
+    animation: rjPanelReveal var(--motion-fast) var(--ease-out-expo);
+  }
+
   .res-video-csv-note svg {
-    width: 13px;
-    height: 13px;
-    margin-top: 1px;
+    width: 14px;
+    height: 14px;
     color: var(--status-amber);
     flex-shrink: 0;
   }
@@ -1139,6 +1143,7 @@
     background: var(--bg-input);
     border: 1px solid var(--rc-border-subtle);
     font-size: 11px;
+    animation: rjPanelReveal var(--motion-fast) var(--ease-out-expo);
   }
 
   .key-verify-counts {
@@ -1260,8 +1265,11 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .key-verify-summary,
     .key-verify-details,
     .ws-editorial-fields,
+    .res-video-csv-note:not([hidden]),
+    .rc-studio-selection-bar:not([hidden]),
     #wsQuickPlatformsWrap:not([hidden]) {
       animation: none !important;
     }

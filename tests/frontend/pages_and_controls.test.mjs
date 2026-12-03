@@ -5,6 +5,7 @@ import { AppStore } from '../../frontend/state.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { CustomSelect } from '../../frontend/components/custom_select.js';
+import { initGlobalTooltips } from '../../frontend/components/tooltip.js';
 import { openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
 import { showToast } from '../../frontend/components/toast.js';
 import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
@@ -4391,6 +4392,7 @@ test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synce
     });
     assert.equal(doc.getElementById('modalRoot').hidden, false);
     assert.equal(doc.getElementById('dialogModalTitle').textContent.trim(), 'Job Completed');
+    assert.equal(doc.getElementById('modalRoot').textContent.includes('0 Failed'), false);
     const jobModalButtons = doc.querySelectorAll('.modal-footer button');
     assert.equal(jobModalButtons.length, 2);
     assert.equal(doc.getElementById('dialogCancelBtn'), null);
@@ -4418,10 +4420,15 @@ test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synce
     assert.equal(doc.querySelector('#logsJobSelectHost [data-value="all"]'), null);
     assert.equal(ctx.store.getState().logsUi.jobId, 21);
 
-    // Inline delete job #20 from Logs dropdown
+    // Inline delete job #20 from Logs dropdown: must render actual trash icon (not fallback info), danger tone, and single-button confirm
     doc.querySelector('#logsJobSelectHost .custom-select-trigger').click();
-    doc.querySelector('#logsJobSelectHost [data-select-action="20"]').click();
+    const logsActionBtn = doc.querySelector('#logsJobSelectHost [data-select-action="20"]');
+    assert.ok(logsActionBtn.classList.contains('is-danger'));
+    assert.equal(logsActionBtn.innerHTML.includes('M3 6h18'), true);
+    assert.equal(logsActionBtn.innerHTML.includes('cx="12"'), false);
+    logsActionBtn.click();
     assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.equal(doc.getElementById('dialogCancelBtn'), null);
     doc.getElementById('dialogConfirmBtn').click();
     await new Promise((r) => setTimeout(r, 25));
     assert.deepEqual(deletedJobIds, [20]);
@@ -4435,7 +4442,7 @@ test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synce
     assert.ok(doc.getElementById('logsViewport').textContent.includes('No jobs yet'));
     unmountEmptyLogs();
 
-    // 4. Results -> CSV Export triggers 2-button Export Complete popup with Donation CTA & Open Output Folder
+    // 4. Results -> CSV Export triggers 2-button Export Complete popup without output folder box
     ctx.store.patch({ jobs: [job21] });
     ctx.store.patchResults({
       selectedJobId: 21,
@@ -4465,12 +4472,50 @@ test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synce
     assert.equal(doc.getElementById('dialogModalTitle').textContent.trim(), 'Export Complete');
     assert.equal(doc.querySelectorAll('.modal-footer button').length, 2);
     assert.equal(doc.querySelectorAll('.completion-platform-chip').length, 2);
+    assert.equal(doc.querySelector('.completion-folder-box'), null);
     doc.getElementById('dialogOpenOutputBtn').click();
     assert.equal(doc.getElementById('modalRoot').hidden, true);
     assert.deepEqual(openedPaths, ['C:\\Out\\Job21\\output_csv']);
     unmountRes();
 
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Global non-native tooltip portal upgrades title attributes, preserves DOM title on leave, and skips sidebar nav tooltips', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const tooltips = initGlobalTooltips({ delayMs: 0 });
+    const tipEl = doc.getElementById('rjTooltip');
+    assert.ok(tipEl);
+
+    const btn = doc.createElement('button');
+    btn.setAttribute('title', 'Refresh models');
+    btn.getBoundingClientRect = () => ({ top: 100, bottom: 130, left: 200, right: 230, width: 30, height: 30 });
+    doc.body.appendChild(btn);
+
+    btn.dispatchEvent({ type: 'mouseover', bubbles: true });
+    assert.equal(tipEl.classList.contains('is-visible'), true);
+    assert.equal(tipEl.textContent, 'Refresh models');
+    assert.equal(btn.getAttribute('title'), null);
+
+    btn.dispatchEvent({ type: 'mouseout', bubbles: true, relatedTarget: doc.body });
+    assert.equal(tipEl.classList.contains('is-visible'), false);
+    assert.equal(btn.getAttribute('title'), 'Refresh models');
+
+    // Sidebar nav-btn[data-tooltip] is ignored by the floating portal (handled by left-rail CSS)
+    const navBtn = doc.createElement('button');
+    navBtn.className = 'nav-btn';
+    navBtn.setAttribute('data-tooltip', 'Workspace (Ctrl+1)');
+    doc.body.appendChild(navBtn);
+    navBtn.dispatchEvent({ type: 'mouseover', bubbles: true });
+    assert.equal(tipEl.classList.contains('is-visible'), false);
+
+    tooltips.dispose();
+    assert.equal(doc.getElementById('rjTooltip'), null);
   } finally {
     dom.cleanup();
   }

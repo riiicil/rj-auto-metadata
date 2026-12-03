@@ -16,7 +16,9 @@ export function openConfirmDialog({
   message = '',
   detailsHtml = '',
   tone = 'warning',
+  iconName = '',
   confirmLabel = 'Confirm',
+  confirmIcon = '',
   cancelLabel = 'Cancel',
   confirmVariant = 'primary',
   hideCancel = false,
@@ -44,7 +46,9 @@ export function openConfirmDialog({
     }
   };
 
-  const iconName = tone === 'danger' ? 'xCircle' : tone === 'info' ? 'info' : 'alertTriangle';
+  const resolvedIcon =
+    iconName || (tone === 'danger' ? 'alertTriangle' : tone === 'info' ? 'info' : 'alertTriangle');
+  const iconTone = tone === 'danger' ? 'red' : tone === 'info' ? 'teal' : 'amber';
   const confirmClass =
     confirmVariant === 'danger'
       ? 'btn btn--danger'
@@ -53,23 +57,25 @@ export function openConfirmDialog({
         : 'btn btn--primary';
 
   modalRoot.innerHTML = `
-    <div class="modal-dialog modal-dialog--sm" role="dialog" aria-modal="true" aria-labelledby="dialogModalTitle">
+    <div class="modal-dialog modal-dialog--sm modal-dialog--confirm" role="dialog" aria-modal="true" aria-labelledby="dialogModalTitle">
       <div class="modal-header">
-        <div class="modal-title" id="dialogModalTitle">${escapeHtml(title)}</div>
+        <div class="modal-title completion-modal-title">
+          <span class="completion-modal-icon completion-modal-icon--${escapeHtml(iconTone)}">${renderIcon(resolvedIcon)}</span>
+          <span id="dialogModalTitle">${escapeHtml(title)}</span>
+        </div>
         <button type="button" class="btn--ghost btn--sm" id="dialogCloseBtn" aria-label="Close dialog">
           ${renderIcon('x')}
         </button>
       </div>
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="banner banner--${escapeHtml(tone)}">
-          ${renderIcon(iconName)}
-          <span>${escapeHtml(message)}</span>
-        </div>
+      <div class="modal-body modal-body--dialog">
+        ${message ? `<p class="dialog-confirm-message">${escapeHtml(message)}</p>` : ''}
         ${detailsHtml}
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer ${hideCancel ? 'modal-footer--single' : ''}">
         ${hideCancel ? '' : `<button type="button" class="btn" id="dialogCancelBtn">${escapeHtml(cancelLabel)}</button>`}
-        <button type="button" class="${confirmClass}" id="dialogConfirmBtn">${escapeHtml(confirmLabel)}</button>
+        <button type="button" class="${confirmClass}" id="dialogConfirmBtn">
+          ${confirmIcon ? renderIcon(confirmIcon) : ''}<span>${escapeHtml(confirmLabel)}</span>
+        </button>
       </div>
     </div>
   `;
@@ -187,7 +193,7 @@ function openDismissibleCompletionModal({
           ${renderIcon('x')}
         </button>
       </div>
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-body modal-body--dialog">
         ${bodyHtml}
       </div>
       <div class="modal-footer completion-modal-footer">
@@ -255,9 +261,11 @@ export function openJobFinishedModal({ job = {}, csvExport = null, onViewResults
       : Number(csvExport?.exported_count ?? 0);
 
   const pills = [
-    `<span class="completion-stat-pill completion-stat-pill--green"><strong>${completed}</strong> Completed</span>`,
-    `<span class="completion-stat-pill ${failed > 0 ? 'completion-stat-pill--red' : ''}"><strong>${failed}</strong> Failed</span>`
+    `<span class="completion-stat-pill completion-stat-pill--green"><strong>${completed}</strong> Completed</span>`
   ];
+  if (failed > 0) {
+    pills.push(`<span class="completion-stat-pill completion-stat-pill--red"><strong>${failed}</strong> Failed</span>`);
+  }
   if (skipped > 0) {
     pills.push(`<span class="completion-stat-pill completion-stat-pill--amber"><strong>${skipped}</strong> Skipped</span>`);
   }
@@ -298,7 +306,6 @@ export function openJobFinishedModal({ job = {}, csvExport = null, onViewResults
 export function openExportCompleteModal({
   exportedPlatforms = [],
   exportedCount = 0,
-  outputDir = '',
   failedPlatforms = [],
   onOpenOutputFolder
 } = {}) {
@@ -315,19 +322,14 @@ export function openExportCompleteModal({
           .join('')}</div>`
       : '';
 
-  const folderHtml = outputDir
-    ? `<div class="completion-folder-box"><span class="eyebrow-label">Output Folder</span><span class="mono completion-folder-path" title="${escapeHtml(outputDir)}">${escapeHtml(outputDir)}</span></div>`
-    : '';
-
   const failedHtml =
     Array.isArray(failedPlatforms) && failedPlatforms.length > 0
-      ? `<div class="banner banner--warning">${renderIcon('alertTriangle')}<span>Failed platforms: ${escapeHtml(failedPlatforms.join(', '))}</span></div>`
+      ? `<div class="rc-inline-note rc-inline-note--warning">${renderIcon('alertTriangle')}<span>Failed platforms: ${escapeHtml(failedPlatforms.join(', '))}</span></div>`
       : '';
 
   const bodyHtml = `
     <p class="completion-modal-subtitle">Exported ${count} platform CSV file${count === 1 ? '' : 's'} successfully.</p>
     ${chipsHtml}
-    ${folderHtml}
     ${failedHtml}
   `;
 

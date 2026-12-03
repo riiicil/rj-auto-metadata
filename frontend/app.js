@@ -9,6 +9,7 @@ import { mountWorkspacePage } from './pages/workspace.js';
 import { mountResultsPage } from './pages/results.js';
 import { mountLogsPage } from './pages/logs.js';
 import { mountSettingsPage } from './pages/settings.js';
+import { initGlobalTooltips } from './components/tooltip.js';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -215,6 +216,7 @@ export async function refreshBootstrapData(api, store) {
 
 export async function bootstrapApp() {
   bindWindowChrome();
+  initGlobalTooltips();
   updateBridgePill('connecting', 'Connecting');
 
   const wsClient = new BridgeWsClient({
