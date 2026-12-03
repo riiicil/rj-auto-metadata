@@ -152,7 +152,7 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
   assert.match(compCss, /input\[type='date'\]\s*\{[^}]*color-scheme:\s*dark;/s);
 });
 
-test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version tag, and local fonts', () => {
+test('HTML shell enforces offline CSP, 5-route activity bar with About in footer, monochrome version tag, and local fonts', () => {
   const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
   assert.match(indexHtml, /default-src 'self' app:/);
   assert.match(indexHtml, /font-src 'self' app:/);
@@ -162,6 +162,9 @@ test('HTML shell enforces offline CSP, 4-route activity bar, monochrome version 
   assert.match(indexHtml, /id="navResultsBtn"[^>]*data-route="results"/);
   assert.match(indexHtml, /id="navLogsBtn"[^>]*data-route="logs"/);
   assert.match(indexHtml, /id="navSettingsBtn"[^>]*data-route="settings"/);
+  assert.match(indexHtml, /id="navAboutBtn"[^>]*data-route="about"/);
+  // Settings lives in .sidebar-nav below Logs; About sits in .sidebar-footer
+  assert.match(indexHtml, /class="sidebar-nav"[\s\S]*?id="navLogsBtn"[\s\S]*?id="navSettingsBtn"[\s\S]*?<\/nav>\s*<div class="sidebar-footer"[\s\S]*?id="navAboutBtn"/);
   assert.doesNotMatch(indexHtml, /navOpenLogsBtn/);
   assert.match(indexHtml, /id="appVersionTag"/);
   assert.doesNotMatch(indexHtml, /id="appVersionTag"[^>]*>\s*\(v?4\.0\.0\)\s*</i);

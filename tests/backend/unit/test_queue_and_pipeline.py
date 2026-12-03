@@ -377,7 +377,7 @@ async def test_circuit_breaker_trips_on_3_consecutive_and_immediate_fatal_401(
         assert res2.status == JobStatus.FAILED
         assert res2.failed_items == 1
         assert res2.cancelled_items == 2
-        assert "API_KEY_INVALID" in (res2.error_message or "")
+        assert "Fatal Stop (401):" in (res2.error_message or "")
 
         fatal_events = [e for e in get_recent_events("jobs") if e.get("type") == "circuit_breaker"]
         assert len(fatal_events) == 1

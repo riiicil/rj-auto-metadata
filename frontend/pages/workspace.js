@@ -249,8 +249,8 @@ export function mountWorkspacePage(container, ctx) {
                 </label>
                 <div class="path-row">
                   <input type="text" class="input-control" id="wsOutputDirInput" placeholder="Select output directory..." />
-                  <button type="button" class="btn btn--sm btn--icon" id="wsBrowseOutputBtn" title="Browse output folder">${renderIcon('folder')}</button>
-                  <button type="button" class="btn btn--sm btn--icon" id="wsOpenOutputBtn" title="Open output folder">${renderIcon('folderOpen')}</button>
+                  <button type="button" class="btn btn--sm btn--icon" id="wsBrowseOutputBtn" title="Browse output folder" aria-label="Browse output folder">${renderIcon('folder')}</button>
+                  <button type="button" class="btn btn--sm btn--icon" id="wsOpenOutputBtn" title="Open output folder" aria-label="Open output folder">${renderIcon('folderOpen')}</button>
                 </div>
               </div>
             </div></div>
@@ -288,7 +288,7 @@ export function mountWorkspacePage(container, ctx) {
                 <div class="field-label">
                   <label for="wsApiKeysInput" id="wsApiKeysLabel">API Keys (0)</label>
                   <div style="display:flex;align-items:center;gap:4px;">
-                    <button type="button" class="btn btn--sm btn--ghost" id="wsToggleKeysMaskBtn" title="Show or hide keys">
+                    <button type="button" class="btn btn--sm btn--ghost" id="wsToggleKeysMaskBtn" title="Show or hide keys" aria-label="Show or hide API keys">
                       ${renderIcon('eye')}
                     </button>
                     <button type="button" class="btn btn--sm" id="wsImportKeysBtn">${renderIcon('upload')}<span>.txt</span></button>
@@ -645,8 +645,10 @@ export function mountWorkspacePage(container, ctx) {
     }
     apiKeysInput.style.webkitTextSecurity = keysMasked ? 'disc' : 'none';
     if (toggleKeysMaskBtn) {
+      const maskLabel = keysMasked ? 'Show API keys' : 'Hide API keys';
       toggleKeysMaskBtn.innerHTML = renderIcon(keysMasked ? 'eye' : 'eyeOff');
-      toggleKeysMaskBtn.title = keysMasked ? 'Show API keys' : 'Hide API keys';
+      toggleKeysMaskBtn.title = maskLabel;
+      toggleKeysMaskBtn.setAttribute('aria-label', maskLabel);
     }
   }
   applyKeyMaskStyle();
@@ -1638,12 +1640,22 @@ export function mountWorkspacePage(container, ctx) {
       }
     }
     if (cb) {
+      const label = cb.fatal ? 'Fatal Stop' : 'Circuit Breaker';
+      const statusTag = cb.http_status ? ` (${cb.http_status})` : '';
+      const cleanedReason = String(cb.reason || '')
+        .replace(/^(?:Fatal Stop|Fatal error|Circuit Breaker)(?:\s*\([^)]*\))?:\s*/i, '')
+        .trim();
       banners.push(
-        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span><strong>${cb.fatal ? 'Fatal Stop' : 'Circuit Breaker'}</strong>: ${escapeHtml(cb.reason || '')}</span></div>`
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span><strong>${label}${statusTag}:</strong> ${escapeHtml(cleanedReason || cb.reason || '')}</span></div>`
       );
     } else if (job?.error_message && (job.status === 'failed' || job.status === 'aborted')) {
+      const rawErr = String(job.error_message || '');
+      const prefixMatch = rawErr.match(/^((?:Fatal Stop|Circuit Breaker)(?:\s*\(\d+\))?):\s*(.*)$/i);
+      const formattedErr = prefixMatch
+        ? `<strong>${escapeHtml(prefixMatch[1])}:</strong> ${escapeHtml(prefixMatch[2])}`
+        : escapeHtml(rawErr);
       banners.push(
-        `<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(job.error_message)}</span></div>`
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span>${formattedErr}</span></div>`
       );
     }
 

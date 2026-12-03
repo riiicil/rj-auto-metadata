@@ -823,10 +823,10 @@ class QueueService:
             preflight_ok, pre_code, pre_msg = self._preflight_runtime_config(config)
             if not preflight_ok:
                 runtime.breaker_tripped = True
-                runtime.breaker_reason = f"{pre_code}: {pre_msg}"
+                runtime.breaker_reason = f"Fatal Stop: {pre_msg}"
                 emit_log(
                     job_uid,
-                    f"Preflight failed: {runtime.breaker_reason}",
+                    f"Preflight failed ({pre_code}): {pre_msg}",
                     level="ERROR",
                     label=job_label,
                     db_job_id=job_id,
@@ -839,6 +839,7 @@ class QueueService:
                         "job_uid": job_uid,
                         "fatal": True,
                         "error_code": pre_code,
+                        "http_status": None,
                         "reason": runtime.breaker_reason,
                         "consecutive_failures": 0,
                         "timestamp": format_utc_iso(utc_now()),
@@ -1057,10 +1058,15 @@ class QueueService:
                             )
                             if should_trip and not runtime.breaker_tripped:
                                 runtime.breaker_tripped = True
+                                status_tag = (
+                                    f" ({result.http_status})"
+                                    if result.http_status is not None
+                                    else ""
+                                )
                                 runtime.breaker_reason = (
-                                    f"Fatal error ({result.error_code}): {result.error_message}"
+                                    f"Fatal Stop{status_tag}: {result.error_message}"
                                     if result.is_fatal
-                                    else f"Circuit breaker tripped after {runtime.consecutive_failures} consecutive failures (last: {result.error_code})"
+                                    else f"Circuit Breaker{status_tag}: Stopped after {runtime.consecutive_failures} consecutive failures."
                                 )
                                 runtime.graceful_stop_event.set()
                                 runtime.force_cancel_event.set()
@@ -1070,6 +1076,7 @@ class QueueService:
                                     "job_uid": job_uid,
                                     "fatal": result.is_fatal,
                                     "error_code": result.error_code,
+                                    "http_status": result.http_status,
                                     "reason": runtime.breaker_reason,
                                     "consecutive_failures": runtime.consecutive_failures,
                                     "timestamp": format_utc_iso(utc_now()),

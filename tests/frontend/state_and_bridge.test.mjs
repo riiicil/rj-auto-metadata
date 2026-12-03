@@ -196,16 +196,18 @@ test('ThumbnailLoader caches blob URLs, deduplicates inflight requests, and revo
   }
 });
 
-test('AppRouter handles 4 Studio routes, normalizes hashes, and triggers before-navigate hooks', () => {
+test('AppRouter handles 5 Studio routes, normalizes hashes, and triggers before-navigate hooks', () => {
   const dom = installDomGlobals();
   try {
     assert.equal(normalizeRoute('#/'), 'workspace');
     assert.equal(normalizeRoute('#/results'), 'results');
     assert.equal(normalizeRoute('#/logs'), 'logs');
     assert.equal(normalizeRoute('#/settings'), 'settings');
+    assert.equal(normalizeRoute('#/about'), 'about');
     assert.equal(normalizeRoute('#/unknown'), 'workspace');
     assert.equal(routeToHash('workspace'), '#/');
     assert.equal(routeToHash('logs'), '#/logs');
+    assert.equal(routeToHash('about'), '#/about');
 
     const store = new AppStore();
     const transitions = [];
@@ -222,16 +224,18 @@ test('AppRouter handles 4 Studio routes, normalizes hashes, and triggers before-
         },
         results: () => mounts.push('results'),
         logs: () => mounts.push('logs'),
-        settings: () => mounts.push('settings')
+        settings: () => mounts.push('settings'),
+        about: () => mounts.push('about')
       }
     });
 
     router.start('workspace');
     router.navigate('logs');
     router.navigate('settings');
-    assert.deepEqual(mounts, ['workspace', 'unmount:workspace', 'logs', 'settings']);
-    assert.deepEqual(transitions, ['null->workspace', 'workspace->logs', 'logs->settings']);
-    assert.equal(dom.document.getElementById('routeBreadcrumb').textContent, 'Settings');
+    router.navigate('about');
+    assert.deepEqual(mounts, ['workspace', 'unmount:workspace', 'logs', 'settings', 'about']);
+    assert.deepEqual(transitions, ['null->workspace', 'workspace->logs', 'logs->settings', 'settings->about']);
+    assert.equal(dom.document.getElementById('routeBreadcrumb').textContent, 'About');
     router.stop();
   } finally {
     dom.cleanup();

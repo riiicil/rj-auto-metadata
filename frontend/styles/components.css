@@ -1970,6 +1970,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 16px;
   }
 
@@ -2049,6 +2050,13 @@
   .rj-tooltip.is-visible {
     opacity: 1;
     transform: translate(0, 0);
+  }
+
+  .btn:focus-visible,
+  .nav-btn:focus-visible,
+  .about-social-card:focus-visible {
+    outline: none;
+    box-shadow: var(--rc-focus-halo);
   }
 
   .toast-container {

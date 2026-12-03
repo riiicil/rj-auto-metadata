@@ -12,6 +12,7 @@ import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
 import { mountResultsPage } from '../../frontend/pages/results.js';
 import { mountLogsPage, formatUiLogMessage } from '../../frontend/pages/logs.js';
 import { mountSettingsPage } from '../../frontend/pages/settings.js';
+import { mountAboutPage, ABOUT_SOCIAL_LINKS, buildSystemInfoText } from '../../frontend/pages/about.js';
 import { BridgeApiError } from '../../frontend/services/api_bridge.js';
 
 function createMockCtx(dom, overrides = {}) {
@@ -4586,6 +4587,89 @@ test('Workspace avoids re-mounting banners/notices during autosave cycles, never
     assert.ok(videoNote);
     assert.equal(videoNote.innerHTML.includes('m10.3 3.9-8 14'), true);
     unmountRes();
+
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Workspace renders concise HTTP-status Fatal Stop / Circuit Breaker banners without double prefixes, and About page renders socials & system info copy', async () => {
+  const openedExternals = [];
+  const dom = installDomGlobals({
+    rjMeta: {
+      openExternal: async (url) => {
+        openedExternals.push(url);
+      }
+    }
+  });
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom);
+    ctx.store.patch({
+      appVersion: '4.0.0-dev.0',
+      platform: 'win32',
+      circuitBreaker: {
+        fatal: true,
+        error_code: 'PAYMENT_REQUIRED',
+        http_status: 402,
+        reason: 'Fatal Stop (402): Payment required or insufficient provider credits. Run Verify in the AI Engine Inspector to check key status.'
+      }
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    const bannerText = doc.querySelector('#wsPreflightBannerHost .banner')?.textContent || '';
+    assert.ok(bannerText.includes('Fatal Stop (402):'));
+    assert.equal(bannerText.includes('Fatal error'), false);
+    assert.equal(bannerText.includes('PAYMENT_REQUIRED'), false);
+
+    ctx.store.patch({
+      circuitBreaker: {
+        fatal: false,
+        error_code: 'RATE_LIMIT_EXCEEDED',
+        http_status: 429,
+        reason: 'Circuit Breaker (429): Stopped after 3 consecutive failures.'
+      }
+    });
+    const cbText = doc.querySelector('#wsPreflightBannerHost .banner')?.textContent || '';
+    assert.ok(cbText.includes('Circuit Breaker (429):'));
+    assert.equal(cbText.includes('RATE_LIMIT_EXCEEDED'), false);
+    unmountWs();
+
+    // Mount About page and verify dynamic version, 5 social links, donation CTA, and Copy System Info
+    const unmountAbout = mountAboutPage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      assert.equal(doc.getElementById('aboutVersionBadge').textContent, 'v4.0.0-dev.0');
+      const socialBtns = doc.querySelectorAll('#aboutSocialGrid .about-social-card');
+      assert.equal(socialBtns.length, 5);
+      assert.deepEqual(
+        ABOUT_SOCIAL_LINKS.map((s) => s.url),
+        [
+          'https://www.youtube.com/@rj-auto',
+          'https://www.tiktok.com/@rjriiicil',
+          'https://www.instagram.com/riiicil/',
+          'https://www.facebook.com/rjriiicilauto/',
+          'https://github.com/riiicil'
+        ]
+      );
+      socialBtns[0].click();
+      doc.getElementById('aboutDonationBtn').click();
+      assert.deepEqual(openedExternals, [
+        'https://www.youtube.com/@rj-auto',
+        'https://s.id/rjsupport'
+      ]);
+
+      doc.getElementById('aboutCopySysInfoBtn').click();
+      await new Promise((r) => setTimeout(r, 15));
+      const expectedInfo = buildSystemInfoText(ctx.store.getState());
+      const copiedText = dom.copiedTexts[dom.copiedTexts.length - 1] || '';
+      assert.equal(copiedText, expectedInfo);
+      assert.ok(copiedText.includes('RJ Auto Metadata v4.0.0-dev.0'));
+      assert.ok(copiedText.includes('ExifTool: installed'));
+      assert.equal(copiedText.includes('key-custom-1'), false);
+    } finally {
+      unmountAbout();
+    }
 
     ctx.autosave.dispose();
   } finally {

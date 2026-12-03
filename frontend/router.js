@@ -2,7 +2,8 @@ const ROUTE_TITLES = Object.freeze({
   workspace: 'Workspace',
   results: 'Results',
   logs: 'Logs',
-  settings: 'Settings'
+  settings: 'Settings',
+  about: 'About'
 });
 
 export function normalizeRoute(rawHash) {

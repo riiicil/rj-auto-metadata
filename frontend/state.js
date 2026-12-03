@@ -746,6 +746,7 @@ export class AppStore {
         circuitBreaker: {
           fatal: Boolean(evt.fatal),
           error_code: evt.error_code || '',
+          http_status: evt.http_status ?? null,
           reason: evt.reason || 'Circuit breaker triggered',
           consecutive_failures: evt.consecutive_failures ?? 0
         }

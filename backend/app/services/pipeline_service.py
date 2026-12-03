@@ -142,6 +142,7 @@ class PipelineItemResult:
     exif_status: str = "pending"
     error_code: str | None = None
     error_message: str | None = None
+    http_status: int | None = None
     is_fatal: bool = False
 
 
@@ -525,6 +526,7 @@ async def process_single_asset(
                 status=ItemStatus.FAILED,
                 error_code=exc.code,
                 error_message=str(exc),
+                http_status=exc.status,
                 is_fatal=is_fatal_ai_error(exc.code),
             )
     finally:

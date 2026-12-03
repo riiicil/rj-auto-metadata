@@ -9,6 +9,7 @@ import { mountWorkspacePage } from './pages/workspace.js';
 import { mountResultsPage } from './pages/results.js';
 import { mountLogsPage } from './pages/logs.js';
 import { mountSettingsPage } from './pages/settings.js';
+import { mountAboutPage } from './pages/about.js';
 import { initGlobalTooltips } from './components/tooltip.js';
 
 function sleep(ms) {
@@ -287,7 +288,8 @@ export async function bootstrapApp() {
       workspace: mountWorkspacePage,
       results: mountResultsPage,
       logs: mountLogsPage,
-      settings: mountSettingsPage
+      settings: mountSettingsPage,
+      about: mountAboutPage
     },
     onBeforeNavigate: () => autosave.flush(),
     context: null
@@ -310,7 +312,7 @@ export async function bootstrapApp() {
     });
   });
 
-  const routeHotkeys = { 1: 'workspace', 2: 'results', 3: 'logs', 4: 'settings' };
+  const routeHotkeys = { 1: 'workspace', 2: 'results', 3: 'logs', 4: 'settings', 5: 'about' };
   globalThis.window?.addEventListener?.('keydown', (evt) => {
     if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && routeHotkeys[evt.key]) {
       evt.preventDefault();

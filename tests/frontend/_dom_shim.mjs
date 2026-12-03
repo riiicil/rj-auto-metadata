@@ -651,6 +651,7 @@ export function installDomGlobals({ rjMeta = null } = {}) {
       <button type="button" class="nav-btn" id="navResultsBtn" data-route="results"></button>
       <button type="button" class="nav-btn" id="navLogsBtn" data-route="logs"></button>
       <button type="button" class="nav-btn" id="navSettingsBtn" data-route="settings"></button>
+      <button type="button" class="nav-btn" id="navAboutBtn" data-route="about"></button>
     </aside>
     <main id="mainStage">
       <div id="appViewRoot"></div>
