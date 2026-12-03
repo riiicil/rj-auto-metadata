@@ -33,6 +33,7 @@ if str(_BACKEND_DIR) not in sys.path:
 import uvicorn
 
 from app.core.config import get_settings
+from app.main import app as fastapi_app
 
 if __name__ == "__main__":
     settings = get_settings()
@@ -40,7 +41,7 @@ if __name__ == "__main__":
     raw_port = (os.environ.get("RJ_BRIDGE_PORT") or "").strip()
     bridge_port = int(raw_port) if raw_port.isdigit() else int(settings.port)
     uvicorn.run(
-        "app.main:app",
+        fastapi_app,
         host=bridge_host,
         port=bridge_port,
         log_level="info",

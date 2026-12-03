@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 from sqlmodel import Session, select
 
+from app.core.config import reset_settings_cache
+from app.core.logger import get_debug_log_path, get_system_log_path
 from app.core.security import get_bridge_token
 from app.db.database import (
     check_db_health,
@@ -134,6 +136,31 @@ def test_settings_auth_ssrf_and_validation_bounds(
         assert bad_kw.status_code == 422
         bad_priority = client.put("/api/settings", json={"priority": "UltraMax"})
         assert bad_priority.status_code == 422
+
+        # Switching provider without passing `model` syncs from selected_model_by_provider (or clears)
+        seeded = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "model": "test-openai-model",
+                "selected_model_by_provider": {
+                    "OpenAI": "test-openai-model",
+                    "KoboiLLM": "test-koboillm-model",
+                },
+            },
+        )
+        assert seeded.status_code == 200
+        assert seeded.json()["settings"]["model"] == "test-openai-model"
+
+        switched_to_koboi = client.put("/api/settings", json={"provider": "KoboiLLM"})
+        assert switched_to_koboi.status_code == 200
+        assert switched_to_koboi.json()["settings"]["provider"] == "KoboiLLM"
+        assert switched_to_koboi.json()["settings"]["model"] == "test-koboillm-model"
+
+        switched_to_aivene = client.put("/api/settings", json={"provider": "Aivene"})
+        assert switched_to_aivene.status_code == 200
+        assert switched_to_aivene.json()["settings"]["provider"] == "Aivene"
+        assert switched_to_aivene.json()["settings"]["model"] == ""
     finally:
         reset_engine()
 
@@ -278,10 +305,14 @@ def test_opt_in_legacy_config_importer(
         assert imported.status_code == 200
         data = imported.json()
         assert data["imported"] is True
-        assert data["settings"]["provider"] == "Groq"
+        # Legacy removed provider 'Groq' normalizes gracefully to 'Gemini' (no custom_base_url)
+        assert data["settings"]["provider"] == "Gemini"
         assert data["settings"]["keyword_count"] == 35
         assert data["settings"]["priority"] == "Balanced"
-        assert data["settings"]["api_keys_by_provider"]["Groq"] == ["gsk_...1222"]
+        assert data["settings"]["api_keys_by_provider"]["Gemini"] == ["gsk_...1222"]
+        assert data["settings"]["api_key_lengths_by_provider"]["Gemini"] == [
+            len("gsk_legacy_key_000111222")
+        ]
         assert "completion_counter" in data["dropped_keys"]
         assert "processed_cache" in data["dropped_keys"]
         # Read-only guarantee on source legacy file
@@ -303,12 +334,12 @@ def test_opt_in_legacy_config_importer(
         assert with_overwrite.status_code == 200
         assert with_overwrite.json()["settings"]["hint"] == "studio product shot"
 
-        # Legacy out-of-range numeric fields (e.g. v3 workers=64, keyword_count=3) clamp to v4 bounds
+        # Legacy out-of-range numeric fields (e.g. v3 workers=150, keyword_count=3) clamp to v4 bounds
         clamped_file = tmp_path / "legacy_clamped_config.json"
         clamped_file.write_text(
             json.dumps(
                 {
-                    "workers": "64",
+                    "workers": "150",
                     "keyword_count": "3",
                     "delay": "-5",
                     "title_max_chars": 999,
@@ -322,7 +353,7 @@ def test_opt_in_legacy_config_importer(
         )
         assert clamped_resp.status_code == 200
         clamped_settings = clamped_resp.json()["settings"]
-        assert clamped_settings["workers"] == 32
+        assert clamped_settings["workers"] == 100
         assert clamped_settings["keyword_count"] == 5
         assert clamped_settings["delay"] == 0
         assert clamped_settings["title_max_chars"] == 300
@@ -532,6 +563,180 @@ def test_job_cancelled_items_migration_and_lifespan_temp_cleanup(
             session.commit()
             session.refresh(job)
             assert job.cancelled_items == 1
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_reveal_keys_endpoint_auth_scoping_no_logging_and_masked_settings(
+    client: TestClient,
+    unauth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+        reset_settings_cache()
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "reveal-test-safe-key-999")
+
+        assert unauth_client.post("/api/settings/reveal-keys", json={"provider": "OpenAI"}).status_code == 401
+        assert (
+            unauth_client.post(
+                "/api/settings/reveal-keys",
+                headers={"X-Bridge-Token": "wrong-token"},
+                json={"provider": "OpenAI"},
+            ).status_code
+            == 403
+        )
+        assert client.post("/api/settings/reveal-keys", json={"provider": "   "}).status_code == 422
+
+        bad_provider = client.post("/api/settings/reveal-keys", json={"provider": "NonExistent"})
+        assert bad_provider.status_code == 400
+        assert bad_provider.headers.get("X-Error-Code") == "PROVIDER_NOT_CONFIGURED"
+
+        openai_key_1 = "sk-openai-reveal-alpha-111111"
+        openai_key_2 = "sk-openai-reveal-beta-222222"
+        koboi_key = "kb-koboillm-reveal-gamma-333333"
+
+        saved = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "api_keys_by_provider": {
+                    "OpenAI": [openai_key_1, openai_key_2],
+                    "KoboiLLM": [koboi_key],
+                },
+            },
+        )
+        assert saved.status_code == 200
+        assert openai_key_1 not in saved.text
+        assert koboi_key not in saved.text
+
+        # GET /api/settings remains strictly masked and exposes non-sensitive key lengths
+        masked_get = client.get("/api/settings")
+        assert masked_get.status_code == 200
+        assert openai_key_1 not in masked_get.text
+        assert masked_get.json()["api_keys_by_provider"]["OpenAI"] == ["sk-o...1111", "sk-o...2222"]
+        assert masked_get.json()["api_key_lengths_by_provider"]["OpenAI"] == [
+            len(openai_key_1),
+            len(openai_key_2),
+        ]
+        assert masked_get.json()["api_key_lengths_by_provider"]["KoboiLLM"] == [len(koboi_key)]
+
+        # Reveal returns decrypted keys strictly for requested provider with Cache-Control: no-store
+        revealed = client.post("/api/settings/reveal-keys", json={"provider": "OpenAI"})
+        assert revealed.status_code == 200
+        assert revealed.headers.get("Cache-Control") == "no-store"
+        body = revealed.json()
+        assert body["provider"] == "OpenAI"
+        assert body["api_keys"] == [openai_key_1, openai_key_2]
+        assert body["count"] == 2
+        assert koboi_key not in revealed.text
+
+        # Case-insensitive provider id lookup resolves canonical preset name
+        revealed_id = client.post("/api/settings/reveal-keys", json={"provider": "openai"})
+        assert revealed_id.status_code == 200
+        assert revealed_id.json()["provider"] == "OpenAI"
+        assert revealed_id.json()["api_keys"] == [openai_key_1, openai_key_2]
+
+        # Provider with no keys returns empty list cleanly
+        empty_rev = client.post("/api/settings/reveal-keys", json={"provider": "Aivene"})
+        assert empty_rev.status_code == 200
+        assert empty_rev.json() == {"provider": "Aivene", "api_keys": [], "count": 0}
+
+        # GET /api/settings and PUT /api/settings still mask after reveal
+        after_get = client.get("/api/settings")
+        assert after_get.status_code == 200
+        assert openai_key_1 not in after_get.text
+
+        # Plaintext revealed secrets must never be written to disk logs
+        for log_path in (get_system_log_path(), get_debug_log_path()):
+            if log_path.is_file():
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                assert openai_key_1 not in log_text
+                assert openai_key_2 not in log_text
+                assert koboi_key not in log_text
+
+        # Undecryptable enc:v1:... blobs (when RJ_SAFE_STORAGE_KEY is absent) are never exposed
+        monkeypatch.delenv("RJ_SAFE_STORAGE_KEY")
+        opaque_cipher = "enc:v1:ElectronSafeStorageOnlyBlobXYZ=="
+        client.put("/api/settings", json={"api_keys_by_provider": {"Custom": [opaque_cipher]}})
+        opaque_get = client.get("/api/settings")
+        assert opaque_get.status_code == 200
+        assert opaque_get.json()["api_key_lengths_by_provider"]["Custom"] == [0]
+        opaque_rev = client.post("/api/settings/reveal-keys", json={"provider": "Custom"})
+        assert opaque_rev.status_code == 200
+        assert opaque_rev.json() == {"provider": "Custom", "api_keys": [], "count": 0}
+        assert opaque_cipher not in opaque_rev.text
+    finally:
+        reset_engine()
+
+
+def test_removed_legacy_providers_normalize_gracefully_and_key_lengths_are_read_only(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.services.pipeline_service import build_pipeline_config
+
+    try:
+        _isolated_db_env(monkeypatch, tmp_path)
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "legacy-provider-fallback-key")
+
+        # 1. Existing SQLite row referencing removed provider without custom_base_url -> Gemini
+        with Session(get_engine()) as session:
+            session.add(AppSetting(key="provider", value=json.dumps("Groq")))
+            session.add(AppSetting(key="model", value=json.dumps("stale-groq-vision")))
+            session.add(
+                AppSetting(
+                    key="selected_model_by_provider",
+                    value=json.dumps({"Gemini": "gemini-vision-test"}),
+                )
+            )
+            session.commit()
+
+        loaded = client.get("/api/settings")
+        assert loaded.status_code == 200
+        assert loaded.json()["provider"] == "Gemini"
+        assert loaded.json()["model"] == "gemini-vision-test"
+
+        # 2. Existing SQLite row referencing removed provider WITH custom_base_url -> Custom
+        with Session(get_engine()) as session:
+            rec_p = session.get(AppSetting, "provider")
+            assert rec_p is not None
+            rec_p.value = json.dumps("iLabs")
+            session.add(rec_p)
+            session.add(
+                AppSetting(
+                    key="custom_base_url",
+                    value=json.dumps("https://proxy.example.com/v1"),
+                )
+            )
+            session.commit()
+
+        loaded_custom = client.get("/api/settings")
+        assert loaded_custom.status_code == 200
+        assert loaded_custom.json()["provider"] == "Custom"
+
+        # 3. Echoing read-only api_key_lengths_by_provider on PUT is silently ignored (not dropped)
+        put_resp = client.put(
+            "/api/settings",
+            json={
+                "provider": "Aivene",
+                "api_key_lengths_by_provider": {"Aivene": [99]},
+            },
+        )
+        assert put_resp.status_code == 200
+        assert "api_key_lengths_by_provider" not in put_resp.json()["dropped_keys"]
+        assert put_resp.json()["settings"]["provider"] == "Aivene"
+
+        # 4. build_pipeline_config normalizes removed legacy providers safely
+        cfg_gemini = build_pipeline_config({"provider": "Mistral", "custom_base_url": ""})
+        assert cfg_gemini.provider == "Gemini"
+        cfg_custom = build_pipeline_config(
+            {"provider": "Blackbox", "custom_base_url": "https://my.proxy/v1"}
+        )
+        assert cfg_custom.provider == "Custom"
     finally:
         reset_engine()
         reset_settings_cache()

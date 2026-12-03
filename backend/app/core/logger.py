@@ -8,9 +8,13 @@ import queue
 import re
 import threading
 from collections import deque
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Session
 
 from app.core.config import get_settings
 from app.core.security import redact_secrets
@@ -25,6 +29,141 @@ _RECENT_EVENTS: dict[str, deque[dict[str, Any]]] = {}
 _RECENT_EVENTS_LIMIT = 100
 
 _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+@dataclass(frozen=True)
+class _DbLogRecord:
+    db_job_id: int
+    job_uid: str
+    level: str
+    message: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class _FlushSentinel:
+    event: threading.Event
+
+
+_DB_LOG_QUEUE: queue.Queue[_DbLogRecord | _FlushSentinel] = queue.Queue()
+_DB_LOG_WORKER_LOCK = threading.Lock()
+_DB_LOG_WORKER: threading.Thread | None = None
+
+
+def _persist_db_log_batch(records: list[_DbLogRecord]) -> None:
+    if not records:
+        return
+    active = get_settings()
+    if not active.db_path.is_file():
+        return
+    from app.db.database import get_engine
+    from app.db.models import JobLog
+
+    try:
+        engine = get_engine()
+        with Session(engine) as session:
+            for rec in records:
+                session.add(
+                    JobLog(
+                        job_id=rec.db_job_id,
+                        job_uid=rec.job_uid,
+                        level=rec.level,
+                        message=rec.message,
+                        created_at=rec.created_at,
+                    )
+                )
+            session.commit()
+    except (SQLAlchemyError, OSError):
+        # Retry individually so one missing/deleted FK job does not drop sibling logs.
+        try:
+            engine = get_engine()
+            for rec in records:
+                try:
+                    with Session(engine) as session:
+                        session.add(
+                            JobLog(
+                                job_id=rec.db_job_id,
+                                job_uid=rec.job_uid,
+                                level=rec.level,
+                                message=rec.message,
+                                created_at=rec.created_at,
+                            )
+                        )
+                        session.commit()
+                except (SQLAlchemyError, OSError):
+                    continue
+        except (SQLAlchemyError, OSError):
+            pass
+
+
+def _db_log_writer_loop() -> None:
+    while True:
+        item = _DB_LOG_QUEUE.get()
+        batch: list[_DbLogRecord] = []
+        flushes: list[threading.Event] = []
+        if isinstance(item, _FlushSentinel):
+            flushes.append(item.event)
+        else:
+            batch.append(item)
+
+        while len(batch) < 50:
+            try:
+                nxt = _DB_LOG_QUEUE.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(nxt, _FlushSentinel):
+                flushes.append(nxt.event)
+            else:
+                batch.append(nxt)
+
+        if batch:
+            _persist_db_log_batch(batch)
+        for ev in flushes:
+            ev.set()
+
+
+def _ensure_db_log_worker() -> None:
+    global _DB_LOG_WORKER
+    if _DB_LOG_WORKER is not None and _DB_LOG_WORKER.is_alive():
+        return
+    with _DB_LOG_WORKER_LOCK:
+        if _DB_LOG_WORKER is None or not _DB_LOG_WORKER.is_alive():
+            worker = threading.Thread(
+                target=_db_log_writer_loop,
+                name="rj-db-log-writer",
+                daemon=True,
+            )
+            worker.start()
+            _DB_LOG_WORKER = worker
+
+
+def _enqueue_db_log(
+    *,
+    db_job_id: int,
+    job_uid: str,
+    level: str,
+    message: str,
+    created_at: datetime,
+) -> None:
+    _ensure_db_log_worker()
+    _DB_LOG_QUEUE.put(
+        _DbLogRecord(
+            db_job_id=db_job_id,
+            job_uid=job_uid,
+            level=level,
+            message=message,
+            created_at=created_at,
+        )
+    )
+
+
+def flush_db_log_queue(timeout: float = 2.0) -> bool:
+    """Wait until all previously queued SQLite job_logs entries have been persisted."""
+    if _DB_LOG_WORKER is None or not _DB_LOG_WORKER.is_alive():
+        return True
+    done = threading.Event()
+    _DB_LOG_QUEUE.put(_FlushSentinel(event=done))
+    return done.wait(timeout=max(0.05, float(timeout)))
 
 
 def get_logs_root() -> Path:
@@ -214,25 +353,44 @@ def emit_log(
     *,
     label: str | None = None,
     dt: datetime | None = None,
+    db_job_id: int | None = None,
 ) -> Path:
-    """Write a secret-redacted log line to logs/YYYY-MM-DD/<slug>_<short_id>.log and broadcast."""
-    timestamp = _format_local_timestamp(dt)
+    """Write a secret-redacted log line to logs/YYYY-MM-DD/<slug>_<short_id>.log, SQLite, and broadcast."""
+    now_local = dt.astimezone() if dt is not None else datetime.now().astimezone()
+    created_at_utc = now_local.astimezone(UTC)
+    timestamp = _format_local_timestamp(now_local)
+    norm_level = str(level or "INFO").strip().upper() or "INFO"
     clean_msg = redact_secrets(message)
-    formatted_msg = f"[{timestamp}] [{level}] {clean_msg}"
+    formatted_msg = f"[{timestamp}] [{norm_level}] {clean_msg}"
 
-    log_file = get_job_log_path(job_id, label=label, dt=dt)
+    log_file = get_job_log_path(job_id, label=label, dt=now_local)
     try:
         with _file_lock, open(log_file, "a", encoding="utf-8") as fh:
             fh.write(formatted_msg + "\n")
     except OSError as exc:
         print(f"Failed to write log for job {job_id}: {redact_secrets(exc)}")
 
+    if db_job_id is not None:
+        try:
+            numeric_job_id = int(db_job_id)
+        except (TypeError, ValueError):
+            numeric_job_id = 0
+        if numeric_job_id > 0:
+            _enqueue_db_log(
+                db_job_id=numeric_job_id,
+                job_uid=str(job_id or ""),
+                level=norm_level,
+                message=clean_msg,
+                created_at=created_at_utc,
+            )
+
     emit_job_event(
         "jobs",
         {
             "type": "log",
             "job_id": job_id,
-            "level": level,
+            "db_job_id": db_job_id,
+            "level": norm_level,
             "timestamp": timestamp,
             "message": clean_msg,
         },

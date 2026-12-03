@@ -27,6 +27,7 @@ _ENC_V1_PREFIX = "enc:v1:"
 LOCAL_LLM_ALLOWED_PORTS = frozenset({11434, 1234})
 
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+_BULLET_MASK_RE = re.compile(r"^\u2022{4,}$")
 _SECRET_FIELD_KEYS = frozenset({"api_key", "api_keys", "api_keys_by_provider"})
 SECRET_FIELD_KEYS = _SECRET_FIELD_KEYS
 _NON_CANONICAL_NUMERIC_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
@@ -184,6 +185,28 @@ def mask_secret_value(secret: Any) -> Any:
     return f"{trimmed[:4]}...{trimmed[-4:]}"
 
 
+def compute_api_key_lengths_by_provider(settings_dict: dict[str, Any]) -> dict[str, list[int]]:
+    """Return non-sensitive character lengths per saved API key (0 for undecrypted blobs)."""
+    raw_map = settings_dict.get("api_keys_by_provider")
+    if not isinstance(raw_map, dict):
+        return {}
+    lengths_by_provider: dict[str, list[int]] = {}
+    for provider, raw_pool in raw_map.items():
+        name = str(provider or "").strip()
+        if not name:
+            continue
+        if isinstance(raw_pool, list):
+            items = [str(item).strip() for item in raw_pool if str(item).strip()]
+        elif isinstance(raw_pool, str):
+            items = [ln.strip() for ln in raw_pool.replace(",", "\n").splitlines() if ln.strip()]
+        else:
+            items = []
+        lengths_by_provider[name] = [
+            0 if tok.startswith(_ENC_V1_PREFIX) else len(tok) for tok in items
+        ]
+    return lengths_by_provider
+
+
 def mask_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
     """Return a deep copy of settings with all API keys masked for safe UI reads."""
     cloned = copy.deepcopy(settings_dict)
@@ -322,6 +345,11 @@ def decrypt_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
     return _transform_settings_secrets(settings_dict, decrypt_secret_from_storage)
 
 
+def is_bullet_mask_placeholder(value: str) -> bool:
+    """Return True when ``value`` is a pure UI bullet placeholder string (e.g. '••••••••')."""
+    return bool(_BULLET_MASK_RE.match(str(value or "").strip()))
+
+
 def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
     """Preserve stored secrets when a caller saves back unchanged masked placeholders."""
     if isinstance(new_val, dict) and isinstance(existing_val, dict):
@@ -347,6 +375,10 @@ def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
                 continue
             stripped = item.strip()
             if not stripped:
+                continue
+            if is_bullet_mask_placeholder(stripped):
+                if idx < len(old_items):
+                    resolved_list.append(old_items[idx])
                 continue
             if idx < len(old_items) and stripped == mask_secret_value(old_items[idx]):
                 resolved_list.append(old_items[idx])
@@ -374,6 +406,10 @@ def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
                 nonlocal token_idx
                 if not stripped_tok:
                     return ""
+                if is_bullet_mask_placeholder(stripped_tok):
+                    resolved = old_tokens[token_idx] if token_idx < len(old_tokens) else ""
+                    token_idx += 1
+                    return resolved
                 resolved = stripped_tok
                 if token_idx < len(old_tokens) and stripped_tok == mask_secret_value(old_tokens[token_idx]):
                     resolved = old_tokens[token_idx]
@@ -387,12 +423,23 @@ def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
                 if not line.strip():
                     merged_lines.append(line)
                 elif "," in line:
-                    resolved_parts = [_resolve_token(part.strip()) for part in line.split(",") if part.strip()]
-                    merged_lines.append(", ".join(resolved_parts))
+                    resolved_parts = [
+                        res
+                        for part in line.split(",")
+                        if part.strip()
+                        for res in (_resolve_token(part.strip()),)
+                        if res
+                    ]
+                    if resolved_parts:
+                        merged_lines.append(", ".join(resolved_parts))
                 else:
-                    merged_lines.append(_resolve_token(line.strip()))
+                    resolved_line = _resolve_token(line.strip())
+                    if resolved_line:
+                        merged_lines.append(resolved_line)
             return "\n".join(merged_lines)
 
+        if is_bullet_mask_placeholder(new_val):
+            return existing_val
         if new_val.strip() and new_val.strip() == mask_secret_value(existing_val):
             return existing_val
         return new_val

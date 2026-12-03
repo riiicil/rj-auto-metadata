@@ -28,12 +28,6 @@ dev = [
   "pytest-asyncio>=0.24",
   "ruff>=0.8",
 ]
-# Temporary deps for Phase 0 legacy src/ characterization tests; remove in Sub-Phase 6.1.
-legacy-baseline = [
-  "openai>=1.0",
-  "portalocker>=3.1",
-  "requests>=2.32",
-]
 build = [
   "pyinstaller>=6.0",
 ]
@@ -61,7 +55,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "src"]
+known-first-party = ["app"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/run.py" = ["E402", "SIM115"]

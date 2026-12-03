@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import resvg_py
 from PIL import Image, ImageOps
@@ -24,10 +25,24 @@ from app.core.config import get_settings
 from app.core.logger import slugify_label
 from app.services.dependency_service import get_ffmpeg_info, get_tool_path
 
-IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png"})
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".tiff", ".tif", ".psd"})
 VECTOR_EXTENSIONS: frozenset[str] = frozenset({".svg", ".eps", ".ai"})
 VIDEO_EXTENSIONS: frozenset[str] = frozenset(
-    {".mp4", ".mov", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".3gp"}
+    {
+        ".mp4",
+        ".mov",
+        ".mkv",
+        ".avi",
+        ".flv",
+        ".wmv",
+        ".mpeg",
+        ".mpg",
+        ".m2ts",
+        ".asf",
+        ".dv",
+        ".gif",
+        ".3gp",
+    }
 )
 SUPPORTED_MEDIA_EXTENSIONS: frozenset[str] = (
     IMAGE_EXTENSIONS | VECTOR_EXTENSIONS | VIDEO_EXTENSIONS
@@ -36,6 +51,43 @@ SUPPORTED_MEDIA_EXTENSIONS: frozenset[str] = (
 DEFAULT_VISION_MAX_EDGE_PX = 1024
 DEFAULT_VISION_JPEG_QUALITY = 82
 DEFAULT_VIDEO_FRAME_COUNT = 3
+
+_HEAVY_SUBPROCESS_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = WeakKeyDictionary()
+_LIGHT_MEDIA_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = WeakKeyDictionary()
+
+
+def compute_heavy_subprocess_limit() -> int:
+    """Return adaptive heavy-subprocess cap ``max(2, min(4, cpu_count // 2))``."""
+    return max(2, min(4, (os.cpu_count() or 4) // 2))
+
+
+def compute_light_media_limit() -> int:
+    """Return lightweight threadpool prep cap ``min(6, cpu_count)``."""
+    return max(1, min(6, os.cpu_count() or 4))
+
+
+def get_heavy_subprocess_semaphore() -> asyncio.Semaphore:
+    """Return an event-loop-scoped semaphore protecting CPU-heavy FFmpeg/Ghostscript runs."""
+    loop = asyncio.get_running_loop()
+    sem = _HEAVY_SUBPROCESS_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(compute_heavy_subprocess_limit())
+        _HEAVY_SUBPROCESS_SEMAPHORES[loop] = sem
+    return sem
+
+
+def get_light_media_semaphore() -> asyncio.Semaphore:
+    """Return an event-loop-scoped semaphore for threaded Pillow/SVG preprocessing."""
+    loop = asyncio.get_running_loop()
+    sem = _LIGHT_MEDIA_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(compute_light_media_limit())
+        _LIGHT_MEDIA_SEMAPHORES[loop] = sem
+    return sem
 
 _DOCTYPE_RE = re.compile(r"<!DOCTYPE[^>\[]*(?:\[[\s\S]*?\])?>", re.IGNORECASE)
 _ENTITY_RE = re.compile(r"<!ENTITY[\s\S]*?>", re.IGNORECASE)
@@ -264,6 +316,12 @@ def _save_pil_for_vision(
                 canvas.close()
             finally:
                 rgba.close()
+        elif working.mode in ("I", "F") or working.mode.startswith("I;16"):
+            gray = working.point(lambda px: int(px) >> 8).convert("L") if working.mode.startswith("I;16") else working.convert("L")
+            try:
+                rgb_img = gray.convert("RGB")
+            finally:
+                gray.close()
         elif working.mode != "RGB":
             rgb_img = working.convert("RGB")
         else:
@@ -310,14 +368,17 @@ def prepare_image_for_vision(
     max_edge_px: int = DEFAULT_VISION_MAX_EDGE_PX,
     jpeg_quality: int = DEFAULT_VISION_JPEG_QUALITY,
 ) -> Path:
-    """Resize/convert a raster image in a single pass with context-managed PIL I/O."""
+    """Resize/convert a raster image (including PSD composite preview) in a single pass."""
     src = Path(source_path)
     if not src.is_file():
         raise MediaPrepError(f"Source media file not found: {src}", code="SOURCE_NOT_FOUND")
     dest = Path(dest_path)
+    is_psd = src.suffix.lower() == ".psd"
 
     try:
         with Image.open(src) as img:
+            if is_psd:
+                img.load()
             return _save_pil_for_vision(
                 img,
                 dest,
@@ -326,7 +387,13 @@ def prepare_image_for_vision(
             )
     except MediaPrepError:
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, EOFError, SyntaxError, NotImplementedError, AttributeError) as exc:
+        if is_psd:
+            raise MediaPrepError(
+                f"Failed to read PSD composite preview from '{src.name}' ({exc}). "
+                "Re-save the PSD in Photoshop with 'Maximize Compatibility' enabled.",
+                code="PSD_PREP_FAILED",
+            ) from exc
         raise MediaPrepError(
             f"Failed to preprocess image '{src.name}': {exc}",
             code="IMAGE_PREP_FAILED",
@@ -389,6 +456,49 @@ def strip_external_svg_references(svg_text: str) -> tuple[str, list[str]]:
     return cleaned, blocked
 
 
+_SVG_TAG_RE = re.compile(r"<svg\b([^>]*)>", re.IGNORECASE)
+_SVG_VIEWBOX_RE = re.compile(
+    r"""\bviewBox\s*=\s*["']\s*[+-]?(?:\d+\.?\d*|\.\d+)\s+[+-]?(?:\d+\.?\d*|\.\d+)\s+([+-]?(?:\d+\.?\d*|\.\d+))\s+([+-]?(?:\d+\.?\d*|\.\d+))\s*["']""",
+    re.IGNORECASE,
+)
+_SVG_WIDTH_ATTR_RE = re.compile(
+    r"""\bwidth\s*=\s*["']\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:px)?\s*["']""",
+    re.IGNORECASE,
+)
+_SVG_HEIGHT_ATTR_RE = re.compile(
+    r"""\bheight\s*=\s*["']\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:px)?\s*["']""",
+    re.IGNORECASE,
+)
+
+
+def _parse_svg_dimensions(svg_text: str) -> tuple[float, float] | None:
+    """Extract positive pixel/user-unit (width, height) from <svg> width/height or viewBox."""
+    match = _SVG_TAG_RE.search(svg_text or "")
+    if not match:
+        return None
+    attrs = match.group(1) or ""
+    w_m = _SVG_WIDTH_ATTR_RE.search(attrs)
+    h_m = _SVG_HEIGHT_ATTR_RE.search(attrs)
+    if w_m and h_m:
+        try:
+            w = float(w_m.group(1))
+            h = float(h_m.group(1))
+            if w > 0.0 and h > 0.0:
+                return w, h
+        except ValueError:
+            pass
+    vb_m = _SVG_VIEWBOX_RE.search(attrs)
+    if vb_m:
+        try:
+            w = float(vb_m.group(1))
+            h = float(vb_m.group(2))
+            if w > 0.0 and h > 0.0:
+                return w, h
+        except ValueError:
+            pass
+    return None
+
+
 def rasterize_svg_to_vision_jpg(
     svg_path: Path | str,
     dest_path: Path | str,
@@ -406,12 +516,23 @@ def rasterize_svg_to_vision_jpg(
         raise MediaPrepError(f"SVG file is empty: {src.name}", code="SVG_RASTER_FAILED")
 
     sanitized_svg, blocked_uris = strip_external_svg_references(raw_svg)
+    safe_edge = max(64, int(max_edge_px))
+    render_kwargs: dict[str, Any] = {
+        "svg_string": sanitized_svg,
+        "background": "#ffffff",
+        "resources_dir": None,
+    }
+    dims = _parse_svg_dimensions(sanitized_svg)
+    if dims is not None:
+        svg_w, svg_h = dims
+        if max(svg_w, svg_h) > float(safe_edge):
+            if svg_w >= svg_h:
+                render_kwargs["width"] = safe_edge
+            else:
+                render_kwargs["height"] = safe_edge
+
     try:
-        png_bytes = resvg_py.svg_to_bytes(
-            svg_string=sanitized_svg,
-            background="#ffffff",
-            resources_dir=None,
-        )
+        png_bytes = resvg_py.svg_to_bytes(**render_kwargs)
     except (ValueError, RuntimeError, OSError) as exc:
         raise MediaPrepError(
             f"Failed to rasterize SVG '{src.name}': {exc}",
@@ -424,7 +545,7 @@ def rasterize_svg_to_vision_jpg(
             out_path = _save_pil_for_vision(
                 img,
                 dest,
-                max_edge_px=max_edge_px,
+                max_edge_px=safe_edge,
                 jpeg_quality=jpeg_quality,
             )
     except (OSError, ValueError) as exc:
@@ -451,6 +572,31 @@ def build_ghostscript_args(gs_exe: str, source_path: Path | str, raw_png_path: P
         "-dGraphicsAlphaBits=4",
         "-dTextAlphaBits=4",
         f"-sOutputFile={Path(raw_png_path)}",
+        "--",
+        str(src.resolve()),
+    ]
+
+
+def build_ghostscript_thumbnail_args(
+    gs_exe: str,
+    source_path: Path | str,
+    dest_jpg_path: Path | str,
+) -> list[str]:
+    """Build fast direct-to-JPEG Ghostscript args enforcing ``-dSAFER`` and ``--``."""
+    src = Path(source_path)
+    crop_flag = "-dEPSCrop" if src.suffix.lower() == ".eps" else "-dUseCropBox"
+    return [
+        gs_exe,
+        "-dSAFER",
+        "-dBATCH",
+        "-dNOPAUSE",
+        "-sDEVICE=jpeg",
+        "-dJPEGQ=80",
+        crop_flag,
+        "-r96",
+        "-dGraphicsAlphaBits=2",
+        "-dTextAlphaBits=2",
+        f"-sOutputFile={Path(dest_jpg_path)}",
         "--",
         str(src.resolve()),
     ]
@@ -483,34 +629,110 @@ async def rasterize_eps_ai_to_vision_jpg(
     raw_png = work_dir / f"{uuid.uuid4().hex}_gs_raw.png"
     cmd = build_ghostscript_args(gs_exe, src, raw_png)
 
-    try:
-        rc, _stdout, stderr = await _run_bounded_subprocess(
-            cmd,
-            timeout_seconds=timeout_seconds,
-            cancel_event=cancel_event,
-            timeout_code="GHOSTSCRIPT_TIMEOUT",
-            error_code="GHOSTSCRIPT_FAILED",
-            label=f"Ghostscript ({src.name})",
-        )
-        if rc != 0:
-            err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
-            raise MediaPrepError(
-                f"Ghostscript failed (code {rc}) for '{src.name}': {err_msg}",
-                code="GHOSTSCRIPT_FAILED",
+    async with get_heavy_subprocess_semaphore():
+        try:
+            rc, _stdout, stderr = await _run_bounded_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                timeout_code="GHOSTSCRIPT_TIMEOUT",
+                error_code="GHOSTSCRIPT_FAILED",
+                label=f"Ghostscript ({src.name})",
             )
-        if not raw_png.is_file() or raw_png.stat().st_size == 0:
-            raise MediaPrepError(
-                f"Ghostscript completed without producing output for '{src.name}'.",
-                code="GHOSTSCRIPT_FAILED",
+            if rc != 0:
+                err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                raise MediaPrepError(
+                    f"Ghostscript failed (code {rc}) for '{src.name}': {err_msg}",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+            if not raw_png.is_file() or raw_png.stat().st_size == 0:
+                raise MediaPrepError(
+                    f"Ghostscript completed without producing output for '{src.name}'.",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+            return await asyncio.to_thread(
+                prepare_image_for_vision,
+                raw_png,
+                dest_path,
+                max_edge_px=max_edge_px,
+                jpeg_quality=jpeg_quality,
             )
-        return prepare_image_for_vision(
-            raw_png,
-            dest_path,
-            max_edge_px=max_edge_px,
-            jpeg_quality=jpeg_quality,
+        finally:
+            raw_png.unlink(missing_ok=True)
+
+
+async def rasterize_eps_ai_to_thumbnail_jpg(
+    source_path: Path | str,
+    dest_path: Path | str,
+    *,
+    work_dir: Path,
+    max_edge_px: int = 560,
+    jpeg_quality: int = 80,
+    ghostscript_path: str | None = None,
+    timeout_seconds: float = 20.0,
+    cancel_event: asyncio.Event | None = None,
+) -> Path:
+    """Rasterize ``.eps`` or ``.ai`` via fast direct-JPEG Ghostscript for thumbnail caching."""
+    src = Path(source_path)
+    if not src.is_file():
+        raise MediaPrepError(f"Source vector file not found: {src}", code="SOURCE_NOT_FOUND")
+
+    gs_exe = (ghostscript_path or get_tool_path("ghostscript") or "").strip()
+    if not gs_exe:
+        raise MediaPrepError(
+            "Ghostscript executable not found. Download Ghostscript in Settings -> Dependencies.",
+            code="GHOSTSCRIPT_NOT_FOUND",
         )
-    finally:
-        raw_png.unlink(missing_ok=True)
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    raw_jpg = work_dir / f"{uuid.uuid4().hex}_gs_thumb.jpg"
+    dest = Path(dest_path)
+    cmd = build_ghostscript_thumbnail_args(gs_exe, src, raw_jpg)
+
+    async with get_heavy_subprocess_semaphore():
+        try:
+            rc, _stdout, stderr = await _run_bounded_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                timeout_code="GHOSTSCRIPT_TIMEOUT",
+                error_code="GHOSTSCRIPT_FAILED",
+                label=f"Ghostscript Thumbnail ({src.name})",
+            )
+            if rc != 0:
+                err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                raise MediaPrepError(
+                    f"Ghostscript failed (code {rc}) for '{src.name}': {err_msg}",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+            if not raw_jpg.is_file() or raw_jpg.stat().st_size == 0:
+                raise MediaPrepError(
+                    f"Ghostscript completed without producing output for '{src.name}'.",
+                    code="GHOSTSCRIPT_FAILED",
+                )
+
+            def _finalize_thumb() -> Path:
+                safe_edge = max(64, int(max_edge_px))
+                use_direct = False
+                with Image.open(raw_jpg) as img:
+                    if max(img.size) <= safe_edge and img.mode == "RGB":
+                        use_direct = True
+                    else:
+                        return _save_pil_for_vision(
+                            img,
+                            dest,
+                            max_edge_px=safe_edge,
+                            jpeg_quality=jpeg_quality,
+                        )
+                if use_direct:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(raw_jpg, dest)
+                    return dest
+                return dest
+
+            return await asyncio.to_thread(_finalize_thumb)
+        finally:
+            raw_jpg.unlink(missing_ok=True)
 
 
 def compute_sample_timestamps(
@@ -602,13 +824,15 @@ def build_ffmpeg_frame_args(
     timestamp_seconds: float,
     raw_png_path: Path | str,
 ) -> list[str]:
-    """Build single-frame FFmpeg extraction arguments."""
+    """Build single-frame FFmpeg extraction arguments capped to 2 decoder threads."""
     return [
         ffmpeg_exe,
         "-nostdin",
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        "2",
         "-ss",
         f"{max(0.0, float(timestamp_seconds)):.3f}",
         "-i",
@@ -691,6 +915,84 @@ def _extract_frames_opencv_sync(
         cap.release()
 
 
+def _extract_gif_frames_pillow_sync(
+    src: Path,
+    work_dir: Path,
+    *,
+    num_frames: int,
+    max_edge_px: int,
+    jpeg_quality: int,
+    cancel_event: asyncio.Event | None,
+) -> list[Path]:
+    """Decode static or animated GIF frame(s) via Pillow as fallback vision JPEGs."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise MediaPrepError(
+            f"GIF extraction cancelled for {src.name}.",
+            code="MEDIA_PREP_CANCELLED",
+        )
+
+    extracted: list[Path] = []
+    try:
+        with Image.open(src) as img:
+            total_frames = max(1, int(getattr(img, "n_frames", 1) or 1))
+            count = min(max(1, int(num_frames)), total_frames)
+            if total_frames == 1 or count == 1:
+                positions = [0 if total_frames == 1 else total_frames // 2]
+            elif count == 2:
+                positions = [int(total_frames * 0.25), int(total_frames * 0.75)]
+            elif count == 3:
+                positions = [
+                    int(total_frames * 0.2),
+                    int(total_frames * 0.5),
+                    int(total_frames * 0.8),
+                ]
+            else:
+                positions = [
+                    min(total_frames - 1, int(total_frames * (i / (count + 1))))
+                    for i in range(1, count + 1)
+                ]
+            unique_positions = sorted(set(positions))
+            stem = slugify_label(src.stem, max_length=40)
+            for idx, pos in enumerate(unique_positions, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise MediaPrepError(
+                        f"GIF extraction cancelled for {src.name}.",
+                        code="MEDIA_PREP_CANCELLED",
+                    )
+                if pos > 0:
+                    img.seek(pos)
+                frame_img = img.convert("RGBA")
+                dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
+                try:
+                    _save_pil_for_vision(
+                        frame_img,
+                        dest_jpg,
+                        max_edge_px=max_edge_px,
+                        jpeg_quality=jpeg_quality,
+                    )
+                finally:
+                    frame_img.close()
+                extracted.append(dest_jpg)
+
+        if not extracted:
+            raise MediaPrepError(
+                f"No frames could be decoded from '{src.name}'.",
+                code="VIDEO_EXTRACT_FAILED",
+            )
+        return extracted
+    except MediaPrepError:
+        for path in extracted:
+            path.unlink(missing_ok=True)
+        raise
+    except (OSError, ValueError, EOFError) as exc:
+        for path in extracted:
+            path.unlink(missing_ok=True)
+        raise MediaPrepError(
+            f"Failed to decode GIF frames from '{src.name}': {exc}",
+            code="VIDEO_EXTRACT_FAILED",
+        ) from exc
+
+
 async def extract_video_frames(
     video_path: Path | str,
     work_dir: Path,
@@ -703,63 +1005,90 @@ async def extract_video_frames(
     timeout_seconds: float = 60.0,
     cancel_event: asyncio.Event | None = None,
 ) -> list[Path]:
-    """Extract representative video frames via FFmpeg (or optional OpenCV fallback) as vision JPEGs."""
+    """Extract representative video frames via FFmpeg (or GIF Pillow / OpenCV fallback) as vision JPEGs."""
     src = Path(video_path)
     if not src.is_file():
         raise MediaPrepError(f"Source video file not found: {src}", code="SOURCE_NOT_FOUND")
     work_dir.mkdir(parents=True, exist_ok=True)
+    is_gif = src.suffix.lower() == ".gif"
 
     ffmpeg_exe = (ffmpeg_path or get_tool_path("ffmpeg") or "").strip()
     if ffmpeg_exe:
-        duration = await probe_video_duration_seconds(
-            src,
-            ffprobe_path=ffprobe_path,
-            ffmpeg_path=ffmpeg_exe,
-            timeout_seconds=min(15.0, float(timeout_seconds)),
-            cancel_event=cancel_event,
-        )
-        timestamps = (
-            compute_sample_timestamps(duration, num_frames)
-            if duration is not None and duration > 0.0
-            else [0.0]
-        )
+        async with get_heavy_subprocess_semaphore():
+            try:
+                duration = await probe_video_duration_seconds(
+                    src,
+                    ffprobe_path=ffprobe_path,
+                    ffmpeg_path=ffmpeg_exe,
+                    timeout_seconds=min(15.0, float(timeout_seconds)),
+                    cancel_event=cancel_event,
+                )
+                timestamps = (
+                    compute_sample_timestamps(duration, num_frames)
+                    if duration is not None and duration > 0.0
+                    else [0.0]
+                )
 
-        stem = slugify_label(src.stem, max_length=40)
-        extracted: list[Path] = []
-        try:
-            for idx, ts in enumerate(timestamps, start=1):
-                raw_png = work_dir / f"{uuid.uuid4().hex}_frame_{idx}.png"
-                dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
-                cmd = build_ffmpeg_frame_args(ffmpeg_exe, src, ts, raw_png)
+                stem = slugify_label(src.stem, max_length=40)
+                extracted: list[Path] = []
                 try:
-                    rc, _stdout, stderr = await _run_bounded_subprocess(
-                        cmd,
-                        timeout_seconds=timeout_seconds,
-                        cancel_event=cancel_event,
-                        timeout_code="VIDEO_EXTRACT_TIMEOUT",
-                        error_code="VIDEO_EXTRACT_FAILED",
-                        label=f"FFmpeg ({src.name})",
-                    )
-                    if rc != 0 or not raw_png.is_file() or raw_png.stat().st_size == 0:
-                        err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
-                        raise MediaPrepError(
-                            f"FFmpeg failed extracting frame {idx} from '{src.name}': {err_msg}",
-                            code="VIDEO_EXTRACT_FAILED",
-                        )
-                    prepare_image_for_vision(
-                        raw_png,
-                        dest_jpg,
+                    for idx, ts in enumerate(timestamps, start=1):
+                        raw_png = work_dir / f"{uuid.uuid4().hex}_frame_{idx}.png"
+                        dest_jpg = work_dir / f"{stem}_frame_{idx}.jpg"
+                        cmd = build_ffmpeg_frame_args(ffmpeg_exe, src, ts, raw_png)
+                        try:
+                            rc, _stdout, stderr = await _run_bounded_subprocess(
+                                cmd,
+                                timeout_seconds=timeout_seconds,
+                                cancel_event=cancel_event,
+                                timeout_code="VIDEO_EXTRACT_TIMEOUT",
+                                error_code="VIDEO_EXTRACT_FAILED",
+                                label=f"FFmpeg ({src.name})",
+                            )
+                            if rc != 0 or not raw_png.is_file() or raw_png.stat().st_size == 0:
+                                err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+                                raise MediaPrepError(
+                                    f"FFmpeg failed extracting frame {idx} from '{src.name}': {err_msg}",
+                                    code="VIDEO_EXTRACT_FAILED",
+                                )
+                            await asyncio.to_thread(
+                                prepare_image_for_vision,
+                                raw_png,
+                                dest_jpg,
+                                max_edge_px=max_edge_px,
+                                jpeg_quality=jpeg_quality,
+                            )
+                            extracted.append(dest_jpg)
+                        finally:
+                            raw_png.unlink(missing_ok=True)
+                    return extracted
+                except Exception:
+                    for path in extracted:
+                        path.unlink(missing_ok=True)
+                    raise
+            except MediaPrepError as exc:
+                if is_gif and exc.code != "MEDIA_PREP_CANCELLED":
+                    return await asyncio.to_thread(
+                        _extract_gif_frames_pillow_sync,
+                        src,
+                        work_dir,
+                        num_frames=num_frames,
                         max_edge_px=max_edge_px,
                         jpeg_quality=jpeg_quality,
+                        cancel_event=cancel_event,
                     )
-                    extracted.append(dest_jpg)
-                finally:
-                    raw_png.unlink(missing_ok=True)
-            return extracted
-        except Exception:
-            for path in extracted:
-                path.unlink(missing_ok=True)
-            raise
+                raise
+
+    if is_gif:
+        return await asyncio.to_thread(
+            _extract_gif_frames_pillow_sync,
+            src,
+            work_dir,
+            num_frames=num_frames,
+            max_edge_px=max_edge_px,
+            jpeg_quality=jpeg_quality,
+            cancel_event=cancel_event,
+        )
 
     try:
         import cv2  # noqa: F401
@@ -812,12 +1141,14 @@ async def prepare_media(
     dest_jpg = scratch / f"{stem}_{uuid.uuid4().hex[:6]}_vision.jpg"
 
     if media_type == "image":
-        out_jpg = prepare_image_for_vision(
-            src,
-            dest_jpg,
-            max_edge_px=max_edge_px,
-            jpeg_quality=jpeg_quality,
-        )
+        async with get_light_media_semaphore():
+            out_jpg = await asyncio.to_thread(
+                prepare_image_for_vision,
+                src,
+                dest_jpg,
+                max_edge_px=max_edge_px,
+                jpeg_quality=jpeg_quality,
+            )
         return PreparedMedia(
             source_path=src,
             media_type="image",
@@ -831,12 +1162,14 @@ async def prepare_media(
 
     if media_type == "vector":
         if ext == ".svg":
-            out_jpg, _blocked = rasterize_svg_to_vision_jpg(
-                src,
-                dest_jpg,
-                max_edge_px=max_edge_px,
-                jpeg_quality=jpeg_quality,
-            )
+            async with get_light_media_semaphore():
+                out_jpg, _blocked = await asyncio.to_thread(
+                    rasterize_svg_to_vision_jpg,
+                    src,
+                    dest_jpg,
+                    max_edge_px=max_edge_px,
+                    jpeg_quality=jpeg_quality,
+                )
         else:
             out_jpg = await rasterize_eps_ai_to_vision_jpg(
                 src,

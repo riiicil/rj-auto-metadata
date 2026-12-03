@@ -66,11 +66,15 @@ class ExifWriteResult:
     args_count: int = 0
     stderr: str = ""
     error: str | None = None
+    error_category: str | None = None
 
 
 EMBED_PROFILES: dict[str, EmbedProfile] = {
     ".jpg": EmbedProfile(name="xmp_iptc", supported=True),
     ".jpeg": EmbedProfile(name="xmp_iptc", supported=True),
+    ".tiff": EmbedProfile(name="xmp_iptc", supported=True),
+    ".tif": EmbedProfile(name="xmp_iptc", supported=True),
+    ".psd": EmbedProfile(name="psd_xmp", supported=True),
     ".png": EmbedProfile(name="png_xmp", supported=True, opt_in_png_xmp=True),
     ".ai": EmbedProfile(name="ai_xmp", supported=True),
     ".eps": EmbedProfile(name="eps_postscript_xmp", supported=True),
@@ -82,10 +86,232 @@ EMBED_PROFILES: dict[str, EmbedProfile] = {
     ".flv": EmbedProfile(name="unsupported", supported=False),
     ".wmv": EmbedProfile(name="unsupported", supported=False),
     ".mpeg": EmbedProfile(name="unsupported", supported=False),
+    ".mpg": EmbedProfile(name="unsupported", supported=False),
+    ".m2ts": EmbedProfile(name="unsupported", supported=False),
+    ".asf": EmbedProfile(name="unsupported", supported=False),
+    ".dv": EmbedProfile(name="unsupported", supported=False),
+    ".gif": EmbedProfile(name="unsupported", supported=False),
     ".3gp": EmbedProfile(name="unsupported", supported=False),
 }
 
 _UNSUPPORTED_PROFILE = EmbedProfile(name="unsupported", supported=False)
+
+_MINOR_ERROR_RETRY_EXTENSIONS: frozenset[str] = frozenset(
+    {".jpg", ".jpeg", ".tiff", ".tif", ".psd", ".eps", ".ai"}
+)
+
+_EXPECTED_MAGIC_BY_EXT: dict[str, frozenset[str]] = {
+    ".jpg": frozenset({"jpeg"}),
+    ".jpeg": frozenset({"jpeg"}),
+    ".tiff": frozenset({"tiff"}),
+    ".tif": frozenset({"tiff"}),
+    ".psd": frozenset({"psd"}),
+    ".png": frozenset({"png"}),
+    ".ai": frozenset({"pdf", "postscript"}),
+    ".eps": frozenset({"postscript", "pdf"}),
+    ".mp4": frozenset({"mp4_mov"}),
+    ".mov": frozenset({"mp4_mov"}),
+}
+
+_FRIENDLY_FORMAT_NAMES: dict[str, str] = {
+    "jpeg": "JPEG",
+    "png": "PNG",
+    "psd": "PSD",
+    "webp": "WebP",
+    "heic": "HEIC/HEIF",
+    "avif": "AVIF",
+    "gif": "GIF",
+    "tiff": "TIFF",
+    "bmp": "BMP",
+    "pdf": "PDF",
+    "postscript": "PostScript/EPS",
+    "svg_xml": "SVG/XML",
+    "html": "HTML",
+    "mp4_mov": "MP4/MOV",
+    "mkv_webm": "MKV/WebM",
+    "avi": "AVI",
+}
+
+_HEIC_FTYP_BRANDS: frozenset[bytes] = frozenset(
+    {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
+)
+_AVIF_FTYP_BRANDS: frozenset[bytes] = frozenset({b"avif", b"avis"})
+_MP4_MOV_FTYP_BRANDS: frozenset[bytes] = frozenset(
+    {
+        b"qt  ",
+        b"isom",
+        b"iso2",
+        b"mp41",
+        b"mp42",
+        b"avc1",
+        b"M4V ",
+        b"M4A ",
+        b"3gp4",
+        b"3gp5",
+        b"3gp6",
+        b"dash",
+        b"MSNV",
+    }
+)
+
+
+def detect_magic_format(header: bytes) -> str | None:
+    """Identify the actual container/image format from leading file magic bytes."""
+    if not header or len(header) < 4:
+        return None
+    if header.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if header.startswith(b"8BPS"):
+        return "psd"
+    if len(header) >= 12 and header[:4] == b"RIFF":
+        riff_type = header[8:12]
+        if riff_type == b"WEBP":
+            return "webp"
+        if riff_type == b"AVI ":
+            return "avi"
+    if header[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if header[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
+        return "tiff"
+    if header.startswith(b"BM"):
+        return "bmp"
+    if header.startswith(b"%PDF-"):
+        return "pdf"
+    if header.startswith(b"%!PS") or header.startswith(b"\xc5\xd0\xd3\xc6"):
+        return "postscript"
+    if header.startswith(b"\x1a\x45\xdf\xa3"):
+        return "mkv_webm"
+    if len(header) >= 12 and header[4:8] == b"ftyp":
+        brand = header[8:12]
+        if brand in _AVIF_FTYP_BRANDS:
+            return "avif"
+        if brand in _HEIC_FTYP_BRANDS:
+            return "heic"
+        if brand in _MP4_MOV_FTYP_BRANDS:
+            return "mp4_mov"
+
+    trimmed = header.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if trimmed.startswith(b"<!doctype html") or trimmed.startswith(b"<html"):
+        return "html"
+    if trimmed.startswith(b"<svg") or trimmed.startswith(b"<?xml"):
+        return "svg_xml"
+    return None
+
+
+def detect_format_mismatch(file_path: Path | str) -> tuple[str, str] | None:
+    """Return ``(detected_format, diagnostic_message)`` when file magic bytes conflict with extension."""
+    path = Path(file_path)
+    ext = path.suffix.lower()
+    expected = _EXPECTED_MAGIC_BY_EXT.get(ext)
+    if expected is None or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(64)
+    except OSError:
+        return None
+
+    detected = detect_magic_format(header)
+    if detected is None or detected in expected:
+        return None
+    friendly = _FRIENDLY_FORMAT_NAMES.get(detected, detected.upper())
+    msg = (
+        f"Format mismatch: '{path.name}' has extension '{ext}' but actual file header is {friendly}. "
+        "Re-save or rename the asset to match its real format before embedding EXIF."
+    )
+    return detected, msg
+
+
+def classify_exif_error(raw_error: str) -> tuple[str, str]:
+    """Classify ExifTool error text into a diagnostic category and concise message."""
+    cleaned = re.sub(r"\s+", " ", str(raw_error or "")).strip()
+    if len(cleaned) > 400:
+        cleaned = f"{cleaned[:397]}..."
+    lower = cleaned.lower()
+
+    if any(
+        tok in lower
+        for tok in (
+            "worker pipe error",
+            "worker terminated unexpectedly",
+            "pipes unavailable",
+            "broken exiftool pipe",
+        )
+    ):
+        return "worker_error", cleaned
+
+    if any(
+        tok in lower
+        for tok in (
+            "format mismatch",
+            "not a valid",
+            "looks more like a",
+            "unknown file type",
+            "file format error",
+            "cannot write",
+        )
+    ):
+        msg = cleaned if lower.startswith("format mismatch") else f"Format mismatch: {cleaned}"
+        return "format_mismatch", msg
+
+    if any(
+        tok in lower
+        for tok in (
+            "permission denied",
+            "access is denied",
+            "read-only",
+            "read only",
+            "error renaming temporary file",
+            "error creating temporary file",
+            "cannot open",
+            "error opening",
+            "being used by another process",
+            "sharing violation",
+            "resource busy",
+        )
+    ):
+        return "read_only_or_locked", f"File is read-only or locked by another application: {cleaned}"
+
+    if any(
+        tok in lower
+        for tok in (
+            "corrupt",
+            "truncated",
+            "premature end",
+            "bad format",
+            "bad makernote",
+            "bad ifd",
+            "invalid atom",
+            "moov",
+            "mdat",
+            "format error in file",
+            "error reading",
+            "xref",
+            "trailer",
+            "minor",
+        )
+    ):
+        return (
+            "corrupted_container",
+            f"Corrupted or unreadable container/metadata structure: {cleaned}",
+        )
+
+    return "exiftool_error", cleaned
+
+
+def build_minor_error_retry_args(args: list[str]) -> list[str]:
+    """Return a copy of ``args`` with ExifTool ``-m`` (ignore minor errors) enabled."""
+    if "-m" in args:
+        return list(args)
+    retry_args = list(args)
+    try:
+        insert_idx = retry_args.index("-overwrite_original") + 1
+    except ValueError:
+        insert_idx = 0
+    retry_args.insert(insert_idx, "-m")
+    return retry_args
 
 
 class _ExifTimeoutError(TimeoutError):
@@ -207,22 +433,73 @@ def build_exiftool_args(
                 "-XMP-dc:Description=",
                 "-XMP-dc:Subject=",
                 "-IPTC:ObjectName=",
+                "-IPTC:Headline=",
+                "-IPTC:Caption-Abstract=",
+                "-IPTC:Keywords=",
+                "-XMP-photoshop:Headline=",
+                "-EXIF:ImageDescription=",
+                "-EXIF:XPTitle=",
+                "-EXIF:XPSubject=",
+                "-EXIF:XPKeywords=",
+                "-EXIF:XPComment=",
+            ]
+        )
+        if proc_title:
+            args.extend(
+                [
+                    f"-XMP-dc:Title={proc_title}",
+                    f"-IPTC:ObjectName={proc_title[:64]}",
+                    f"-IPTC:Headline={proc_title[:200]}",
+                    f"-XMP-photoshop:Headline={proc_title}",
+                ]
+            )
+        if proc_desc:
+            args.extend(
+                [
+                    f"-XMP-dc:Description={proc_desc}",
+                    f"-IPTC:Caption-Abstract={proc_desc[:2000]}",
+                    f"-EXIF:ImageDescription={proc_desc[:2000]}",
+                    f"-EXIF:XPComment={proc_desc[:2000]}",
+                ]
+            )
+        for tag in proc_tags:
+            args.append(f"-XMP-dc:Subject+={tag}")
+            args.append(f"-IPTC:Keywords+={tag[:64]}")
+        args.append("-Photoshop:IPTCDigest=new")
+
+    elif pname == "psd_xmp":
+        args.extend(
+            [
+                "-XMP-dc:Title=",
+                "-XMP-dc:Description=",
+                "-XMP-dc:Subject=",
+                "-XMP-photoshop:Headline=",
+                "-IPTC:ObjectName=",
+                "-IPTC:Headline=",
                 "-IPTC:Caption-Abstract=",
                 "-IPTC:Keywords=",
             ]
         )
         if proc_title:
-            args.append(f"-XMP-dc:Title={proc_title}")
+            args.extend(
+                [
+                    f"-XMP-dc:Title={proc_title}",
+                    f"-XMP-photoshop:Headline={proc_title}",
+                    f"-IPTC:ObjectName={proc_title[:64]}",
+                    f"-IPTC:Headline={proc_title[:200]}",
+                ]
+            )
         if proc_desc:
-            args.append(f"-XMP-dc:Description={proc_desc}")
+            args.extend(
+                [
+                    f"-XMP-dc:Description={proc_desc}",
+                    f"-IPTC:Caption-Abstract={proc_desc[:2000]}",
+                ]
+            )
         for tag in proc_tags:
             args.append(f"-XMP-dc:Subject+={tag}")
-        if proc_title:
-            args.append(f"-IPTC:ObjectName={proc_title[:64]}")
-        if proc_desc:
-            args.append(f"-IPTC:Caption-Abstract={proc_desc[:2000]}")
-        for tag in proc_tags:
             args.append(f"-IPTC:Keywords+={tag[:64]}")
+        args.append("-Photoshop:IPTCDigest=new")
 
     elif pname == "png_xmp":
         args.extend(["-XMP-dc:Title=", "-XMP-dc:Description=", "-XMP-dc:Subject="])
@@ -300,44 +577,53 @@ def build_exiftool_args(
     elif pname == "video_quicktime_xmp":
         args.extend(
             [
-                "-Keywords=",
-                "-Subject=",
+                "-XMP-dc:Title=",
+                "-XMP-dc:Description=",
                 "-XMP-dc:Subject=",
                 "-XMP:Subject=",
                 "-XMP:Keywords=",
+                "-QuickTime:Title=",
+                "-QuickTime:Description=",
+                "-ItemList:Title=",
+                "-ItemList:Comment=",
+                "-ItemList:Keywords=",
+                "-Keys:Title=",
+                "-Keys:Description=",
+                "-Keys:Keywords=",
+                "-Microsoft:Category=",
+                "-Microsoft:Subtitle=",
+                "-Keywords=",
+                "-Subject=",
             ]
         )
         if proc_title:
             args.extend(
                 [
-                    f"-Title={proc_title}",
-                    f"-XMP:Title={proc_title}",
                     f"-XMP-dc:Title={proc_title}",
                     f"-QuickTime:Title={proc_title}",
+                    f"-ItemList:Title={proc_title}",
+                    f"-Keys:Title={proc_title}",
                 ]
             )
         if proc_desc:
             args.extend(
                 [
-                    f"-Description={proc_desc}",
-                    f"-XMP:Description={proc_desc}",
                     f"-XMP-dc:Description={proc_desc}",
-                    f"-Comment={proc_desc}",
                     f"-QuickTime:Description={proc_desc}",
+                    f"-ItemList:Comment={proc_desc}",
+                    f"-Keys:Description={proc_desc}",
                 ]
             )
         if proc_tags:
-            joined = ",".join(proc_tags)
-            args.extend(
-                [
-                    f"-Keywords={joined}",
-                    f"-Subject={joined}",
-                    f"-XMP:Keywords={joined}",
-                    f"-XMP:Subject={joined}",
-                ]
-            )
             for tag in proc_tags:
-                args.append(f"-XMP-dc:Subject+={tag}")
+                args.extend(
+                    [
+                        f"-XMP-dc:Subject+={tag}",
+                        f"-ItemList:Keywords+={tag}",
+                        f"-Keys:Keywords+={tag}",
+                    ]
+                )
+            args.append(f"-Microsoft:Category={'; '.join(proc_tags)}")
 
     args.extend(["--", str(Path(target_path).resolve())])
     return args
@@ -363,17 +649,17 @@ def build_minimal_video_exiftool_args(
     if proc_title:
         args.extend(
             [
-                f"-Title={proc_title}",
-                f"-XMP:Title={proc_title}",
+                f"-XMP-dc:Title={proc_title}",
                 f"-QuickTime:Title={proc_title}",
+                f"-ItemList:Title={proc_title}",
             ]
         )
     if proc_desc:
         args.extend(
             [
-                f"-Description={proc_desc}",
-                f"-XMP:Description={proc_desc}",
+                f"-XMP-dc:Description={proc_desc}",
                 f"-QuickTime:Description={proc_desc}",
+                f"-ItemList:Comment={proc_desc}",
             ]
         )
     args.extend(["--", str(Path(target_path).resolve())])
@@ -437,7 +723,9 @@ class ExifToolWorker:
 
             self._seq += 1
             seq = self._seq
-            payload = "\n".join(args) + f"\n-execute{seq}\n"
+            # Filter standalone "--" in -stay_open stdin mode so ExifTool parses -execute{seq} instead of treating it as a filename.
+            stdin_args = [arg for arg in args if arg != "--"]
+            payload = "\n".join(stdin_args) + f"\n-execute{seq}\n"
             try:
                 proc.stdin.write(payload.encode("utf-8"))
                 await proc.stdin.drain()
@@ -640,6 +928,17 @@ async def embed_metadata(
             error="Cancelled before ExifTool execution.",
         )
 
+    mismatch = detect_format_mismatch(file_path)
+    if mismatch is not None:
+        return ExifWriteResult(
+            ok=False,
+            status=ExifStatus.FAILED,
+            profile=profile.name,
+            stderr=mismatch[1],
+            error=mismatch[1],
+            error_category="format_mismatch",
+        )
+
     args = build_exiftool_args(file_path, metadata, profile=profile)
     if not args:
         return ExifWriteResult(
@@ -684,7 +983,7 @@ async def embed_metadata(
                 stderr=stderr.strip(),
             )
         primary_status = ExifStatus.FAILED
-        primary_err = stderr.strip() or f"ExifTool exited with code {rc}"
+        primary_err = stderr.strip() or _stdout.strip() or f"ExifTool exited with code {rc}"
     except _ExifCancelledError as exc:
         return ExifWriteResult(
             ok=False,
@@ -705,13 +1004,82 @@ async def embed_metadata(
         primary_status = ExifStatus.TIMEOUT
         primary_err = str(exc)
     except (OSError, RuntimeError) as exc:
+        err_cat, err_diag = classify_exif_error(str(exc))
         return ExifWriteResult(
             ok=False,
             status=ExifStatus.FAILED,
             profile=profile.name,
             args_count=len(args),
             stderr=str(exc),
-            error=str(exc),
+            error=err_diag,
+            error_category=err_cat,
+        )
+
+    ext_lower = Path(file_path).suffix.lower()
+    if primary_status == ExifStatus.FAILED and ext_lower in _MINOR_ERROR_RETRY_EXTENSIONS:
+        primary_cat, primary_diag = classify_exif_error(primary_err)
+        if primary_cat not in ("format_mismatch", "read_only_or_locked", "worker_error"):
+            retry_args = build_minor_error_retry_args(args)
+            try:
+                retry_rc, retry_out, retry_err = await _dispatch(
+                    retry_args,
+                    run_timeout=primary_timeout,
+                )
+                if retry_rc == 0:
+                    return ExifWriteResult(
+                        ok=True,
+                        status=ExifStatus.OK,
+                        profile=profile.name,
+                        args_count=len(retry_args),
+                        stderr=retry_err.strip(),
+                    )
+                retry_raw = retry_err.strip() or retry_out.strip() or primary_err
+                retry_cat, retry_diag = classify_exif_error(retry_raw)
+                return ExifWriteResult(
+                    ok=False,
+                    status=ExifStatus.FAILED,
+                    profile=profile.name,
+                    args_count=len(retry_args),
+                    stderr=retry_raw,
+                    error=retry_diag,
+                    error_category=retry_cat,
+                )
+            except _ExifCancelledError as exc:
+                return ExifWriteResult(
+                    ok=False,
+                    status=ExifStatus.CANCELLED,
+                    profile=profile.name,
+                    args_count=len(retry_args),
+                    error=str(exc),
+                )
+            except _ExifTimeoutError as exc:
+                return ExifWriteResult(
+                    ok=False,
+                    status=ExifStatus.TIMEOUT,
+                    profile=profile.name,
+                    args_count=len(retry_args),
+                    error=str(exc),
+                    error_category="timeout",
+                )
+            except (OSError, RuntimeError) as exc:
+                err_cat, err_diag = classify_exif_error(str(exc))
+                return ExifWriteResult(
+                    ok=False,
+                    status=ExifStatus.FAILED,
+                    profile=profile.name,
+                    args_count=len(retry_args),
+                    stderr=str(exc),
+                    error=err_diag,
+                    error_category=err_cat,
+                )
+        return ExifWriteResult(
+            ok=False,
+            status=ExifStatus.FAILED,
+            profile=profile.name,
+            args_count=len(args),
+            stderr=primary_err,
+            error=primary_diag,
+            error_category=primary_cat,
         )
 
     if profile.is_video:
@@ -722,7 +1090,7 @@ async def embed_metadata(
         )
         if minimal_args:
             try:
-                min_rc, _min_out, min_err = await _dispatch(
+                min_rc, min_out, min_err = await _dispatch(
                     minimal_args,
                     run_timeout=min(20.0, primary_timeout),
                 )
@@ -734,13 +1102,16 @@ async def embed_metadata(
                         args_count=len(minimal_args),
                         stderr=min_err.strip(),
                     )
+                min_raw = min_err.strip() or min_out.strip() or f"Minimal video fallback failed (code {min_rc})"
+                min_cat, min_diag = classify_exif_error(min_raw)
                 return ExifWriteResult(
                     ok=False,
                     status=ExifStatus.FAILED,
                     profile=profile.name,
                     args_count=len(minimal_args),
-                    stderr=min_err.strip(),
-                    error=min_err.strip() or f"Minimal video fallback failed (code {min_rc})",
+                    stderr=min_raw,
+                    error=min_diag,
+                    error_category=min_cat,
                 )
             except _ExifCancelledError as exc:
                 return ExifWriteResult(
@@ -757,22 +1128,38 @@ async def embed_metadata(
                     profile=profile.name,
                     args_count=len(minimal_args),
                     error=str(exc),
+                    error_category="timeout",
                 )
             except (OSError, RuntimeError) as exc:
+                err_cat, err_diag = classify_exif_error(str(exc))
                 return ExifWriteResult(
                     ok=False,
                     status=ExifStatus.FAILED,
                     profile=profile.name,
                     args_count=len(minimal_args),
                     stderr=str(exc),
-                    error=str(exc),
+                    error=err_diag,
+                    error_category=err_cat,
                 )
 
+    if primary_status == ExifStatus.TIMEOUT:
+        return ExifWriteResult(
+            ok=False,
+            status=ExifStatus.TIMEOUT,
+            profile=profile.name,
+            args_count=len(args),
+            stderr=primary_err,
+            error=primary_err,
+            error_category="timeout",
+        )
+
+    final_cat, final_diag = classify_exif_error(primary_err)
     return ExifWriteResult(
         ok=False,
         status=primary_status,
         profile=profile.name,
         args_count=len(args),
         stderr=primary_err,
-        error=primary_err,
+        error=final_diag,
+        error_category=final_cat,
     )

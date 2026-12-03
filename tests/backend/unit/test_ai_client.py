@@ -63,26 +63,27 @@ def test_provider_presets_zero_fallback_models_and_strict_resolution() -> None:
         "Gemini",
         "OpenAI",
         "OpenRouter",
-        "Groq",
-        "Mistral",
-        "Blackbox",
         "KoboiLLM",
-        "iLabs",
+        "Aivene",
         "Custom",
     ]
-    assert len(PROVIDER_PRESETS) == 9
+    assert len(PROVIDER_PRESETS) == 6
     for preset in presets:
         assert "default_model" not in preset
         assert "models" not in preset
 
     assert get_provider_preset("gemini").base_url.endswith("/v1beta/openai/")
     assert resolve_provider_base_url("OpenAI") == "https://api.openai.com/v1"
+    assert resolve_provider_base_url("KoboiLLM") == "https://api.koboillm.com/v1"
+    assert resolve_provider_base_url("Aivene") == "https://api.aivene.com/v1"
+    assert get_provider_preset("aivene").name == "Aivene"
     assert resolve_provider_base_url("Custom", "https://my.proxy/v1") == "https://my.proxy/v1"
 
-    with pytest.raises(AiClientError) as exc_unknown:
-        get_provider_preset("NonExistentProvider")
-    assert exc_unknown.value.code == "PROVIDER_NOT_CONFIGURED"
-    assert is_fatal_ai_error(exc_unknown.value.code) is True
+    for removed in ("Groq", "Mistral", "Blackbox", "iLabs", "NonExistentProvider"):
+        with pytest.raises(AiClientError) as exc_unknown:
+            get_provider_preset(removed)
+        assert exc_unknown.value.code == "PROVIDER_NOT_CONFIGURED"
+        assert is_fatal_ai_error(exc_unknown.value.code) is True
 
     with pytest.raises(AiClientError) as exc_custom:
         resolve_provider_base_url("Custom", "")
@@ -327,7 +328,7 @@ async def test_rate_limit_rotates_keys_with_retry_after_and_sleeps_when_all_cool
         now[0] += delay
 
     client = AsyncAiClient(
-        provider="Groq",
+        provider="KoboiLLM",
         model="vision-model",
         api_keys=["key-one", "key-two"],
         base_delay=0.5,
@@ -371,8 +372,8 @@ async def test_fast_fail_on_401_402_403_404_zero_retries(
         return httpx.Response(status_code, json={"error": {"message": "fail"}}, request=request)
 
     client = AsyncAiClient(
-        provider="Mistral",
-        model="pixtral-large-latest",
+        provider="Aivene",
+        model="vision-large-latest",
         api_keys=["k1", "k2"],
         max_retries=4,
         transport=httpx.MockTransport(handler),
@@ -381,7 +382,28 @@ async def test_fast_fail_on_401_402_403_404_zero_retries(
         await client.chat_completion(messages=[{"role": "user", "content": "hi"}])
     assert exc.value.code == expected_code
     assert exc.value.status == status_code
-    assert attempts == 1
+    # 404 is model-level (1 attempt even with 2 keys); 401/402/403 try each key once (2 attempts) with 0 retries per key.
+    assert attempts == (1 if status_code == 404 else 2)
+
+    # Single-key 401/402/403/404 always fast-fails in 1 attempt
+    single_attempts = 0
+
+    def single_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal single_attempts
+        single_attempts += 1
+        return httpx.Response(status_code, json={"error": {"message": "fail"}}, request=request)
+
+    single_client = AsyncAiClient(
+        provider="Aivene",
+        model="vision-large-latest",
+        api_keys=["k1"],
+        max_retries=4,
+        transport=httpx.MockTransport(single_handler),
+    )
+    with pytest.raises(AiClientError) as exc_single:
+        await single_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc_single.value.code == expected_code
+    assert single_attempts == 1
     assert is_fatal_ai_error(expected_code) is True
     assert is_retryable_ai_error(expected_code) is False
 
@@ -574,9 +596,9 @@ async def test_fetch_models_and_verify_keys_async() -> None:
         return httpx.Response(500, request=request)
 
     results = await verify_provider_api_keys(
-        provider="Mistral",
+        provider="Aivene",
         api_keys=["k-valid-0001", "k-bad-0002", "k-pay-0003", "k-fallback-0004"],
-        model="pixtral-12b",
+        model="vision-12b",
         transport=httpx.MockTransport(verify_handler),
     )
     assert [r["valid"] for r in results] == [True, False, False, True]
@@ -631,7 +653,9 @@ def test_providers_api_endpoints_auth_saved_keys_and_ssrf(
         providers_resp = client.get("/api/providers")
         assert providers_resp.status_code == 200
         by_name = {p["name"]: p for p in providers_resp.json()["providers"]}
-        assert len(by_name) == 9
+        assert len(by_name) == 6
+        assert by_name["KoboiLLM"]["base_url"] == "https://api.koboillm.com/v1"
+        assert by_name["Aivene"]["base_url"] == "https://api.aivene.com/v1"
         assert by_name["OpenRouter"]["has_saved_keys"] is True
         assert by_name["OpenRouter"]["saved_key_count"] == 1
         assert by_name["OpenRouter"]["selected_model"] == "qwen/qwen2.5-vl"
@@ -689,5 +713,153 @@ def test_providers_api_endpoints_auth_saved_keys_and_ssrf(
         assert verify_resp.status_code == 200
         assert verify_resp.json()["valid_count"] == 1
         assert "sk-or-v1-secretkey9876" not in verify_resp.text
+
+        # Bullet placeholder sent to /api/providers/models resolves back to stored ASCII key safely
+        bullet_models_resp = client.post(
+            "/api/providers/models",
+            json={"provider": "OpenRouter", "api_keys": ["\u2022" * 22], "show_all": False},
+        )
+        assert bullet_models_resp.status_code == 200
     finally:
         reset_engine()
+
+
+@pytest.mark.asyncio
+async def test_multi_key_dead_key_failover_expanded_http_errors_and_non_ascii_key_guard() -> None:
+    from app.core.security import unmask_preserved_secrets
+
+    # 1. Multi-key dead-key retirement: key-1 returns 402 -> retired, fails over to key-2 (200),
+    # and subsequent requests skip key-1 without hitting it again.
+    seen_auths: list[str] = []
+    failover_logs: list[str] = []
+
+    def failover_handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        seen_auths.append(auth)
+        if auth == "Bearer sk-empty-balance-1":
+            return httpx.Response(402, json={"error": {"message": "no credits"}}, request=request)
+        if auth == "Bearer sk-invalid-2":
+            return httpx.Response(401, json={"error": {"message": "bad key"}}, request=request)
+        if auth == "Bearer sk-healthy-3":
+            return httpx.Response(200, json=_chat_ok_response('{"title":"ok"}'), request=request)
+        return httpx.Response(500, request=request)
+
+    client = AsyncAiClient(
+        provider="OpenAI",
+        model="gpt-5-mini",
+        api_keys=["sk-empty-balance-1", "sk-invalid-2", "sk-healthy-3"],
+        transport=httpx.MockTransport(failover_handler),
+        on_retry=failover_logs.append,
+    )
+    res1 = await client.chat_completion(
+        messages=[{"role": "user", "content": "hi"}],
+        request_index=0,
+    )
+    assert res1["used_key_index"] == 2
+    assert seen_auths == [
+        "Bearer sk-empty-balance-1",
+        "Bearer sk-invalid-2",
+        "Bearer sk-healthy-3",
+    ]
+    assert len(failover_logs) == 2
+    assert client.rotator.alive_key_count() == 1
+
+    # Second call goes straight to healthy key #3 without retrying dead keys #1 or #2
+    res2 = await client.chat_completion(
+        messages=[{"role": "user", "content": "hi again"}],
+        request_index=0,
+    )
+    assert res2["used_key_index"] == 2
+    assert len(seen_auths) == 4
+
+    # 2. When ALL keys in a multi-key pool fail with 402/401, raise fatal error w/ Verify guidance
+    all_dead_client = AsyncAiClient(
+        provider="OpenAI",
+        model="gpt-5-mini",
+        api_keys=["sk-dead-a", "sk-dead-b"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(402, json={"error": {"message": "no balance"}}, request=req)
+        ),
+    )
+    with pytest.raises(AiClientError) as exc_all_dead:
+        await all_dead_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc_all_dead.value.code == "PAYMENT_REQUIRED"
+    assert "Verify" in str(exc_all_dead.value)
+
+    # 3. fetch_provider_models fails over across multiple keys on 401/402
+    fetch_auths: list[str] = []
+
+    def fetch_failover_handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        fetch_auths.append(auth)
+        if auth == "Bearer sk-bad-first":
+            return httpx.Response(401, json={"error": {"message": "invalid"}}, request=request)
+        return httpx.Response(200, json={"data": [{"id": "gpt-5-mini"}]}, request=request)
+
+    fetched = await fetch_provider_models(
+        provider="OpenAI",
+        api_keys=["sk-bad-first", "sk-good-second"],
+        transport=httpx.MockTransport(fetch_failover_handler),
+    )
+    assert fetch_auths == ["Bearer sk-bad-first", "Bearer sk-good-second"]
+    assert fetched["models"] == ["gpt-5-mini"]
+
+    # 4. Expanded HTTP status handling: 413, 422, and retryable 408 / 529
+    for status_code, expected_code in (
+        (413, "PAYLOAD_TOO_LARGE"),
+        (422, "UNPROCESSABLE_REQUEST"),
+    ):
+        err_client = AsyncAiClient(
+            provider="OpenAI",
+            model="gpt-5-mini",
+            api_keys=["sk-valid"],
+            max_retries=0,
+            transport=httpx.MockTransport(
+                lambda req, sc=status_code: httpx.Response(sc, json={"error": {"message": "err"}}, request=req)
+            ),
+        )
+        with pytest.raises(AiClientError) as exc_info:
+            await err_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+        assert exc_info.value.code == expected_code
+
+    retry_statuses = iter([408, 529, 200])
+    retry_client = AsyncAiClient(
+        provider="OpenAI",
+        model="gpt-5-mini",
+        api_keys=["sk-valid"],
+        max_retries=3,
+        sleep_fn=lambda _d, _c: None,
+        transport=httpx.MockTransport(
+            lambda req: (
+                httpx.Response(200, json=_chat_ok_response('{"title":"ok"}'), request=req)
+                if (sc := next(retry_statuses)) == 200
+                else httpx.Response(sc, json={"error": {"message": "temp"}}, request=req)
+            )
+        ),
+    )
+    retry_ok = await retry_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert retry_ok["raw_content"] == '{"title":"ok"}'
+
+    # 5. Non-ASCII / Unicode bullet key guard: never crashes httpx with UnicodeEncodeError
+    assert unmask_preserved_secrets(["\u2022" * 42, "sk-new"], ["sk-real-secret-key"]) == [
+        "sk-real-secret-key",
+        "sk-new",
+    ]
+    assert unmask_preserved_secrets(["\u2022" * 42], []) == []
+
+    with pytest.raises(AiClientError) as exc_non_ascii:
+        await fetch_provider_models(
+            provider="OpenAI",
+            api_keys=["\u2022" * 42],
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"data": []}, request=req)),
+        )
+    assert exc_non_ascii.value.code == "API_KEY_INVALID"
+
+    probe_res = await verify_provider_api_keys(
+        provider="OpenAI",
+        api_keys=["\u2022" * 42],
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"data": []}, request=req)),
+    )
+    assert len(probe_res) == 1
+    assert probe_res[0]["valid"] is False
+    assert probe_res[0]["status_code"] == "API_KEY_INVALID"

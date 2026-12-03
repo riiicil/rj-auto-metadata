@@ -10,7 +10,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,12 +20,14 @@ from app.core.ai_prompt import (
     build_prompt_config_from_settings,
     normalize_priority,
     resolve_prompt_bounds,
+    sync_custom_bounds_override,
 )
 from app.core.errors import AiClientError, is_fatal_ai_error
-from app.core.provider_presets import get_provider_preset
+from app.core.provider_presets import get_provider_preset, normalize_legacy_provider
 from app.core.sanitizer import MalformedJsonError, sanitize_filename, sanitize_metadata
 from app.db.models import ItemStatus
 from app.services.category_service import resolve_categories
+from app.services.csv_service import SUPPORTED_PLATFORMS
 from app.services.exif_service import ExifMetadata, ExifStatus, ExifToolWorker, embed_metadata
 from app.services.media_prep_service import (
     DEFAULT_VISION_JPEG_QUALITY,
@@ -34,6 +36,7 @@ from app.services.media_prep_service import (
     classify_media_type,
     prepare_media,
 )
+from app.services.thumbnail_service import seed_thumbnail_from_preview
 
 SAFE_EXIF_STATUSES_FOR_CLEANUP: frozenset[str] = frozenset(
     {
@@ -83,6 +86,12 @@ class PipelineConfig:
     embed_png_xmp: bool = False
     move_processed_originals: bool = False
     country_123rf: str = "ID"
+    auto_export_csv: bool = True
+    csv_export_platforms: tuple[str, ...] = SUPPORTED_PLATFORMS
+    auto_detect_mature_nudity: bool = False
+    editorial_content: bool = False
+    editorial_location: str = ""
+    editorial_date: str = ""
     vision_max_edge_px: int = DEFAULT_VISION_MAX_EDGE_PX
     vision_jpeg_quality: int = DEFAULT_VISION_JPEG_QUALITY
     workers: int = 3
@@ -113,6 +122,7 @@ class PipelineConfig:
             "custom_instruction": self.custom_instruction,
             "inject_keywords": self.inject_keywords,
             "auto_kategori": self.auto_category,
+            "auto_detect_mature_nudity": self.auto_detect_mature_nudity,
             "language": self.language,
         }
 
@@ -128,9 +138,11 @@ class PipelineItemResult:
     keywords: tuple[str, ...] = ()
     adobe_category_id: str = ""
     shutterstock_category: str = ""
+    platform_meta: dict[str, str] = field(default_factory=dict)
     exif_status: str = "pending"
     error_code: str | None = None
     error_message: str | None = None
+    http_status: int | None = None
     is_fatal: bool = False
 
 
@@ -203,12 +215,14 @@ def build_pipeline_config(
         for k, v in overrides.items():
             if v is not None:
                 merged[k] = v
+        sync_custom_bounds_override(merged, overrides)
 
     raw_provider = str(merged.get("provider") or "Gemini").strip()
+    custom_url = str(merged.get("custom_base_url") or "").strip()
     try:
         provider_name = get_provider_preset(raw_provider).name
     except AiClientError:
-        provider_name = raw_provider
+        provider_name = normalize_legacy_provider(raw_provider, custom_url)
 
     emb_raw = merged.get("embedding", "Enable")
     if isinstance(emb_raw, bool):
@@ -231,6 +245,18 @@ def build_pipeline_config(
     resolved_out = str(
         output_dir if output_dir is not None else merged.get("output_dir") or ""
     ).strip()
+
+    raw_platforms = merged.get("csv_export_platforms")
+    if raw_platforms is None:
+        export_platforms = SUPPORTED_PLATFORMS
+    else:
+        valid_plat_set = set(SUPPORTED_PLATFORMS)
+        normalized_plats: list[str] = []
+        for entry in raw_platforms:
+            key = str(entry or "").strip().lower()
+            if key in valid_plat_set and key not in normalized_plats:
+                normalized_plats.append(key)
+        export_platforms = tuple(normalized_plats)
 
     return PipelineConfig(
         input_dir=resolved_in,
@@ -260,13 +286,19 @@ def build_pipeline_config(
         embed_png_xmp=bool(merged.get("embed_png_xmp", False)),
         move_processed_originals=bool(merged.get("move_processed_originals", False)),
         country_123rf=str(merged.get("country_123rf") or "ID").strip().upper() or "ID",
+        auto_export_csv=bool(merged.get("auto_export_csv", True)),
+        csv_export_platforms=export_platforms,
+        auto_detect_mature_nudity=bool(merged.get("auto_detect_mature_nudity", False)),
+        editorial_content=bool(merged.get("editorial_content", False)),
+        editorial_location=str(merged.get("editorial_location") or "").strip(),
+        editorial_date=str(merged.get("editorial_date") or "").strip(),
         vision_max_edge_px=_to_int(
             merged.get("vision_max_edge_px"), DEFAULT_VISION_MAX_EDGE_PX, 512, 2048
         ),
         vision_jpeg_quality=_to_int(
             merged.get("vision_jpeg_quality"), DEFAULT_VISION_JPEG_QUALITY, 50, 95
         ),
-        workers=_to_int(merged.get("workers"), 3, 1, 32),
+        workers=_to_int(merged.get("workers"), 3, 1, 100),
         delay_seconds=_to_float(delay_raw, 0.0, 0.0, 3600.0),
         language=str(merged.get("language") or "en").strip() or "en",
         exiftool_path=merged.get("exiftool_path"),
@@ -380,6 +412,7 @@ async def process_single_asset(
 
     item_scratch = job_work_dir / f"item_{uuid.uuid4().hex[:10]}"
     item_scratch.mkdir(parents=True, exist_ok=True)
+    seeded_thumb_path: Path | None = None
 
     try:
         if on_step is not None:
@@ -410,6 +443,15 @@ async def process_single_asset(
                 error_message=str(exc),
                 is_fatal=False,
             )
+
+        if prepared.vision_paths:
+            sample_preview = prepared.vision_paths[len(prepared.vision_paths) // 2]
+            with contextlib.suppress(Exception):
+                seeded_thumb_path = await asyncio.to_thread(
+                    seed_thumbnail_from_preview,
+                    src,
+                    sample_preview,
+                )
 
         if force_cancel_event.is_set():
             return PipelineItemResult(
@@ -484,6 +526,7 @@ async def process_single_asset(
                 status=ItemStatus.FAILED,
                 error_code=exc.code,
                 error_message=str(exc),
+                http_status=exc.status,
                 is_fatal=is_fatal_ai_error(exc.code),
             )
     finally:
@@ -520,9 +563,34 @@ async def process_single_asset(
         auto_category=config.auto_category,
     )
 
+    resolved_platform_meta: dict[str, str] = {}
+    if config.auto_detect_mature_nudity:
+        resolved_platform_meta["shutterstock_mature"] = (
+            "yes" if sanitized.get("is_mature_content") else "no"
+        )
+        resolved_platform_meta["depositphotos_nudity"] = (
+            "yes" if sanitized.get("is_nudity") else "no"
+        )
+    if config.editorial_content:
+        resolved_platform_meta["shutterstock_editorial"] = "yes"
+        resolved_platform_meta["depositphotos_editorial"] = "yes"
+        resolved_platform_meta["vecteezy_license"] = "editorial"
+        clean_loc = str(config.editorial_location or "").strip()
+        clean_date = str(config.editorial_date or "").strip()
+        if clean_loc:
+            resolved_platform_meta["shutterstock_editorial_location"] = clean_loc
+        if clean_date:
+            resolved_platform_meta["shutterstock_editorial_date"] = clean_date
+
     if force_cancel_event.is_set():
         return PipelineItemResult(
             status=ItemStatus.CANCELLED,
+            title=sanitized["title"],
+            description=sanitized["description"],
+            keywords=tuple(sanitized["keywords"]),
+            adobe_category_id=as_cat,
+            shutterstock_category=ss_cat,
+            platform_meta=resolved_platform_meta,
             exif_status=ExifStatus.CANCELLED.value,
             error_code="CANCELLED",
             error_message="Processing cancelled before output copy.",
@@ -557,6 +625,7 @@ async def process_single_asset(
             keywords=tuple(sanitized["keywords"]),
             adobe_category_id=as_cat,
             shutterstock_category=ss_cat,
+            platform_meta=resolved_platform_meta,
             error_code="OUTPUT_COPY_FAILED",
             error_message=f"Failed to copy asset to output directory: {exc}",
             is_fatal=False,
@@ -590,10 +659,15 @@ async def process_single_asset(
             keywords=tuple(sanitized["keywords"]),
             adobe_category_id=as_cat,
             shutterstock_category=ss_cat,
+            platform_meta=resolved_platform_meta,
             exif_status=exif_res.status.value,
             error_code="CANCELLED",
             error_message=exif_res.error or "ExifTool embedding cancelled.",
         )
+
+    if seeded_thumb_path is not None and seeded_thumb_path.is_file() and dest_path.is_file():
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(seed_thumbnail_from_preview, dest_path, seeded_thumb_path)
 
     exif_warning_code = None if exif_res.ok else exif_res.status.value
     exif_warning_msg = None if exif_res.ok else (exif_res.error or exif_res.stderr or None)
@@ -605,6 +679,7 @@ async def process_single_asset(
         keywords=tuple(sanitized["keywords"]),
         adobe_category_id=as_cat,
         shutterstock_category=ss_cat,
+        platform_meta=resolved_platform_meta,
         exif_status=exif_res.status.value,
         error_code=exif_warning_code,
         error_message=exif_warning_msg,

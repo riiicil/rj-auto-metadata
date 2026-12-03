@@ -11,20 +11,35 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from PIL import Image
 
-from app.services import media_prep_service
+from app.services import media_prep_service, thumbnail_service
 from app.services.media_prep_service import (
     DEFAULT_VISION_JPEG_QUALITY,
     DEFAULT_VISION_MAX_EDGE_PX,
     MediaPrepError,
+    build_ffmpeg_frame_args,
     build_ghostscript_args,
+    build_ghostscript_thumbnail_args,
     classify_media_type,
     cleanup_stale_temp_dirs,
+    compute_heavy_subprocess_limit,
+    compute_light_media_limit,
     compute_sample_timestamps,
+    get_heavy_subprocess_semaphore,
+    get_light_media_semaphore,
     job_temp_dir,
     prepare_media,
+    rasterize_eps_ai_to_thumbnail_jpg,
     rasterize_eps_ai_to_vision_jpg,
     rasterize_svg_to_vision_jpg,
     strip_external_svg_references,
+)
+from app.services.thumbnail_service import (
+    CANONICAL_THUMB_SIZE_PX,
+    build_ffmpeg_thumbnail_args,
+    evict_thumbnail_cache_if_needed,
+    get_or_create_thumbnail,
+    get_video_thumbnail_semaphore,
+    seed_thumbnail_from_preview,
 )
 
 
@@ -41,11 +56,18 @@ def test_classify_media_type_and_job_temp_dir_cleanup(
 ) -> None:
     assert classify_media_type("photo.JPG") == "image"
     assert classify_media_type("render.png") == "image"
+    assert classify_media_type("scan.tiff") == "image"
+    assert classify_media_type("photo.TIF") == "image"
     assert classify_media_type("icon.svg") == "vector"
     assert classify_media_type("logo.EPS") == "vector"
     assert classify_media_type("artwork.ai") == "vector"
     assert classify_media_type("clip.mp4") == "video"
     assert classify_media_type("clip.mkv") == "video"
+    assert classify_media_type("clip.mpg") == "video"
+    assert classify_media_type("clip.m2ts") == "video"
+    assert classify_media_type("clip.asf") == "video"
+    assert classify_media_type("clip.dv") == "video"
+    assert classify_media_type("loop.gif") == "video"
     assert classify_media_type("notes.txt") == "unsupported"
 
     base_tmp = tmp_path / "temp_root"
@@ -385,3 +407,376 @@ async def test_prepare_video_frames_ffmpeg_and_opencv_fallback(
     cv_prep = await prepare_media(video_file, tmp_path / "work_cv")
     assert len(cv_prep.vision_paths) == 3
     shutil.rmtree(work, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_prepare_tiff_and_gif_pillow_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # 1. TIFF image prepares single-pass resized vision JPEG
+    src_tiff = tmp_path / "studio_scan.tiff"
+    tiff_img = Image.new("RGB", (2048, 1024), color=(14, 150, 140))
+    try:
+        tiff_img.save(src_tiff, format="TIFF")
+    finally:
+        tiff_img.close()
+
+    res_tiff = await prepare_media(src_tiff, tmp_path / "work_tiff")
+    assert res_tiff.media_type == "image"
+    assert res_tiff.is_video is False
+    assert len(res_tiff.vision_paths) == 1
+    with Image.open(res_tiff.vision_paths[0]) as out_tiff:
+        assert out_tiff.format == "JPEG"
+        assert out_tiff.size == (DEFAULT_VISION_MAX_EDGE_PX, 512)
+
+    # 2. Static GIF without FFmpeg/OpenCV falls back to Pillow cleanly
+    monkeypatch.setattr(media_prep_service, "get_tool_path", lambda _t: None)
+    monkeypatch.setitem(sys.modules, "cv2", None)
+
+    static_gif = tmp_path / "static_banner.gif"
+    gif_frame = Image.new("RGB", (1400, 700), color=(20, 120, 180))
+    try:
+        gif_frame.save(static_gif, format="GIF")
+    finally:
+        gif_frame.close()
+
+    res_static = await prepare_media(static_gif, tmp_path / "work_static_gif")
+    assert res_static.media_type == "video"
+    assert res_static.is_video is True
+    assert len(res_static.vision_paths) == 1
+    with Image.open(res_static.vision_paths[0]) as out_static:
+        assert out_static.format == "JPEG"
+        assert out_static.size == (DEFAULT_VISION_MAX_EDGE_PX, 512)
+
+    # 3. Animated GIF extracts multiple sampled frames when FFmpeg exits non-zero
+    anim_gif = tmp_path / "animated_loop.gif"
+    frames = [
+        Image.new("RGB", (400, 200), color=color)
+        for color in ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255))
+    ]
+    try:
+        frames[0].save(
+            anim_gif,
+            format="GIF",
+            save_all=True,
+            append_images=frames[1:],
+            duration=80,
+            loop=0,
+        )
+    finally:
+        for fr in frames:
+            fr.close()
+
+    class FailingFfmpegProc:
+        pid = 65432
+        returncode = 1
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b"ffmpeg error on gif"
+
+        async def wait(self) -> int:
+            return 1
+
+    async def failing_ffmpeg(*_cmd: str, **_kwargs):
+        return FailingFfmpegProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_ffmpeg)
+
+    res_anim = await prepare_media(
+        anim_gif,
+        tmp_path / "work_anim_gif",
+        ffmpeg_path="C:/tools/ffmpeg.exe",
+        ffprobe_path="C:/tools/ffprobe.exe",
+    )
+    assert res_anim.media_type == "video"
+    assert res_anim.is_video is True
+    assert len(res_anim.vision_paths) == 3
+    for frame_path in res_anim.vision_paths:
+        with Image.open(frame_path) as out_anim:
+            assert out_anim.format == "JPEG"
+            assert out_anim.size == (400, 200)
+
+
+@pytest.mark.asyncio
+async def test_media_prep_semaphores_ffmpeg_threads_and_one_pass_video_thumbs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    frame_cmd = build_ffmpeg_frame_args(
+        "C:/tools/ffmpeg.exe",
+        tmp_path / "clip.mp4",
+        1.25,
+        tmp_path / "frame.png",
+    )
+    assert "-threads" in frame_cmd
+    threads_idx = frame_cmd.index("-threads")
+    assert frame_cmd[threads_idx + 1] == "2"
+
+    heavy_limit = compute_heavy_subprocess_limit()
+    light_limit = compute_light_media_limit()
+    assert 2 <= heavy_limit <= 4
+    assert 1 <= light_limit <= 6
+    assert get_heavy_subprocess_semaphore() is get_heavy_subprocess_semaphore()
+    assert get_light_media_semaphore() is get_light_media_semaphore()
+    assert get_video_thumbnail_semaphore() is get_video_thumbnail_semaphore()
+
+    thumb_cmd = build_ffmpeg_thumbnail_args(
+        "C:/tools/ffmpeg.exe",
+        tmp_path / "clip.mp4",
+        tmp_path / "thumb.jpg",
+        320,
+        seek_seconds=0.5,
+    )
+    assert "-threads" in thumb_cmd
+    assert thumb_cmd[thumb_cmd.index("-threads") + 1] == "2"
+    assert thumb_cmd[thumb_cmd.index("-ss") + 1] == "0.500"
+    assert thumb_cmd[thumb_cmd.index("-frames:v") + 1] == "1"
+    assert thumb_cmd[thumb_cmd.index("-vf") + 1] == "scale=320:-2"
+
+    from app.core.config import reset_settings_cache
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "thumb_data"))
+    reset_settings_cache()
+    try:
+        monkeypatch.setattr(thumbnail_service, "get_tool_path", lambda t: "C:/tools/ffmpeg.exe" if t == "ffmpeg" else None)
+
+        seek_calls: list[tuple[str, str]] = []
+        active_now = 0
+        max_active = 0
+
+        class ThumbProc:
+            pid = 4242
+
+            def __init__(self, out_file: Path, seek_val: str, fail_half: bool) -> None:
+                self._out_file = out_file
+                self._seek_val = seek_val
+                self._fail = fail_half and seek_val.startswith("0.5")
+                self.returncode = 1 if self._fail else 0
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                nonlocal active_now, max_active
+                active_now += 1
+                max_active = max(max_active, active_now)
+                try:
+                    await asyncio.sleep(0.02)
+                    if not self._fail:
+                        self._out_file.parent.mkdir(parents=True, exist_ok=True)
+                        img = Image.new("RGB", (320, 180), color=(10, 140, 130))
+                        try:
+                            img.save(self._out_file, format="JPEG")
+                        finally:
+                            img.close()
+                        return b"", b""
+                    return b"", b"seek past eof"
+                finally:
+                    active_now -= 1
+
+        async def fake_exec(*cmd: str, **_kwargs):
+            cmd_list = list(cmd)
+            seek_val = cmd_list[cmd_list.index("-ss") + 1]
+            in_name = Path(cmd_list[cmd_list.index("-i") + 1]).name
+            out_path = Path(cmd_list[-1])
+            seek_calls.append((in_name, seek_val))
+            return ThumbProc(out_path, seek_val, fail_half=(in_name == "short.mp4"))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+        # Short clip falls back from 0.500s to 0.000s; remaining clips finish in 1 pass at 0.500s.
+        clips: list[Path] = []
+        for idx, name in enumerate(["short.mp4", "c1.mp4", "c2.mp4", "c3.mp4", "c4.mp4", "c5.mp4"]):
+            p = tmp_path / "clips" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(f"mp4-{idx}".encode())
+            clips.append(p)
+
+        results = await asyncio.gather(*(get_or_create_thumbnail(c, max_size=320) for c in clips))
+        assert all(res.is_file() and res.stat().st_size > 0 for res in results)
+        assert max_active <= 4
+        assert ("short.mp4", "0.500") in seek_calls
+        assert ("short.mp4", "0.000") in seek_calls
+        for idx in range(1, 6):
+            clip_seeks = [s for fname, s in seek_calls if fname == f"c{idx}.mp4"]
+            assert clip_seeks == ["0.500"]
+    finally:
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum10_persistent_canonical_560_thumbs_fast_gs_svg_and_lru_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.core.config import get_settings, reset_settings_cache
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "app_data_536"))
+    reset_settings_cache()
+    try:
+        active = get_settings()
+
+        # 1) Fast direct-JPEG Ghostscript thumbnail arguments enforce -dSAFER, -sDEVICE=jpeg, -r96, --
+        eps_src = tmp_path / "vector_thumb.eps"
+        eps_src.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n")
+        gs_thumb_args = build_ghostscript_thumbnail_args("C:/gs/gswin64c.exe", eps_src, tmp_path / "raw.jpg")
+        assert "-dSAFER" in gs_thumb_args
+        assert "-sDEVICE=jpeg" in gs_thumb_args
+        assert "-dJPEGQ=80" in gs_thumb_args
+        assert "-r96" in gs_thumb_args
+        assert "-dGraphicsAlphaBits=2" in gs_thumb_args
+        assert "-dTextAlphaBits=2" in gs_thumb_args
+        assert "-dEPSCrop" in gs_thumb_args
+        assert gs_thumb_args[-2] == "--"
+        assert gs_thumb_args[-1] == str(eps_src.resolve())
+
+        # 2) Portrait and landscape SVGs pass bounded dimension directly to resvg_py
+        resvg_calls: list[dict[str, object]] = []
+        orig_svg_to_bytes = media_prep_service.resvg_py.svg_to_bytes
+
+        def spy_svg_to_bytes(**kwargs):
+            resvg_calls.append(dict(kwargs))
+            return orig_svg_to_bytes(**kwargs)
+
+        monkeypatch.setattr(media_prep_service.resvg_py, "svg_to_bytes", spy_svg_to_bytes)
+        wide_svg = tmp_path / "wide.svg"
+        wide_svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="2240" height="560" viewBox="0 0 2240 560">'
+            '<rect width="2240" height="560" fill="#14b8a6"/></svg>',
+            encoding="utf-8",
+        )
+        tall_svg = tmp_path / "tall.svg"
+        tall_svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 2240">'
+            '<rect width="560" height="2240" fill="#079183"/></svg>',
+            encoding="utf-8",
+        )
+        wide_out, _ = rasterize_svg_to_vision_jpg(wide_svg, tmp_path / "wide.jpg", max_edge_px=560)
+        tall_out, _ = rasterize_svg_to_vision_jpg(tall_svg, tmp_path / "tall.jpg", max_edge_px=560)
+        assert resvg_calls[0].get("width") == 560 and "height" not in resvg_calls[0]
+        assert resvg_calls[1].get("height") == 560 and "width" not in resvg_calls[1]
+        with Image.open(wide_out) as im_w, Image.open(tall_out) as im_t:
+            assert im_w.size == (560, 140)
+            assert im_t.size == (140, 560)
+
+        # 3) Canonical 560px disk cache lives under cache/thumbs/, survives cleanup_stale_temp_dirs, and reuses 1 render
+        gs_spawn_count = 0
+
+        class FakeGsThumbProc:
+            pid = 55110
+            returncode = 0
+
+            def __init__(self, out_file: Path) -> None:
+                self._out = out_file
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                self._out.parent.mkdir(parents=True, exist_ok=True)
+                img = Image.new("RGB", (480, 320), color=(9, 145, 131))
+                try:
+                    img.save(self._out, format="JPEG", quality=80)
+                finally:
+                    img.close()
+                return b"", b""
+
+        async def fake_gs_exec(*cmd: str, **_kwargs):
+            nonlocal gs_spawn_count
+            gs_spawn_count += 1
+            out_arg = next(a for a in cmd if a.startswith("-sOutputFile="))
+            return FakeGsThumbProc(Path(out_arg.split("=", 1)[1]))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_gs_exec)
+
+        p180 = await get_or_create_thumbnail(eps_src, max_size=180, ghostscript_path="C:/gs/gswin64c.exe")
+        p320 = await get_or_create_thumbnail(eps_src, max_size=320, ghostscript_path="C:/gs/gswin64c.exe")
+        p560 = await get_or_create_thumbnail(eps_src, max_size=560, ghostscript_path="C:/gs/gswin64c.exe")
+        assert gs_spawn_count == 1
+        assert p180 == p320 == p560
+        assert p560.parent == (active.cache_dir / "thumbs").resolve()
+
+        # Stale temp cleanup clears temp/ without deleting persistent cache/thumbs/
+        orphan = active.temp_dir / "orphan_dir"
+        orphan.mkdir(parents=True, exist_ok=True)
+        (orphan / "scratch.tmp").write_bytes(b"tmp")
+        assert cleanup_stale_temp_dirs() >= 1
+        assert not orphan.exists()
+        assert p560.is_file()
+
+        # Direct thumbnail helper also works cleanly
+        direct_eps = await rasterize_eps_ai_to_thumbnail_jpg(
+            eps_src,
+            tmp_path / "direct_gs_thumb.jpg",
+            work_dir=tmp_path / "gs_work",
+            ghostscript_path="C:/gs/gswin64c.exe",
+        )
+        assert direct_eps.is_file()
+        assert gs_spawn_count == 2
+
+        # 4) Pipeline preview seeding writes canonical 560px cache JPEG cleanly
+        seed_img = tmp_path / "seed_src.png"
+        _write_solid_png(seed_img, size=(1200, 600))
+        vision_jpg = tmp_path / "vision_1024.jpg"
+        Image.new("RGB", (1024, 512), color=(20, 160, 140)).save(vision_jpg, format="JPEG")
+        seeded = seed_thumbnail_from_preview(seed_img, vision_jpg)
+        assert seeded is not None and seeded.is_file()
+        with Image.open(seeded) as seeded_im:
+            assert max(seeded_im.size) == CANONICAL_THUMB_SIZE_PX
+        # Subsequent get_or_create_thumbnail hits seeded cache even if source format were expensive
+        assert await get_or_create_thumbnail(seed_img, max_size=560) == seeded
+
+        # 5) Bounded LRU disk eviction removes oldest thumbnails first
+        evict_dir = tmp_path / "evict_thumbs"
+        evict_dir.mkdir(parents=True, exist_ok=True)
+        import os
+
+        for idx in range(4):
+            f = evict_dir / f"t_{idx}.jpg"
+            f.write_bytes(b"x" * 2048)
+            os.utime(f, (1_700_000_000 + idx * 10, 1_700_000_000 + idx * 10))
+        evicted = evict_thumbnail_cache_if_needed(evict_dir, max_files=2, max_bytes=10_000_000)
+        assert evicted == 2
+        assert sorted(p.name for p in evict_dir.glob("*.jpg")) == ["t_2.jpg", "t_3.jpg"]
+    finally:
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum10_psd_composite_prep_thumbnail_and_no_composite_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import struct
+
+    from app.core.config import reset_settings_cache
+
+    assert classify_media_type("layered_card.PSD") == "image"
+
+    w, h = 160, 120
+    header = struct.pack(">4sH6sHIIHH", b"8BPS", 1, b"\x00" * 6, 3, h, w, 8, 3)
+    empty_sections = struct.pack(">III", 0, 0, 0)
+    planes = bytes([14] * (w * h)) + bytes([184] * (w * h)) + bytes([166] * (w * h))
+    valid_psd = tmp_path / "layered_card.psd"
+    valid_psd.write_bytes(header + empty_sections + struct.pack(">H", 0) + planes)
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "psd_app_data"))
+    reset_settings_cache()
+    try:
+        prep = await prepare_media(valid_psd, tmp_path / "psd_work")
+        assert prep.media_type == "image"
+        assert prep.extension == ".psd"
+        assert len(prep.vision_paths) == 1
+        with Image.open(prep.vision_paths[0]) as out_img:
+            assert out_img.format == "JPEG"
+            assert out_img.mode == "RGB"
+            assert out_img.size == (160, 120)
+
+        thumb_path = await get_or_create_thumbnail(valid_psd, max_size=560)
+        assert thumb_path.is_file()
+        assert thumb_path.stat().st_size > 0
+
+        # PSD missing composite image data raises actionable PSD_PREP_FAILED guidance
+        no_comp_psd = tmp_path / "no_composite.psd"
+        no_comp_psd.write_bytes(header + empty_sections)
+        with pytest.raises(MediaPrepError) as exc_psd:
+            await prepare_media(no_comp_psd, tmp_path / "psd_work_bad")
+        assert exc_psd.value.code == "PSD_PREP_FAILED"
+        assert "maximize compatibility" in str(exc_psd.value).lower()
+    finally:
+        reset_settings_cache()

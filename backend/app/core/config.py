@@ -6,12 +6,41 @@ so environment variable overrides in tests and Electron launches always apply cl
 
 from __future__ import annotations
 
+import importlib.metadata
+import json
 import os
 import sys
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def resolve_app_version() -> str:
+    """Resolve app version dynamically from env, root package.json (dev), or package metadata."""
+    env_ver = (os.environ.get("RJ_APP_VERSION") or "").strip()
+    if env_ver:
+        return env_ver
+
+    repo_pkg = Path(__file__).resolve().parents[3] / "package.json"
+    if repo_pkg.is_file():
+        try:
+            payload = json.loads(repo_pkg.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and payload.get("name") == "rj-auto-metadata":
+                ver = str(payload.get("version") or "").strip()
+                if ver:
+                    return ver
+        except (OSError, ValueError):
+            pass
+
+    try:
+        dist_ver = importlib.metadata.version("rj-auto-metadata-backend")
+        if dist_ver and dist_ver.strip():
+            return dist_ver.strip()
+    except importlib.metadata.PackageNotFoundError:
+        pass
+
+    return "0.0.0-dev"
 
 
 class Settings(BaseSettings):
@@ -25,7 +54,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "RJ Auto Metadata"
-    app_version: str = "4.0.0-dev.0"
+    app_version: str = Field(default_factory=resolve_app_version)
     debug: bool = False
 
     host: str = Field(default="127.0.0.1")
@@ -65,6 +94,10 @@ class Settings(BaseSettings):
         return self.app_data_dir / "temp"
 
     @property
+    def cache_dir(self) -> Path:
+        return self.app_data_dir / "cache"
+
+    @property
     def tools_dir(self) -> Path:
         override = (os.environ.get("RJ_TOOLS_DIR") or "").strip()
         if override:
@@ -96,4 +129,5 @@ def ensure_app_dirs() -> None:
     active.app_data_dir.mkdir(parents=True, exist_ok=True)
     active.logs_dir.mkdir(parents=True, exist_ok=True)
     active.temp_dir.mkdir(parents=True, exist_ok=True)
+    active.cache_dir.mkdir(parents=True, exist_ok=True)
     active.tools_dir.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
-from app.db.models import ItemStatus, Job, JobItem, JobStatus, utc_now
+from app.db.models import ItemStatus, Job, JobItem, JobLog, JobStatus, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -162,17 +162,34 @@ def recover_interrupted_jobs(target_engine=None) -> dict[str, int]:
 def _ensure_schema_columns(target_engine) -> None:
     """Apply backwards-compatible additive SQLite columns on existing tables."""
     with target_engine.begin() as conn:
-        rows = conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()
-        existing_cols = {row[1] for row in rows}
-        if existing_cols and "cancelled_items" not in existing_cols:
+        job_rows = conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()
+        existing_job_cols = {row[1] for row in job_rows}
+        if existing_job_cols:
+            if "cancelled_items" not in existing_job_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN cancelled_items INTEGER NOT NULL DEFAULT 0"
+                )
+            if "source_paths_json" not in existing_job_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN source_paths_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "csv_export_state_json" not in existing_job_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE jobs ADD COLUMN csv_export_state_json TEXT NOT NULL DEFAULT '{}'"
+                )
+
+        item_rows = conn.exec_driver_sql("PRAGMA table_info(job_items)").fetchall()
+        existing_item_cols = {row[1] for row in item_rows}
+        if existing_item_cols and "platform_meta_json" not in existing_item_cols:
             conn.exec_driver_sql(
-                "ALTER TABLE jobs ADD COLUMN cancelled_items INTEGER NOT NULL DEFAULT 0"
+                "ALTER TABLE job_items ADD COLUMN platform_meta_json TEXT NOT NULL DEFAULT '{}'"
             )
 
 
 def init_db(target_engine=None) -> dict[str, int]:
     """Create all SQLModel tables, migrate additive columns, and run crash recovery."""
     active_engine = target_engine or get_engine()
+    _ = JobLog.__tablename__
     SQLModel.metadata.create_all(active_engine)
     _ensure_schema_columns(active_engine)
     return recover_interrupted_jobs(active_engine)

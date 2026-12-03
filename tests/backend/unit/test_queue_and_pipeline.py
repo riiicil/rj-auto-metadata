@@ -15,14 +15,20 @@ from PIL import Image
 from sqlmodel import Session, select
 
 from app.core.config import reset_settings_cache
-from app.core.logger import clear_event_history, clear_job_log_cache, get_recent_events
+from app.core.logger import (
+    clear_event_history,
+    clear_job_log_cache,
+    get_debug_log_path,
+    get_job_log_path,
+    get_recent_events,
+)
 from app.core.security import encrypt_secret_for_storage
 from app.db.database import get_engine, init_db, reset_engine
 from app.db.models import AppSetting, ItemStatus, JobItem, JobStatus, compute_job_rollup
 from app.services import exif_service
-from app.services.csv_service import PLATFORM_FILENAMES
+from app.services.csv_service import DEFAULT_CSV_SUBDIR, PLATFORM_FILENAMES
 from app.services.exif_service import ExifStatus, ExifWriteResult
-from app.services.queue_service import QueueService
+from app.services.queue_service import QueueService, discover_media_files
 
 
 def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -195,12 +201,12 @@ async def test_non_destructive_default_decoupled_csv_and_redacted_snapshot(
         }
         assert len(exif_calls) == 2
 
-        as_rows = _read_csv_rows(out_dir / PLATFORM_FILENAMES["adobe_stock"])
+        as_rows = _read_csv_rows(out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"])
         assert len(as_rows) == 3
         assert as_rows[1][1] == "Golden Mountain Sunrise."
         assert "(1)" not in as_rows[2][1]
-        assert (out_dir / PLATFORM_FILENAMES["shutterstock"]).is_file()
-        assert (out_dir / PLATFORM_FILENAMES["miricanvas"]).is_file()
+        assert (out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"]).is_file()
+        assert (out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["miricanvas"]).is_file()
     finally:
         reset_engine()
         reset_settings_cache()
@@ -371,7 +377,7 @@ async def test_circuit_breaker_trips_on_3_consecutive_and_immediate_fatal_401(
         assert res2.status == JobStatus.FAILED
         assert res2.failed_items == 1
         assert res2.cancelled_items == 2
-        assert "API_KEY_INVALID" in (res2.error_message or "")
+        assert "Fatal Stop (401):" in (res2.error_message or "")
 
         fatal_events = [e for e in get_recent_events("jobs") if e.get("type") == "circuit_breaker"]
         assert len(fatal_events) == 1
@@ -435,7 +441,7 @@ async def test_graceful_vs_force_stop_and_partial_retry(
         assert g_done.status == JobStatus.STOPPED
         assert g_done.completed_items == 1
         assert g_done.cancelled_items == 2
-        as_rows = _read_csv_rows(out_graceful / PLATFORM_FILENAMES["adobe_stock"])
+        as_rows = _read_csv_rows(out_graceful / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"])
         assert len(as_rows) == 2
 
         # 2. Force Stop: aborts slow active item immediately as CANCELLED
@@ -524,8 +530,587 @@ async def test_graceful_vs_force_stop_and_partial_retry(
             assert db_items[1].retry_count == 1
             assert db_items[1].status == ItemStatus.COMPLETED
 
-        retry_csv = _read_csv_rows(out_retry / PLATFORM_FILENAMES["adobe_stock"])
+        retry_csv = _read_csv_rows(out_retry / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["adobe_stock"])
         assert len(retry_csv) == 3
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_honors_provider_and_model_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            provider="OpenAI",
+            model="test-openai-model",
+            api_key="sk-openai-initial-1111",
+            extra={
+                "auto_retry": False,
+                "workers": 1,
+                "selected_model_by_provider": {
+                    "OpenAI": "test-openai-model",
+                    "KoboiLLM": "test-koboillm-model",
+                },
+                "api_keys_by_provider": {
+                    "OpenAI": [encrypt_secret_for_storage("sk-openai-initial-1111")],
+                    "KoboiLLM": [encrypt_secret_for_storage("kb-koboillm-override-2222")],
+                },
+            },
+        )
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_override"
+        out_dir = tmp_path / "out_override"
+        _create_sample_jpg(in_dir / "retry_override.jpg")
+
+        observed_calls: list[dict[str, Any]] = []
+        fail_first = {"flag": True}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            observed_calls.append(
+                {
+                    "url": str(request.url),
+                    "auth": request.headers.get("authorization"),
+                    "model": body.get("model"),
+                }
+            )
+            if fail_first["flag"]:
+                fail_first["flag"] = False
+                return httpx.Response(
+                    401,
+                    json={"error": {"message": "bad openai key"}},
+                    request=request,
+                )
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Recovered Via Groq Override"),
+                request=request,
+            )
+
+        queue = QueueService(
+            transport=httpx.MockTransport(handler),
+            max_auto_retries=0,
+        )
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        first_done = await queue.run_job(job.id)
+        assert first_done.status == JobStatus.FAILED
+        assert observed_calls[0]["model"] == "test-openai-model"
+        assert "api.openai.com" in observed_calls[0]["url"]
+
+        # Retry with provider override only (no explicit model): resolves selected_model_by_provider["KoboiLLM"]
+        retried = await queue.retry_failed_items(
+            job.id,
+            settings_override={"provider": "KoboiLLM"},
+            wait=True,
+        )
+        assert retried.status == JobStatus.COMPLETED
+        assert retried.provider == "KoboiLLM"
+        assert retried.model == "test-koboillm-model"
+        assert observed_calls[1]["model"] == "test-koboillm-model"
+        assert "api.koboillm.com/v1" in observed_calls[1]["url"]
+        assert observed_calls[1]["auth"] == "Bearer kb-koboillm-override-2222"
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_queue_emits_granular_pipeline_steps_and_clears_on_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"workers": 1, "auto_retry": False, "auto_export_csv": False})
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_steps"
+        out_dir = tmp_path / "out_steps"
+        _create_sample_jpg(in_dir / "step_photo.jpg")
+        (in_dir / "loop.gif").write_bytes(b"GIF89a")
+        _discovered, gif_only_inv = discover_media_files(in_dir)
+        # Verify GIF counts as video without marking requires_ffmpeg=True unless another video is present
+        assert gif_only_inv["videos"] == 1
+        assert gif_only_inv["requires_ffmpeg"] is False
+        (in_dir / "clip.mpg").write_bytes(b"mpg")
+        _discovered2, mpg_inv = discover_media_files(in_dir)
+        assert mpg_inv["requires_ffmpeg"] is True
+        (in_dir / "loop.gif").unlink()
+        (in_dir / "clip.mpg").unlink()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Granular Step Landscape"),
+                request=request,
+            )
+
+        queue = QueueService(
+            transport=httpx.MockTransport(handler),
+            max_auto_retries=0,
+        )
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job.id)
+        assert done_job.status == JobStatus.COMPLETED
+
+        item_updates = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "item_update" and evt.get("job_id") == job.id
+        ]
+        running_steps = [
+            evt.get("pipeline_step")
+            for evt in item_updates
+            if evt.get("status") == ItemStatus.RUNNING.value and evt.get("pipeline_step") is not None
+        ]
+        assert running_steps == [
+            "prepare_media",
+            "ai_completion",
+            "sanitize",
+            "copy_output",
+            "embed_exif",
+        ]
+        assert item_updates[0]["status"] == ItemStatus.RUNNING.value
+        assert item_updates[0]["pipeline_step"] is None
+        assert item_updates[-1]["status"] == ItemStatus.COMPLETED.value
+        assert item_updates[-1]["pipeline_step"] is None
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_custom_priority_bounds_override_race_and_prompt_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "priority": "Custom",
+                "title_min_words": 6,
+                "title_max_chars": 180,
+                "desc_min_words": 6,
+                "desc_max_chars": 180,
+                "custom_title_min": 6,
+                "custom_title_max": 180,
+                "custom_desc_min": 6,
+                "custom_desc_max": 180,
+                "keyword_count": 49,
+                "auto_export_csv": False,
+            }
+        )
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_custom_race"
+        out_dir = tmp_path / "out_custom_race"
+        _create_sample_jpg(in_dir / "beacon.jpg")
+
+        captured_messages: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content.decode("utf-8"))
+            captured_messages.extend(payload.get("messages") or [])
+            ai_json = {
+                "title": "Dramatic Coastal Lighthouse Beam Shining Through Heavy Ocean Storm Clouds Over Crashing Waves And Rocky Harbor",
+                "description": "Moody commercial seascape photograph of a historic coastal lighthouse illuminating stormy ocean waves, harbor jetty, and dark dramatic storm sky at twilight.",
+                "keywords": [f"tag{i}" for i in range(25)] + ["Harbor"],
+                "adobe_stock_category": "11",
+                "shutterstock_category": "Nature",
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-custom",
+                    "model": "test-vision-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": json.dumps(ai_json)},
+                        }
+                    ],
+                },
+                request=request,
+            )
+
+        queue = QueueService(transport=httpx.MockTransport(handler), max_auto_retries=0)
+        ui_override = {
+            "priority": "Custom",
+            "title_min_words": 9,
+            "title_max_chars": 95,
+            "desc_min_words": 11,
+            "desc_max_chars": 140,
+            "keyword_count": 18,
+            "hint": "coastal lighthouse",
+            "inject_keywords": "beacon, harbor",
+            "custom_instruction": "Emphasize dramatic storm light",
+        }
+        job = queue.create_job(str(in_dir), str(out_dir), settings_override=ui_override)
+        assert job.id is not None
+
+        done_job = await queue.run_job(job.id, settings_override=ui_override)
+        assert done_job.status == JobStatus.COMPLETED
+
+        sys_text = str(captured_messages[0]["content"])
+        user_content = captured_messages[1]["content"]
+        user_text = " ".join(
+            part.get("text", "") for part in user_content if isinstance(part, dict)
+        )
+        assert "23 unique tags" in sys_text
+        assert "minimum 9 words, maximum 95 characters" in user_text
+        assert "minimum 11 words, maximum 140 characters" in user_text
+        assert "coastal lighthouse" in user_text
+        assert "beacon, harbor" in user_text
+        assert "Emphasize dramatic storm light" in user_text
+
+        with Session(get_engine()) as session:
+            item = session.exec(select(JobItem).where(JobItem.job_id == job.id)).one()
+            assert len(item.title) <= 95
+            assert len(item.description) <= 140
+            kws = json.loads(item.keywords_json)
+            assert len(kws) == 18
+            assert kws[:2] == ["beacon", "harbor"]
+            assert [k.lower() for k in kws].count("harbor") == 1
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_auto_export_csv_with_zero_platforms_emits_warning_and_ws_event(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "auto_export_csv": True,
+                "csv_export_platforms": [],
+            }
+        )
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_zero_csv"
+        out_dir = tmp_path / "out_zero_csv"
+        _create_sample_jpg(in_dir / "scene.jpg")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Quiet Desert Dunes"),
+                request=request,
+            )
+
+        queue = QueueService(transport=httpx.MockTransport(handler), max_auto_retries=0)
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job.id)
+        assert done_job.status == JobStatus.COMPLETED
+        assert not (out_dir / DEFAULT_CSV_SUBDIR).exists()
+
+        csv_events = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "csv_export" and evt.get("job_id") == job.id
+        ]
+        assert len(csv_events) == 1
+        assert csv_events[0]["ok"] is True
+        assert csv_events[0]["skipped"] is True
+        assert csv_events[0]["reason"] == "NO_PLATFORMS_SELECTED"
+        assert csv_events[0]["exported_files"] == {}
+
+        log_path = get_job_log_path(done_job.job_uid, done_job.label)
+        assert log_path.is_file()
+        log_text = log_path.read_text(encoding="utf-8")
+        assert "[WARNING]" in log_text
+        assert "0 platforms are selected" in log_text
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum7_workers_100_db_job_id_logs_and_cancelled_collapse(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        from app.services.pipeline_service import build_pipeline_config
+
+        cfg_max = build_pipeline_config({"workers": 100})
+        assert cfg_max.workers == 100
+        cfg_clamped = build_pipeline_config({"workers": 999})
+        assert cfg_clamped.workers == 100
+
+        _seed_provider_settings(extra={"workers": 100, "auto_retry": False, "auto_export_csv": False})
+
+        async def fake_embed_ok(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_ok)
+
+        in_dir = tmp_path / "in_log_collapse"
+        out_dir = tmp_path / "out_log_collapse"
+        for idx in range(4):
+            _create_sample_jpg(in_dir / f"shot_{idx}.jpg")
+
+        queue = QueueService(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json=_chat_completion_payload("Log Polish Studio"), request=req)
+            ),
+            max_auto_retries=0,
+        )
+        job1 = queue.create_job(str(in_dir), str(out_dir))
+        assert job1.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job1.id)
+        assert done_job.status == JobStatus.COMPLETED
+
+        log_events = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job1.id
+        ]
+        assert any(
+            evt.get("level") == "SUCCESS" and "(metadata + EXIF embedded)." in str(evt.get("message", ""))
+            for evt in log_events
+        )
+        assert any(
+            evt.get("level") == "SUCCESS"
+            and str(evt.get("message", "")).startswith(f"Job #{job1.id} completed successfully (4/4 completed).")
+            for evt in log_events
+        )
+
+        # Second job: simulate graceful stop after 1st AI completion so remaining queued items collapse
+        in_dir2 = tmp_path / "in_stop_collapse"
+        out_dir2 = tmp_path / "out_stop_collapse"
+        for idx in range(5):
+            _create_sample_jpg(in_dir2 / f"stop_{idx}.jpg")
+
+        with Session(get_engine()) as session:
+            row = session.exec(select(AppSetting).where(AppSetting.key == "workers")).one()
+            row.value = "1"
+            session.add(row)
+            session.commit()
+
+        job2 = queue.create_job(str(in_dir2), str(out_dir2))
+        assert job2.id is not None
+
+        stop_triggered = False
+
+        def stop_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal stop_triggered
+            if not stop_triggered:
+                stop_triggered = True
+                runtime = queue2._active_runtime
+                if runtime is not None and runtime.job_id == job2.id:
+                    runtime.stop_mode = "graceful"
+                    runtime.graceful_stop_event.set()
+            return httpx.Response(200, json=_chat_completion_payload("Stopped Shot"), request=req)
+
+        queue2 = QueueService(transport=httpx.MockTransport(stop_handler), max_auto_retries=0)
+        clear_event_history()
+        stopped_job = await queue2.run_job(job2.id)
+        assert stopped_job.status == JobStatus.STOPPED
+        assert stopped_job.cancelled_items >= 1
+
+        job2_logs = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job2.id
+        ]
+        cancelled_ui_logs = [
+            evt for evt in job2_logs if "Cancelled " in str(evt.get("message", ""))
+        ]
+        assert len(cancelled_ui_logs) == 1
+        assert f"pending/in-flight item(s) for job #{job2.id}" in str(cancelled_ui_logs[0].get("message", ""))
+        assert any(
+            f"Job #{job2.id} stopped (" in str(evt.get("message", ""))
+            for evt in job2_logs
+        )
+
+        debug_log = get_debug_log_path()
+        assert debug_log.is_file()
+        assert "Cancelled queued item" in debug_log.read_text(encoding="utf-8")
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_addendum8_mature_nudity_editorial_preflight_and_humanized_exif_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        from app.services.pipeline_service import build_pipeline_config
+
+        queue_guard = QueueService(max_auto_retries=0)
+        bad_cfg = build_pipeline_config(
+            {
+                "provider": "OpenAI",
+                "model": "test-vision-model",
+                "api_keys_by_provider": {"OpenAI": ["sk-test-queue-secret-9999"]},
+                "output_dir": str(tmp_path / "out_guard"),
+                "editorial_content": True,
+                "editorial_location": "   ",
+                "editorial_date": "2026-12-01",
+            }
+        )
+        ok_guard, code_guard, msg_guard = queue_guard._preflight_runtime_config(bad_cfg)
+        assert ok_guard is False
+        assert code_guard == "EDITORIAL_METADATA_REQUIRED"
+        assert "Editorial Content" in (msg_guard or "")
+
+        _seed_provider_settings(
+            extra={
+                "auto_retry": False,
+                "auto_export_csv": True,
+                "csv_export_platforms": ["shutterstock", "depositphotos", "vecteezy"],
+                "auto_detect_mature_nudity": True,
+                "editorial_content": True,
+                "editorial_location": "Jakarta, Indonesia",
+                "editorial_date": "2026-12-01",
+            }
+        )
+
+        in_dir = tmp_path / "in_addendum8"
+        out_dir = tmp_path / "out_addendum8"
+        _create_sample_jpg(in_dir / "street.jpg")
+        svg_path = in_dir / "banner.svg"
+        svg_path.parent.mkdir(parents=True, exist_ok=True)
+        svg_path.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60">'
+            '<rect width="80" height="60" fill="#14b8a6"/></svg>',
+            encoding="utf-8",
+        )
+
+        async def fake_embed_realish(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            if Path(file_path).suffix.lower() == ".svg":
+                return ExifWriteResult(
+                    ok=True,
+                    status=ExifStatus.SKIPPED_UNSUPPORTED,
+                    profile="csv_only",
+                )
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_realish)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = {
+                "title": "Action Festival Crowd At Dusk",
+                "description": "Commuters gathered outside historic city hall",
+                "keywords": ["street", "festival", "dusk", "city"],
+                "adobe_stock_category": "21",
+                "shutterstock_category": "Arts",
+                "is_mature_content": True,
+                "is_nudity": False,
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-add8",
+                    "model": "test-vision-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": json.dumps(body)},
+                        }
+                    ],
+                },
+                request=request,
+            )
+
+        queue = QueueService(transport=httpx.MockTransport(handler), max_auto_retries=0)
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        done_job = await queue.run_job(job.id)
+        assert done_job.status == JobStatus.COMPLETED
+
+        with Session(get_engine()) as session:
+            items = session.exec(select(JobItem).where(JobItem.job_id == job.id).order_by(JobItem.id)).all()
+            assert len(items) == 2
+            for item in items:
+                assert item.description == "Commuters gathered outside historic city hall."
+                assert item.shutterstock_category == "Arts"
+                meta = json.loads(item.platform_meta_json)
+                assert meta == {
+                    "shutterstock_mature": "yes",
+                    "depositphotos_nudity": "no",
+                    "shutterstock_editorial": "yes",
+                    "depositphotos_editorial": "yes",
+                    "vecteezy_license": "editorial",
+                    "shutterstock_editorial_location": "Jakarta, Indonesia",
+                    "shutterstock_editorial_date": "2026-12-01",
+                }
+
+        ss_rows = _read_csv_rows(out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"])
+        assert len(ss_rows) == 2
+        assert (
+            ss_rows[1][1]
+            == "Jakarta, Indonesia - December 1 2026: Commuters gathered outside historic city hall."
+        )
+        assert ss_rows[1][3:] == ["Arts", "yes", "yes", "no"]
+
+        vz_rows = _read_csv_rows(out_dir / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["vecteezy"])
+        assert vz_rows[1][2] == "Commuters gathered outside historic city hall."
+        assert vz_rows[1][4] == "editorial"
+
+        log_events = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job.id
+        ]
+        assert any("EXIF skipped (unsupported format)" in str(evt.get("message", "")) for evt in log_events)
+        assert not any("skipped_unsupported" in str(evt.get("message", "")) for evt in log_events)
+
+        ws_updates = [
+            evt
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "item_update" and evt.get("status") == "completed"
+        ]
+        assert len(ws_updates) == 2
+        assert all(
+            evt.get("platform_meta", {}).get("shutterstock_editorial") == "yes"
+            for evt in ws_updates
+        )
     finally:
         reset_engine()
         reset_settings_cache()

@@ -20,14 +20,20 @@ from sqlmodel import Session, select
 
 from app.api.settings import load_merged_settings
 from app.core.ai_client import AsyncAiClient, is_allowed_local_llm_url
+from app.core.ai_prompt import sync_custom_bounds_override
 from app.core.errors import AiClientError
-from app.core.logger import emit_job_event, emit_log, emit_system_log
+from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_system_log
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import mask_settings_secrets, validate_ai_base_url
 from app.db.database import get_engine
 from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
 from app.schemas.schemas import AppSettingsSchema, format_utc_iso
-from app.services.csv_service import CsvExportResult, export_job_csvs
+from app.services.csv_service import (
+    CsvExportResult,
+    export_job_csvs,
+    mark_job_csvs_exported,
+    resolve_csv_output_dir,
+)
 from app.services.dependency_service import get_tool_path
 from app.services.exif_service import ExifToolWorker
 from app.services.media_prep_service import (
@@ -42,6 +48,44 @@ from app.services.pipeline_service import (
     is_exif_verified_for_source_cleanup,
     process_single_asset,
 )
+
+_EXIF_STATUS_LABELS: dict[str, str] = {
+    "skipped_unsupported": "EXIF skipped (unsupported format)",
+    "skipped_disabled": "EXIF skipped (disabled)",
+    "skipped_csv_only": "EXIF skipped (CSV-only format)",
+    "no_metadata": "EXIF skipped (empty metadata)",
+    "exif_failed": "EXIF write failed",
+    "exif_timeout": "EXIF timeout",
+    "exiftool_not_found": "ExifTool not found",
+    "format_mismatch": "format mismatch",
+    "read_only_or_locked": "file read-only or locked",
+    "corrupted_container": "corrupted file container",
+}
+
+
+def _humanize_exif_status(exif_status: str | None) -> str:
+    raw = str(exif_status or "").strip()
+    if not raw:
+        return "EXIF status unknown"
+    mapped = _EXIF_STATUS_LABELS.get(raw.lower())
+    if mapped:
+        return mapped
+    return f"EXIF {raw.replace('_', ' ')}"
+
+
+def _decode_platform_meta_json(raw_json: str | None) -> dict[str, str]:
+    try:
+        parsed = json.loads(raw_json or "{}")
+        if isinstance(parsed, dict):
+            cleaned: dict[str, str] = {}
+            for key, val in parsed.items():
+                clean_key = str(key or "").strip()
+                if clean_key and val is not None:
+                    cleaned[clean_key] = str(val).strip()
+            return cleaned
+    except (ValueError, TypeError):
+        pass
+    return {}
 
 
 class QueueError(RuntimeError):
@@ -111,7 +155,8 @@ def discover_media_files(
                 requires_ghostscript = True
         elif media_type == "video":
             videos += 1
-            requires_ffmpeg = True
+            if ext != ".gif":
+                requires_ffmpeg = True
 
     inventory = {
         "total_files": len(candidates),
@@ -125,6 +170,110 @@ def discover_media_files(
         "requires_ffmpeg": requires_ffmpeg,
     }
     return supported, inventory
+
+
+def _summarize_discovered_media(
+    supported: list[Path],
+    *,
+    unsupported_count: int = 0,
+) -> dict[str, Any]:
+    images = 0
+    vectors = 0
+    videos = 0
+    by_extension: dict[str, int] = {}
+    requires_ghostscript = False
+    requires_ffmpeg = False
+
+    for path in supported:
+        ext = path.suffix.lower()
+        media_type = classify_media_type(path)
+        by_extension[ext] = by_extension.get(ext, 0) + 1
+        if media_type == "image":
+            images += 1
+        elif media_type == "vector":
+            vectors += 1
+            if ext in (".eps", ".ai"):
+                requires_ghostscript = True
+        elif media_type == "video":
+            videos += 1
+            if ext != ".gif":
+                requires_ffmpeg = True
+
+    return {
+        "total_files": len(supported) + unsupported_count,
+        "supported_files": len(supported),
+        "images": images,
+        "vectors": vectors,
+        "videos": videos,
+        "unsupported": unsupported_count,
+        "by_extension": by_extension,
+        "requires_ghostscript": requires_ghostscript,
+        "requires_ffmpeg": requires_ffmpeg,
+    }
+
+
+def discover_media_from_sources(
+    source_paths: Sequence[Path | str],
+    *,
+    recursive: bool = False,
+) -> tuple[list[Path], dict[str, Any], list[str], list[str]]:
+    """Discover and deduplicate media files from mixed files and/or multiple directories."""
+    cleaned_sources = [str(p or "").strip() for p in (source_paths or []) if str(p or "").strip()]
+    if not cleaned_sources:
+        return [], _summarize_discovered_media([]), [], ["At least one file or folder is required."]
+
+    seen_keys: set[str] = set()
+    supported: list[Path] = []
+    unsupported_count = 0
+    warnings: list[str] = []
+    errors: list[str] = []
+
+    def _add_file(candidate: Path, *, explicit_file: bool) -> None:
+        nonlocal unsupported_count
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        dedup_key = str(resolved).casefold()
+        if dedup_key in seen_keys:
+            return
+        media_type = classify_media_type(candidate)
+        if media_type == "unsupported":
+            seen_keys.add(dedup_key)
+            unsupported_count += 1
+            if explicit_file:
+                warnings.append(f"Skipped unsupported file format: {candidate.name}")
+            return
+        seen_keys.add(dedup_key)
+        supported.append(candidate)
+
+    for raw in cleaned_sources:
+        src = Path(raw)
+        if not src.exists():
+            errors.append(f"Source path does not exist: {raw}")
+            continue
+        if src.is_file():
+            _add_file(src, explicit_file=True)
+            continue
+        if src.is_dir():
+            try:
+                iterator = src.rglob("*") if recursive else src.iterdir()
+                dir_files = sorted(
+                    (p for p in iterator if p.is_file()),
+                    key=lambda p: str(p).casefold(),
+                )
+            except OSError as exc:
+                errors.append(f"Unable to read source directory '{raw}': {exc}")
+                continue
+            for entry in dir_files:
+                _add_file(entry, explicit_file=False)
+            continue
+        errors.append(f"Unsupported source path: {raw}")
+
+    inventory = _summarize_discovered_media(supported, unsupported_count=unsupported_count)
+    if inventory["supported_files"] == 0 and not errors:
+        errors.append("No supported media files found in the selected sources.")
+    return supported, inventory, warnings, errors
 
 
 def probe_dir_writable(output_dir: Path | str) -> tuple[bool, str | None]:
@@ -280,19 +429,25 @@ class QueueService:
 
     def create_job(
         self,
-        input_dir: str,
-        output_dir: str,
+        input_dir: str = "",
+        output_dir: str = "",
         *,
         settings_override: dict[str, Any] | None = None,
         label: str | None = None,
         recursive: bool = False,
         file_paths: Sequence[Path | str] | None = None,
+        source_paths: Sequence[Path | str] | None = None,
     ) -> Job:
         """Create a persisted ``Job`` and ``JobItem`` rows without starting AI dispatch."""
         in_str = str(input_dir or "").strip()
         out_str = str(output_dir or "").strip()
-        if not in_str:
-            raise JobValidationError("Input directory cannot be empty.", code="INPUT_DIR_EMPTY")
+        cleaned_sources = [
+            str(p or "").strip()
+            for p in (source_paths or [])
+            if str(p or "").strip()
+        ]
+        if not in_str and not cleaned_sources and not file_paths:
+            raise JobValidationError("Input directory or source paths are required.", code="INPUT_DIR_EMPTY")
 
         writable, write_err = probe_dir_writable(out_str)
         if not writable:
@@ -300,14 +455,32 @@ class QueueService:
 
         if file_paths is not None:
             discovered = [Path(p) for p in file_paths if Path(p).is_file()]
+            persisted_sources = cleaned_sources or ([str(Path(in_str))] if in_str else [str(p) for p in discovered])
+        elif cleaned_sources:
+            discovered, _inventory, _warnings, src_errors = discover_media_from_sources(
+                cleaned_sources,
+                recursive=recursive,
+            )
+            if not discovered:
+                err_msg = src_errors[0] if src_errors else (
+                    f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in selected sources."
+                )
+                raise JobValidationError(err_msg, code="NO_MEDIA_FILES")
+            persisted_sources = cleaned_sources
         else:
             discovered, _inventory = discover_media_files(in_str, recursive=recursive)
+            persisted_sources = [str(Path(in_str))]
 
         if not discovered:
             raise JobValidationError(
-                f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in '{in_str}'.",
+                f"No supported media files ({', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}) found in '{in_str or 'sources'}'.",
                 code="NO_MEDIA_FILES",
             )
+
+        effective_in_dir = in_str
+        if not effective_in_dir and persisted_sources:
+            first_src = Path(persisted_sources[0])
+            effective_in_dir = str(first_src.parent if first_src.is_file() else first_src)
 
         with Session(get_engine()) as session:
             base_settings = load_merged_settings(session, decrypt=True)
@@ -316,20 +489,33 @@ class QueueService:
                 for key, val in settings_override.items():
                     if val is not None and key in AppSettingsSchema.model_fields:
                         merged_settings[key] = val
+                sync_custom_bounds_override(merged_settings, settings_override)
 
             validated_settings = AppSettingsSchema.model_validate(
-                {**merged_settings, "input_dir": in_str, "output_dir": out_str}
+                {**merged_settings, "input_dir": effective_in_dir, "output_dir": out_str}
             ).model_dump()
             # Never store plaintext or reversible API keys in Job.settings_snapshot_json.
             redacted_snapshot = mask_settings_secrets(validated_settings)
-            cfg = build_pipeline_config(validated_settings, input_dir=in_str, output_dir=out_str)
+            cfg = build_pipeline_config(
+                validated_settings,
+                input_dir=effective_in_dir,
+                output_dir=out_str,
+            )
 
             job_uid = uuid.uuid4().hex
-            job_label = (label or Path(in_str).name or "batch").strip() or "batch"
+            if label and label.strip():
+                job_label = label.strip()
+            elif in_str:
+                job_label = Path(in_str).name or "batch"
+            elif len(persisted_sources) == 1:
+                job_label = Path(persisted_sources[0]).name or "batch"
+            else:
+                job_label = f"multi-source ({len(discovered)} files)"
             job = Job(
                 job_uid=job_uid,
                 label=job_label,
-                input_dir=str(Path(in_str)),
+                input_dir=str(Path(effective_in_dir)) if effective_in_dir else "",
+                source_paths_json=json.dumps(persisted_sources),
                 output_dir=str(Path(out_str)),
                 provider=cfg.provider,
                 model=cfg.model,
@@ -419,15 +605,25 @@ class QueueService:
                 continue
             merged[key] = val
 
-        if settings_override:
-            for key, val in settings_override.items():
-                if val is not None:
-                    merged[key] = val
-
         if job.provider:
             merged["provider"] = job.provider
         if job.model:
             merged["model"] = job.model
+
+        if settings_override:
+            prev_provider = str(merged.get("provider") or "").strip().lower()
+            override_provider = settings_override.get("provider")
+            provider_changed = (
+                override_provider is not None
+                and str(override_provider).strip().lower() != prev_provider
+            )
+            for key, val in settings_override.items():
+                if val is not None:
+                    merged[key] = val
+            if provider_changed and settings_override.get("model") is None:
+                merged["model"] = ""
+            sync_custom_bounds_override(merged, settings_override)
+
         return build_pipeline_config(
             merged,
             input_dir=job.input_dir,
@@ -454,7 +650,13 @@ class QueueService:
             },
         )
 
-    def _emit_item_update(self, job_uid: str, item: JobItem) -> None:
+    def _emit_item_update(
+        self,
+        job_uid: str,
+        item: JobItem,
+        *,
+        pipeline_step: str | None = None,
+    ) -> None:
         emit_job_event(
             "jobs",
             {
@@ -466,6 +668,7 @@ class QueueService:
                 "output_path": item.output_path,
                 "media_type": item.media_type,
                 "status": item.status.value,
+                "pipeline_step": pipeline_step,
                 "exif_status": item.exif_status,
                 "retry_count": item.retry_count,
                 "error_code": item.error_code,
@@ -473,6 +676,7 @@ class QueueService:
                 "title": item.title,
                 "adobe_category_id": item.adobe_category_id,
                 "shutterstock_category": item.shutterstock_category,
+                "platform_meta": _decode_platform_meta_json(getattr(item, "platform_meta_json", "{}")),
                 "timestamp": format_utc_iso(utc_now()),
             },
         )
@@ -498,6 +702,16 @@ class QueueService:
                 False,
                 "API_KEY_MISSING",
                 f"API key is required for provider: {config.provider}",
+            )
+
+        if config.editorial_content and (
+            not str(config.editorial_location or "").strip()
+            or not str(config.editorial_date or "").strip()
+        ):
+            return (
+                False,
+                "EDITORIAL_METADATA_REQUIRED",
+                "Editorial Content requires both City, State / Country and Editorial Date.",
             )
 
         writable, write_err = probe_dir_writable(config.output_dir)
@@ -562,6 +776,10 @@ class QueueService:
             config = self._load_effective_config(job, settings_override=effective_override)
 
             job.status = JobStatus.RUNNING
+            if config.provider and job.provider != config.provider:
+                job.provider = config.provider
+            if job.model != config.model:
+                job.model = config.model
             job.started_at = job.started_at or utc_now()
             job.finished_at = None
             job.error_message = None
@@ -597,6 +815,7 @@ class QueueService:
             f"Started job #{job_id} ({job_label}) with {len(target_item_ids)} pending item(s) using {config.provider} / {config.model or '(none)'}",
             level="INFO",
             label=job_label,
+            db_job_id=job_id,
         )
 
         exif_worker: ExifToolWorker | None = None
@@ -604,8 +823,14 @@ class QueueService:
             preflight_ok, pre_code, pre_msg = self._preflight_runtime_config(config)
             if not preflight_ok:
                 runtime.breaker_tripped = True
-                runtime.breaker_reason = f"{pre_code}: {pre_msg}"
-                emit_log(job_uid, f"Preflight failed: {runtime.breaker_reason}", level="ERROR", label=job_label)
+                runtime.breaker_reason = f"Fatal Stop: {pre_msg}"
+                emit_log(
+                    job_uid,
+                    f"Preflight failed ({pre_code}): {pre_msg}",
+                    level="ERROR",
+                    label=job_label,
+                    db_job_id=job_id,
+                )
                 emit_job_event(
                     "jobs",
                     {
@@ -614,6 +839,7 @@ class QueueService:
                         "job_uid": job_uid,
                         "fatal": True,
                         "error_code": pre_code,
+                        "http_status": None,
                         "reason": runtime.breaker_reason,
                         "consecutive_failures": 0,
                         "timestamp": format_utc_iso(utc_now()),
@@ -656,6 +882,14 @@ class QueueService:
                 raise JobNotFoundError(job_id)
 
             ai_client = self._build_ai_client(config)
+            if ai_client.on_retry is None:
+                ai_client.on_retry = lambda msg: emit_log(
+                    job_uid,
+                    msg,
+                    level="WARNING",
+                    label=job_label,
+                    db_job_id=job_id,
+                )
             if config.embedding_enabled:
                 resolved_exif = (config.exiftool_path or get_tool_path("exiftool") or "").strip()
                 if resolved_exif:
@@ -671,6 +905,7 @@ class QueueService:
             breaker_lock = asyncio.Lock()
             work_queue: asyncio.Queue[int] = asyncio.Queue()
             local_retries: dict[int, int] = {}
+            inflight_cancelled_count = 0
 
             for iid in target_item_ids:
                 work_queue.put_nowait(iid)
@@ -690,7 +925,38 @@ class QueueService:
                         session.refresh(item)
                         source_path = Path(item.source_path)
                         filename = item.filename
-                        self._emit_item_update(job_uid, item)
+                        item_output_path = item.output_path
+                        item_media_type = item.media_type
+                        item_exif_status = item.exif_status
+                        item_retry_count = item.retry_count
+                        item_title = item.title
+                        item_adobe_cat = item.adobe_category_id
+                        item_ss_cat = item.shutterstock_category
+                        self._emit_item_update(job_uid, item, pipeline_step=None)
+
+                    def _handle_step(step_name: str) -> None:
+                        emit_job_event(
+                            "jobs",
+                            {
+                                "type": "item_update",
+                                "job_id": job_id,
+                                "job_uid": job_uid,
+                                "item_id": item_id,
+                                "filename": filename,
+                                "output_path": item_output_path,
+                                "media_type": item_media_type,
+                                "status": ItemStatus.RUNNING.value,
+                                "pipeline_step": step_name,
+                                "exif_status": item_exif_status,
+                                "retry_count": item_retry_count,
+                                "error_code": None,
+                                "error_message": None,
+                                "title": item_title,
+                                "adobe_category_id": item_adobe_cat,
+                                "shutterstock_category": item_ss_cat,
+                                "timestamp": format_utc_iso(utc_now()),
+                            },
+                        )
 
                     asset_task = asyncio.create_task(
                         process_single_asset(
@@ -703,6 +969,7 @@ class QueueService:
                             reserved_paths=reserved_paths,
                             path_lock=path_lock,
                             request_index=worker_slot + item_id,
+                            on_step=_handle_step,
                         )
                     )
                     force_wait_task = asyncio.create_task(runtime.force_cancel_event.wait())
@@ -772,6 +1039,7 @@ class QueueService:
                                 f"Retrying '{filename}' automatically after {result.error_code} (retry #{local_retries[item_id]})",
                                 level="WARNING",
                                 label=job_label,
+                                db_job_id=job_id,
                             )
                             work_queue.put_nowait(item_id)
                             return
@@ -790,10 +1058,15 @@ class QueueService:
                             )
                             if should_trip and not runtime.breaker_tripped:
                                 runtime.breaker_tripped = True
+                                status_tag = (
+                                    f" ({result.http_status})"
+                                    if result.http_status is not None
+                                    else ""
+                                )
                                 runtime.breaker_reason = (
-                                    f"Fatal error ({result.error_code}): {result.error_message}"
+                                    f"Fatal Stop{status_tag}: {result.error_message}"
                                     if result.is_fatal
-                                    else f"Circuit breaker tripped after {runtime.consecutive_failures} consecutive failures (last: {result.error_code})"
+                                    else f"Circuit Breaker{status_tag}: Stopped after {runtime.consecutive_failures} consecutive failures."
                                 )
                                 runtime.graceful_stop_event.set()
                                 runtime.force_cancel_event.set()
@@ -803,6 +1076,7 @@ class QueueService:
                                     "job_uid": job_uid,
                                     "fatal": result.is_fatal,
                                     "error_code": result.error_code,
+                                    "http_status": result.http_status,
                                     "reason": runtime.breaker_reason,
                                     "consecutive_failures": runtime.consecutive_failures,
                                     "timestamp": format_utc_iso(utc_now()),
@@ -819,6 +1093,12 @@ class QueueService:
                             item.keywords_json = json.dumps(list(result.keywords))
                             item.adobe_category_id = result.adobe_category_id
                             item.shutterstock_category = result.shutterstock_category
+                            if result.platform_meta:
+                                existing_meta = _decode_platform_meta_json(
+                                    getattr(item, "platform_meta_json", "{}")
+                                )
+                                existing_meta.update(result.platform_meta)
+                                item.platform_meta_json = json.dumps(existing_meta)
                             item.exif_status = result.exif_status
                             item.error_code = result.error_code
                             item.error_message = result.error_message
@@ -840,29 +1120,59 @@ class QueueService:
                                 self._emit_job_progress(job_row)
 
                     if result.status == ItemStatus.COMPLETED:
-                        emit_log(
-                            job_uid,
-                            f"Completed '{filename}' (exif={result.exif_status})",
-                            level="INFO",
-                            label=job_label,
-                        )
+                        exif_note = _humanize_exif_status(result.exif_status)
+                        if result.error_message:
+                            emit_log(
+                                job_uid,
+                                f"Completed '{filename}' with EXIF warning ({exif_note}): {result.error_message}",
+                                level="WARNING",
+                                label=job_label,
+                                db_job_id=job_id,
+                            )
+                        elif (
+                            str(result.exif_status or "").startswith("skipped_")
+                            or result.exif_status == "no_metadata"
+                        ):
+                            emit_log(
+                                job_uid,
+                                f"Completed '{filename}' (metadata saved; {exif_note}).",
+                                level="SUCCESS",
+                                label=job_label,
+                                db_job_id=job_id,
+                            )
+                        else:
+                            emit_log(
+                                job_uid,
+                                f"Completed '{filename}' (metadata + EXIF embedded).",
+                                level="SUCCESS",
+                                label=job_label,
+                                db_job_id=job_id,
+                            )
                     elif result.status == ItemStatus.FAILED:
                         emit_log(
                             job_uid,
                             f"Failed '{filename}' [{result.error_code}]: {result.error_message}",
                             level="ERROR",
                             label=job_label,
+                            db_job_id=job_id,
                         )
                     elif result.status == ItemStatus.CANCELLED:
-                        emit_log(
-                            job_uid,
-                            f"Cancelled '{filename}': {result.error_message}",
+                        nonlocal inflight_cancelled_count
+                        inflight_cancelled_count += 1
+                        emit_raw_debug_log(
+                            f"job:{job_id}",
+                            f"Cancelled in-flight item '{filename}' ({result.error_code}): {result.error_message}",
                             level="WARNING",
-                            label=job_label,
                         )
 
                     if trip_payload is not None:
-                        emit_log(job_uid, runtime.breaker_reason, level="ERROR", label=job_label)
+                        emit_log(
+                            job_uid,
+                            runtime.breaker_reason,
+                            level="ERROR",
+                            label=job_label,
+                            db_job_id=job_id,
+                        )
                         emit_job_event("jobs", trip_payload)
 
                 async def _worker_loop(worker_slot: int) -> None:
@@ -936,8 +1246,22 @@ class QueueService:
                         for rem in remaining_items:
                             session.refresh(rem)
                             self._emit_item_update(job_uid, rem)
+                            emit_raw_debug_log(
+                                f"job:{job_id}",
+                                f"Cancelled queued item '{rem.filename}' ({cancelled_reason_code}): {cancelled_reason_msg}",
+                                level="WARNING",
+                            )
+                total_cancelled = inflight_cancelled_count + len(remaining_items)
+                if total_cancelled > 0:
+                    emit_log(
+                        job_uid,
+                        f"Cancelled {total_cancelled} pending/in-flight item(s) for job #{job_id} ({cancelled_reason_code}).",
+                        level="WARNING",
+                        label=job_label,
+                        db_job_id=job_id,
+                    )
 
-            # Export CSVs from SQLite completed items when at least one item completed.
+            # Export CSVs from SQLite completed items when auto-export is enabled and at least one item completed.
             csv_result: CsvExportResult | None = None
             completed_count = 0
             with Session(get_engine()) as session:
@@ -949,15 +1273,60 @@ class QueueService:
                         )
                     ).all()
                 )
-                if completed_count > 0:
+                if completed_count > 0 and config.auto_export_csv and config.csv_export_platforms:
+                    csv_output_dir = resolve_csv_output_dir(config.output_dir)
                     csv_result = export_job_csvs(
                         session,
                         job_id,
-                        config.output_dir,
+                        csv_output_dir,
+                        platforms=config.csv_export_platforms,
                         auto_category=config.auto_category,
                         max_keywords=config.keyword_count,
                         country_123rf=config.country_123rf,
                         raise_on_error=False,
+                    )
+                    if csv_result.exported_files:
+                        job_for_csv = session.get(Job, job_id)
+                        if job_for_csv is not None:
+                            mark_job_csvs_exported(
+                                job_for_csv,
+                                list(csv_result.exported_files.keys()),
+                                format_utc_iso(utc_now()),
+                            )
+                            session.add(job_for_csv)
+                            session.commit()
+                elif completed_count > 0 and config.auto_export_csv and not config.csv_export_platforms:
+                    csv_output_dir = resolve_csv_output_dir(config.output_dir)
+                    emit_log(
+                        job_uid,
+                        "Auto-export CSV is enabled but 0 platforms are selected; skipped automatic CSV generation.",
+                        level="WARNING",
+                        label=job_label,
+                        db_job_id=job_id,
+                    )
+                    emit_job_event(
+                        "jobs",
+                        {
+                            "type": "csv_export",
+                            "job_id": job_id,
+                            "job_uid": job_uid,
+                            "ok": True,
+                            "skipped": True,
+                            "reason": "NO_PLATFORMS_SELECTED",
+                            "output_dir": str(csv_output_dir),
+                            "failed_platforms": [],
+                            "exported_files": {},
+                            "errors": {},
+                            "timestamp": format_utc_iso(utc_now()),
+                        },
+                    )
+                elif completed_count > 0 and not config.auto_export_csv:
+                    emit_log(
+                        job_uid,
+                        "Auto-export CSV is disabled; skipped automatic CSV generation after batch completion.",
+                        level="INFO",
+                        label=job_label,
+                        db_job_id=job_id,
                     )
 
             if csv_result is not None:
@@ -977,23 +1346,45 @@ class QueueService:
                     "timestamp": format_utc_iso(utc_now()),
                 }
                 emit_job_event("jobs", export_event)
+                skipped_plats = [plat for plat, out in csv_result.outcomes.items() if out.skipped]
                 if not csv_result.ok:
                     emit_log(
                         job_uid,
                         f"CSV export failed for platform(s): {', '.join(csv_result.failed_platforms)}",
                         level="ERROR",
                         label=job_label,
+                        db_job_id=job_id,
+                    )
+                elif csv_result.exported_files and skipped_plats:
+                    emit_log(
+                        job_uid,
+                        (
+                            f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}' "
+                            f"(skipped 0-compatible: {', '.join(skipped_plats)})"
+                        ),
+                        level="SUCCESS",
+                        label=job_label,
+                        db_job_id=job_id,
+                    )
+                elif csv_result.exported_files:
+                    emit_log(
+                        job_uid,
+                        f"Exported {len(csv_result.exported_files)} platform CSV(s) into '{csv_result.output_dir}'",
+                        level="SUCCESS",
+                        label=job_label,
+                        db_job_id=job_id,
                     )
                 else:
                     emit_log(
                         job_uid,
-                        f"Exported all 6 platform CSVs into '{csv_result.output_dir}'",
+                        f"Skipped automatic CSV export for job #{job_id}: 0 compatible completed assets.",
                         level="INFO",
                         label=job_label,
+                        db_job_id=job_id,
                     )
 
             # Opt-in original file deletion runs STRICTLY after copy, EXIF, DB, and CSV verification.
-            if config.move_processed_originals and csv_result is not None and csv_result.ok:
+            if config.move_processed_originals and csv_result is not None and csv_result.ok and csv_result.exported_files:
                 self._cleanup_verified_originals(job_id, job_uid, job_label)
             elif config.move_processed_originals and completed_count > 0:
                 emit_log(
@@ -1001,6 +1392,7 @@ class QueueService:
                     "Preserved original source files because CSV export verification did not pass.",
                     level="WARNING",
                     label=job_label,
+                    db_job_id=job_id,
                 )
 
             with Session(get_engine()) as session:
@@ -1044,15 +1436,40 @@ class QueueService:
                         "timestamp": format_utc_iso(now),
                     },
                 )
+                if job_final.status == JobStatus.COMPLETED:
+                    summary_msg = (
+                        f"Job #{job_id} completed successfully "
+                        f"({job_final.completed_items}/{job_final.total_items} completed)."
+                    )
+                    summary_level = "SUCCESS"
+                elif job_final.status == JobStatus.STOPPED:
+                    summary_msg = (
+                        f"Job #{job_id} stopped "
+                        f"({job_final.completed_items}/{job_final.total_items} completed, "
+                        f"{job_final.cancelled_items} cancelled)."
+                    )
+                    summary_level = "WARNING"
+                elif job_final.status == JobStatus.PARTIAL_FAILED:
+                    summary_msg = (
+                        f"Job #{job_id} completed with errors "
+                        f"({job_final.completed_items}/{job_final.total_items} completed, "
+                        f"{job_final.failed_items} failed)."
+                    )
+                    summary_level = "WARNING"
+                else:
+                    summary_msg = (
+                        f"Job #{job_id} failed "
+                        f"({job_final.completed_items}/{job_final.total_items} completed, "
+                        f"{job_final.failed_items} failed, "
+                        f"{job_final.cancelled_items} cancelled)."
+                    )
+                    summary_level = "ERROR"
                 emit_log(
                     job_uid,
-                    (
-                        f"Finished job #{job_id} status={job_final.status.value} "
-                        f"completed={job_final.completed_items} failed={job_final.failed_items} "
-                        f"skipped={job_final.skipped_items} cancelled={job_final.cancelled_items}"
-                    ),
-                    level="INFO",
+                    summary_msg,
+                    level=summary_level,
                     label=job_label,
+                    db_job_id=job_id,
                 )
                 return job_final
 
@@ -1091,6 +1508,7 @@ class QueueService:
                         f"Kept original '{item.filename}' because EXIF verification status is '{item.exif_status}'.",
                         level="WARNING",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                     continue
                 try:
@@ -1100,6 +1518,7 @@ class QueueService:
                         f"Removed verified original source '{item.filename}' after DB and CSV verification.",
                         level="INFO",
                         label=job_label,
+                        db_job_id=job_id,
                     )
                 except OSError as exc:
                     emit_log(
@@ -1107,6 +1526,7 @@ class QueueService:
                         f"Warning: could not remove original '{item.filename}': {exc}",
                         level="WARNING",
                         label=job_label,
+                        db_job_id=job_id,
                     )
 
     async def stop_job(
@@ -1149,6 +1569,7 @@ class QueueService:
             f"Stop requested ({normalized_mode}) for job #{job_id}.",
             level="WARNING",
             label=runtime.label,
+            db_job_id=job_id,
         )
         emit_job_event(
             "jobs",
@@ -1227,6 +1648,7 @@ class QueueService:
             f"Retrying {count} failed item(s) for job #{job_id}.",
             level="INFO",
             label=job.label,
+            db_job_id=job_id,
         )
         task = self.start_job(job_id, settings_override=settings_override)
         if wait:

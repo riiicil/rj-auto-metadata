@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from app.services import exif_service
 from app.services.exif_service import (
@@ -15,6 +20,11 @@ from app.services.exif_service import (
     ExifToolWorker,
     ExifWriteResult,
     build_exiftool_args,
+    build_minimal_video_exiftool_args,
+    build_minor_error_retry_args,
+    classify_exif_error,
+    detect_format_mismatch,
+    detect_magic_format,
     embed_metadata,
     get_embed_profile,
 )
@@ -38,7 +48,7 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
         inject_keywords="Custom Priority, mountain lake",
     )
 
-    # 1. JPG/JPEG -> XMP + IPTC with caps and pre-EXIF injected keywords first
+    # 1. JPG/JPEG/TIFF/TIF -> XMP + IPTC with caps and pre-EXIF injected keywords first
     jpg_path = tmp_path / "-evil-dash-photo.jpg"
     jpg_args = build_exiftool_args(jpg_path, meta)
     assert jpg_args[-2] == "--"
@@ -46,6 +56,15 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
     assert "-XMP-dc:Title=" in jpg_args
     assert "-IPTC:ObjectName=" in jpg_args
     assert "-IPTC:Keywords=" in jpg_args
+
+    for tiff_name in ("scan.tiff", "photo.tif"):
+        tiff_profile = get_embed_profile(tmp_path / tiff_name)
+        assert tiff_profile.name == "xmp_iptc"
+        assert tiff_profile.supported is True
+        tiff_args = build_exiftool_args(tmp_path / tiff_name, meta)
+        assert "-XMP-dc:Title=" in tiff_args
+        assert "-IPTC:ObjectName=" in tiff_args
+        assert tiff_args[-2] == "--"
 
     iptc_obj_names = [a for a in jpg_args if a.startswith("-IPTC:ObjectName=")]
     assert len(iptc_obj_names) == 2
@@ -80,19 +99,31 @@ def test_declarative_embed_profiles_and_arg_lists(tmp_path: Path) -> None:
     assert len(eps_headline.split("=", 1)[1]) <= 64
     assert not any("XPComment" in a or "UserComment" in a or "ImageDescription" in a for a in eps_args)
 
-    # 5. MP4/MOV -> QuickTime/XMP video tags honoring keyword_count > 49 (no hardcoded [:49])
+    # 5. MP4/MOV -> QuickTime/ItemList/Keys/XMP/Microsoft tags honoring keyword_count > 49 (zero comma-joined -XMP:Subject/-Keywords)
     many_tags = [f"vtag{i}" for i in range(50)]
     vid_args = build_exiftool_args(
         tmp_path / "clip.mp4",
         ExifMetadata(title="Alpine clip", description="Drone view", keywords=many_tags, keyword_count=50),
     )
-    kw_entry = next(a for a in vid_args if a.startswith("-Keywords=") and len(a) > 10)
-    assert len(kw_entry.split("=", 1)[1].split(",")) == 50
-    assert any(a.startswith("-QuickTime:Title=") and len(a) > 17 for a in vid_args)
+    assert [a.split("+=", 1)[1] for a in vid_args if a.startswith("-XMP-dc:Subject+=")] == many_tags
+    assert [a.split("+=", 1)[1] for a in vid_args if a.startswith("-ItemList:Keywords+=")] == many_tags
+    assert [a.split("+=", 1)[1] for a in vid_args if a.startswith("-Keys:Keywords+=")] == many_tags
+    ms_cat = next(a for a in vid_args if a.startswith("-Microsoft:Category=") and len(a) > 20)
+    assert ms_cat.split("=", 1)[1].split("; ") == many_tags
+    assert "-QuickTime:Title=Alpine clip." in vid_args
+    assert "-ItemList:Title=Alpine clip." in vid_args
+    assert "-Keys:Title=Alpine clip." in vid_args
+    assert "-ItemList:Comment=Drone view" in vid_args
+    assert "-Keys:Description=Drone view" in vid_args
+    assert not any(a.startswith("-Keywords=") and len(a) > len("-Keywords=") for a in vid_args)
+    assert not any(a.startswith("-XMP:Subject=") and len(a) > len("-XMP:Subject=") for a in vid_args)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ext", [".svg", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".3gp"])
+@pytest.mark.parametrize(
+    "ext",
+    [".svg", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".mpg", ".m2ts", ".asf", ".dv", ".gif", ".3gp"],
+)
 async def test_unsupported_formats_and_csv_only_png_skip_without_spawning(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -245,7 +276,12 @@ async def test_persistent_stay_open_exiftool_worker(
         def write(self, data: bytes) -> None:
             text = data.decode("utf-8")
             written_chunks.append(text)
-            for line in text.splitlines():
+            lines = text.splitlines()
+            # Simulate real ExifTool -stay_open stdin parser: a standalone "--" causes
+            # ExifTool to treat subsequent "-execute<N>" lines as filenames and hang.
+            if "--" in lines:
+                return
+            for line in lines:
                 if line.startswith("-execute"):
                     seq = line[len("-execute") :]
                     stdout_queue.put_nowait(b"    1 image files updated\n")
@@ -292,6 +328,8 @@ async def test_persistent_stay_open_exiftool_worker(
     assert "-stay_open" in spawn_calls[0]
     assert "-execute1" in written_chunks[0]
     assert "-execute2" in written_chunks[1]
+    assert "--" not in written_chunks[0].splitlines()
+    assert "--" not in written_chunks[1].splitlines()
 
     await worker.close()
     assert any("-stay_open\nFalse" in chunk for chunk in written_chunks)
@@ -354,3 +392,318 @@ async def test_exiftool_worker_broken_pipe_and_runtime_error_return_failed_resul
     assert res_vid.ok is False
     assert res_vid.status == ExifStatus.FAILED
     assert "pipes unavailable" in (res_vid.error or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_live_stay_open_exiftool_embeds_jpg_and_tiff_without_timeout(
+    tmp_path: Path,
+) -> None:
+    exiftool_bin = shutil.which("exiftool")
+    if not exiftool_bin:
+        fallback = Path(r"C:\exiftool\exiftool.exe")
+        if fallback.is_file():
+            exiftool_bin = str(fallback)
+    if not exiftool_bin:
+        pytest.skip("ExifTool not installed locally")
+
+    jpg_path = tmp_path / "live_sample.jpg"
+    tiff_path = tmp_path / "live_sample.tiff"
+
+    with Image.new("RGB", (64, 48), color=(14, 145, 131)) as img:
+        img.save(jpg_path, format="JPEG", quality=90)
+        img.save(tiff_path, format="TIFF")
+
+    worker = ExifToolWorker(exiftool_path=exiftool_bin)
+    meta = ExifMetadata(
+        title="Stay Open Live Title",
+        description="Stay Open Live Desc",
+        keywords=["alpha tag", "beta tag"],
+    )
+
+    started = time.monotonic()
+    try:
+        jpg_res = await embed_metadata(jpg_path, meta, worker=worker, timeout_seconds=10.0)
+        tiff_res = await embed_metadata(tiff_path, meta, worker=worker, timeout_seconds=10.0)
+    finally:
+        await worker.close()
+    elapsed = time.monotonic() - started
+
+    assert jpg_res.ok is True
+    assert jpg_res.status == ExifStatus.OK
+    assert tiff_res.ok is True
+    assert tiff_res.status == ExifStatus.OK
+    assert elapsed < 10.0
+
+    proc = subprocess.run(
+        [exiftool_bin, "-j", "-Title", "-Description", "-Subject", "-Keywords", str(jpg_path), str(tiff_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=True,
+    )
+    records = json.loads(proc.stdout)
+    assert len(records) == 2
+    for record in records:
+        assert record.get("Title") == "Stay Open Live Title."
+        assert record.get("Description") == "Stay Open Live Desc"
+        tags = record.get("Subject") or record.get("Keywords") or []
+        if isinstance(tags, str):
+            tags = [tags]
+        assert "alpha tag" in tags
+        assert "beta tag" in tags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filename", "magic_bytes", "expected_detected", "expected_label"),
+    [
+        ("disguised_webp.jpg", b"RIFF\x24\x00\x00\x00WEBPVP8 ", "webp", "WebP"),
+        ("disguised_png.jpg", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "png", "PNG"),
+        ("disguised_heic.jpeg", b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00", "heic", "HEIC/HEIF"),
+        ("disguised_html.png", b"<!DOCTYPE html><html><body>404</body></html>", "html", "HTML"),
+        ("disguised_jpg.tiff", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01", "jpeg", "JPEG"),
+    ],
+)
+async def test_magic_byte_format_mismatch_blocks_exiftool_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filename: str,
+    magic_bytes: bytes,
+    expected_detected: str,
+    expected_label: str,
+) -> None:
+    asset_path = tmp_path / filename
+    asset_path.write_bytes(magic_bytes)
+
+    assert detect_magic_format(magic_bytes) == expected_detected
+    mismatch = detect_format_mismatch(asset_path)
+    assert mismatch is not None
+    assert mismatch[0] == expected_detected
+    assert expected_label in mismatch[1]
+
+    async def fail_spawn(*_args, **_kwargs):
+        raise AssertionError("ExifTool must not be spawned on magic-byte format mismatch")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
+
+    meta = ExifMetadata(title="Mismatch Check", description="Desc", keywords=["tag1"])
+    res = await embed_metadata(
+        asset_path,
+        meta,
+        embed_png_xmp=True,
+        exiftool_path="C:/tools/exiftool.exe",
+    )
+    assert res.ok is False
+    assert res.status == ExifStatus.FAILED
+    assert res.error_category == "format_mismatch"
+    assert expected_label in (res.error or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ext", [".jpg", ".tiff", ".eps", ".ai"])
+async def test_minor_error_m_flag_retry_succeeds_for_supported_extensions(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ext: str,
+) -> None:
+    invoked_args: list[list[str]] = []
+
+    class FakeProc:
+        def __init__(self, rc: int, err_text: str = "") -> None:
+            self.pid = 5555
+            self.returncode = rc
+            self._err = err_text.encode("utf-8")
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", self._err
+
+        async def wait(self) -> int:
+            return int(self.returncode or 0)
+
+        def kill(self) -> None:
+            self.returncode = -1
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        arg_idx = cmd_list.index("-@") + 1
+        lines = Path(cmd_list[arg_idx]).read_text(encoding="utf-8").splitlines()
+        invoked_args.append(lines)
+        if "-m" in lines:
+            return FakeProc(0)
+        return FakeProc(1, "Error: Bad MakerNotes directory - minor IFD offset")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    assert build_minor_error_retry_args(["-overwrite_original", "-charset", "UTF8"]) == [
+        "-overwrite_original",
+        "-m",
+        "-charset",
+        "UTF8",
+    ]
+
+    target = tmp_path / f"minor_fix{ext}"
+    meta = ExifMetadata(title="Minor Fix", description="Desc", keywords=["tag1"])
+    res = await embed_metadata(target, meta, exiftool_path="C:/tools/exiftool.exe")
+
+    assert res.ok is True
+    assert res.status == ExifStatus.OK
+    assert len(invoked_args) == 2
+    assert "-m" not in invoked_args[0]
+    assert invoked_args[1][1] == "-m"
+
+
+@pytest.mark.asyncio
+async def test_exif_error_classification_for_locked_and_corrupted_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert classify_exif_error("Error: Error renaming temporary file - Permission denied")[0] == "read_only_or_locked"
+    assert classify_exif_error("Error: Corrupt JPEG data: premature end of data segment")[0] == "corrupted_container"
+    assert classify_exif_error("Error: Not a valid JPEG (looks more like a PNG)")[0] == "format_mismatch"
+
+    call_count = {"n": 0}
+    err_to_emit = {"msg": "Error: Error renaming temporary file - Permission denied"}
+
+    class FailProc:
+        pid = 6666
+        returncode = 1
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", err_to_emit["msg"].encode("utf-8")
+
+        async def wait(self) -> int:
+            return 1
+
+        def kill(self) -> None:
+            return None
+
+    async def fake_exec(*_cmd: str, **_kwargs):
+        call_count["n"] += 1
+        return FailProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    meta = ExifMetadata(title="Locked File", description="Desc", keywords=["tag1"])
+
+    # Read-only / locked target fails fast without wasting a -m retry
+    locked_res = await embed_metadata(tmp_path / "locked.jpg", meta, exiftool_path="C:/tools/exiftool.exe")
+    assert locked_res.ok is False
+    assert locked_res.status == ExifStatus.FAILED
+    assert locked_res.error_category == "read_only_or_locked"
+    assert "read-only or locked" in (locked_res.error or "").lower()
+    assert call_count["n"] == 1
+
+    # Persistent corrupted container tries primary + -m retry, then classifies cleanly
+    call_count["n"] = 0
+    err_to_emit["msg"] = "Error: Corrupt JPEG data: premature end of data segment"
+    corrupt_res = await embed_metadata(tmp_path / "corrupt.jpg", meta, exiftool_path="C:/tools/exiftool.exe")
+    assert corrupt_res.ok is False
+    assert corrupt_res.status == ExifStatus.FAILED
+    assert corrupt_res.error_category == "corrupted_container"
+    assert "corrupted or unreadable" in (corrupt_res.error or "").lower()
+    assert call_count["n"] == 2
+
+
+def test_xmp_iptc_writes_headline_digest_and_clears_legacy_xp_tags(tmp_path: Path) -> None:
+    long_title = "Precision Studio Lighting Setup Across Glass Bottles And Reflective Metallic Surfaces"
+    meta = ExifMetadata(
+        title=long_title,
+        description="Minimalist studio composition on dark brushed stone.",
+        keywords=["studio light", "glass bottle", "commercial"],
+        keyword_count=10,
+    )
+
+    for filename in ("photo.jpg", "scan.tiff"):
+        args = build_exiftool_args(tmp_path / filename, meta)
+        for clear_tag in (
+            "-IPTC:Headline=",
+            "-XMP-photoshop:Headline=",
+            "-EXIF:ImageDescription=",
+            "-EXIF:XPComment=",
+            "-EXIF:XPKeywords=",
+            "-EXIF:XPSubject=",
+            "-EXIF:XPTitle=",
+        ):
+            assert clear_tag in args
+
+        iptc_obj_names = [a for a in args if a.startswith("-IPTC:ObjectName=") and len(a) > 17]
+        assert len(iptc_obj_names) == 1
+        assert len(iptc_obj_names[0].split("=", 1)[1]) <= 64
+        iptc_headlines = [a for a in args if a.startswith("-IPTC:Headline=") and len(a) > 15]
+        assert len(iptc_headlines) == 1
+        assert len(iptc_headlines[0].split("=", 1)[1]) <= 200
+        assert f"-XMP-photoshop:Headline={long_title}." in args
+        assert "-EXIF:ImageDescription=Minimalist studio composition on dark brushed stone." in args
+        assert "-EXIF:XPComment=Minimalist studio composition on dark brushed stone." in args
+        assert args[-3] == "-Photoshop:IPTCDigest=new"
+        assert args[-2] == "--"
+
+    min_vid = build_minimal_video_exiftool_args(tmp_path / "clip.mov", meta.title, meta.description)
+    assert f"-XMP-dc:Title={long_title}." in min_vid
+    assert f"-QuickTime:Title={long_title}." in min_vid
+    assert f"-ItemList:Title={long_title}." in min_vid
+    assert "-XMP-dc:Description=Minimalist studio composition on dark brushed stone." in min_vid
+    assert "-QuickTime:Description=Minimalist studio composition on dark brushed stone." in min_vid
+    assert "-ItemList:Comment=Minimalist studio composition on dark brushed stone." in min_vid
+
+
+@pytest.mark.asyncio
+async def test_psd_xmp_profile_magic_check_and_minor_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    psd_path = tmp_path / "layered.psd"
+    psd_path.write_bytes(b"8BPS\x00\x01" + b"\x00" * 30)
+
+    profile = get_embed_profile(psd_path)
+    assert profile.supported is True
+    assert profile.name == "psd_xmp"
+    assert detect_magic_format(psd_path.read_bytes()) == "psd"
+    assert detect_format_mismatch(psd_path) is None
+
+    disguised_psd = tmp_path / "fake_png.psd"
+    disguised_psd.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    mismatch = detect_format_mismatch(disguised_psd)
+    assert mismatch is not None
+    assert mismatch[0] == "png"
+
+    meta = ExifMetadata(
+        title="Layered PSD Template",
+        description="Clean editable Photoshop mockup.",
+        keywords=["psd mockup", "layered design"],
+    )
+    args = build_exiftool_args(psd_path, meta)
+    assert "-XMP-dc:Title=Layered PSD Template." in args
+    assert "-XMP-photoshop:Headline=Layered PSD Template." in args
+    assert "-IPTC:ObjectName=Layered PSD Template." in args
+    assert "-IPTC:Caption-Abstract=Clean editable Photoshop mockup." in args
+    assert "-XMP-dc:Subject+=psd mockup" in args
+    assert "-IPTC:Keywords+=layered design" in args
+    assert args[-3] == "-Photoshop:IPTCDigest=new"
+    assert args[-2] == "--"
+
+    # Minor error triggers -m retry on .psd cleanly
+    invoked: list[list[str]] = []
+
+    class RetryProc:
+        pid = 9191
+
+        def __init__(self, args_cmd: list[str]) -> None:
+            self.returncode = 0 if "-m" in args_cmd else 1
+            self._err = b"" if "-m" in args_cmd else b"Warning: Minor PSD MakerNotes issue"
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"1 image files updated\n" if self.returncode == 0 else b"", self._err
+
+    async def fake_exec(*cmd: str, **_kwargs):
+        cmd_list = list(cmd)
+        arg_lines = Path(cmd_list[cmd_list.index("-@") + 1]).read_text(encoding="utf-8").splitlines()
+        invoked.append(arg_lines)
+        return RetryProc(arg_lines)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    res = await embed_metadata(psd_path, meta, exiftool_path="C:/tools/exiftool.exe")
+    assert res.ok is True
+    assert res.status == ExifStatus.OK
+    assert res.profile == "psd_xmp"
+    assert len(invoked) == 2

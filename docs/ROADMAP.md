@@ -1,6 +1,6 @@
 # Project Roadmap — RJ Auto Metadata v4
 
-This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across **7 Phases (0-6) / 19 Atomic Sub-Phases (`0.1`-`6.2`)**, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
+This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across Phases 0-5 and future unscheduled release readiness, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
 
 ---
 
@@ -13,8 +13,8 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, Raycast dark shell, Workspace/Results/Settings pages & `node --test` suites | `[PLANNED]` |
-| **Phase 6** | `task/packaging-release-v4` | `dev`/`app`/`build` PowerShell scripts, PyInstaller + `electron-builder`, legacy removal, `THIRD_PARTY_LICENSES.md` & v4.0.0 release | `[PLANNED]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
+| **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
 
@@ -85,7 +85,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[IN_PROGRESS]`
+### Phase 4: Queue Service, Orchestrator, Stop & WebSocket API (`task/queue-orchestrator-ws`) `[COMPLETE]`
 
 #### Sub-Phase 4.1 — `feat(queue): implement Curator-style job queue, non-destructive pipeline, and circuit breaker` `[COMPLETE]`
 - [x] Implement `services/queue_service.py` + `services/pipeline_service.py` replacing `batch_processing.py` and `stop_flag.py`: typed `ItemStatus` enum (`pending`/`running`/`completed`/`failed`/`skipped`/`cancelled`), non-destructive copy default (opt-in `"Move/Delete originals"` only after verified file + DB + CSV commit), 3-consecutive-failure & fatal-auth circuit breaker, two-stage Graceful/Force Stop cancelling `asyncio` tasks + child processes cleanly, and partial retry of failed items.
@@ -97,32 +97,195 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell & Zero-Build Vanilla ESM Frontend (`task/electron-vanilla-ui`) `[PLANNED]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
 
-#### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[PLANNED]`
-- [ ] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
-- [ ] Gate: `pnpm --filter @rj-auto-metadata/electron exec tsc --noEmit` exits 0 + security IPC checklist verified + inline docs updated & committed.
+#### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
+- [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
+- [x] Gate: `pnpm --filter @rj-auto-metadata/electron exec tsc --noEmit` exits 0 + security IPC checklist verified + inline docs updated & committed.
 
-#### Sub-Phase 5.2 — `feat(ui): build Raycast dark shell, sidebar, API bridge, WS client, and shared components` `[PLANNED]`
-- [ ] Scaffold zero-build Vanilla HTML/CSS/ESM `frontend/` (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled fonts, zero native emojis / Lucide SVGs, `CustomSelect`, `toast`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`) following `DESIGN.md`.
-- [ ] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.2 — `feat(ui): build Raycast dark shell, sidebar, API bridge, WS client, and shared components` `[COMPLETE]`
+- [x] Scaffold zero-build Vanilla HTML/CSS/ESM `frontend/` (`index.html`, `@layer` CSS tokens/reset/layout/components/pages, bundled fonts, zero native emojis / Lucide SVGs, `CustomSelect`, `toast`, `api_bridge.js`, `ws_client.js`, `state.js`, `router.js`) following `DESIGN.md`.
+- [x] Gate: Electron dev launch renders dark shell cleanly with 0 console/CSP errors + inline docs updated & committed.
 
-#### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[PLANNED]`
-- [ ] Build `frontend/pages/workspace.js` (folder validation, media inventory, batch/prompt controls, live per-file WS rows & log drawer, Graceful/Force Stop, Retry Failed), `frontend/pages/results.js` (browse/edit persisted SQLite metadata per file + one-click re-export for all 6 platforms), and `frontend/pages/settings.js` (imperative hydration, provider presets, multi-key input + verify + live model Fetch, Custom URL, on-demand Tool Downloader with live progress & `409`/error surfacing).
-- [ ] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings (provider switch preserves custom URL/model, stop works, tool status renders) + inline docs updated & committed.
+#### Sub-Phase 5.3 — `feat(ui): implement Workspace, Results/CSV Inspector, and Settings pages` `[COMPLETE]`
+- [x] Build `frontend/pages/workspace.js`, `frontend/pages/results.js`, and `frontend/pages/settings.js` initial v4 pages with live WS progress, SQLite editing, CSV export, and on-demand tool downloader.
+- [x] Gate: Interactive dev smoke check passes across Workspace, Results, and Settings + inline docs updated & committed.
 
-#### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[PLANNED]`
-- [ ] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.
-- [ ] Gate: `node --test tests/frontend/*.test.mjs` exits 0 with all assertions passing + inline docs updated & committed.
+#### Sub-Phase 5.4 — `test(frontend): add node --test suites for state, bridge, UI flows, and preload contract` `[COMPLETE]`
+- [x] Add `tests/frontend/*.test.mjs` validating `state.js`, `api_bridge.js`, `ws_client.js`, `CustomSelect`, Workspace/Results/Settings state flows, and `preload.ts` bridge contract.
+- [x] Gate: `node --test tests/frontend/*.test.mjs` exits 0 with all assertions passing + inline docs updated & committed.
+
+#### Sub-Phase 5.5 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[COMPLETE]`
+- [x] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1,generate_licenses.py}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
+- [x] Gate: `scripts/build.ps1 -Clean` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
+
+#### Sub-Phase 5.6 — `feat(api): add multi-source, CSV lock, thumbnail, and EXIF re-embed` `[COMPLETE]`
+- [x] Extend backend & Electron preload for Addendum 4 Studio redesign: multi-source `source_paths` discovery (`POST /api/folders/inspect-sources`, backward-compatible `input_dir`), `auto_export_csv` + synced `csv_export_platforms`, OS CSV file-lock pre-check (`423 CSV_FILE_LOCKED`) + stale `needs_reexport` tracking, optional post-edit EXIF re-embed (`re_embed_exif` + `POST /api/assets/{item_id}/re-embed`), cached thumbnail service/endpoints (`GET /api/assets/{item_id}/thumbnail` & allowlisted `GET /api/folders/thumbnail`), and Electron `selectFiles`/`selectFolders`/`webUtils.getPathForFile`.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`122 passed`), Ruff clean, Electron `typecheck` & `build` exit 0 + inline docs updated & committed.
+
+#### Sub-Phase 5.7 — `feat(ui): upgrade RJ Suite shell, design tokens, autosave, and nav` `[COMPLETE]`
+- [x] Upgrade `@layer` CSS tokens/chrome (`--rc-border-subtle`, `#242728` controls + teal focus halo, `#ffffff` primary ink, `36px` titlebar + full-height `40px` controls, `48px` 4-route activity bar with centered `36x36px` rounded buttons across `Workspace`/`Results`/`Logs`/`Settings` with `Ctrl+1`..`Ctrl+4` tooltips, consistent `46px` `.hud-footer`), and add `settings_autosave.js`, `thumbnail_loader.js`, and `dialog_modal.js`.
+- [x] Gate: `node --check` passes on all frontend ESM modules; Electron dev launch renders 4-route shell with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.8 — `feat(ui): rebuild Workspace studio, AI inspector, and footer state` `[COMPLETE]`
+- [x] Rebuild `frontend/pages/workspace.js` + `frontend/components/workspace_preview_modal.js`: multi-source Dropzone/toolbar, List/Grid toggle, single-click multi-select vs double-click read-only Preview Modal (`Show in Gallery` gated on `completed`), right `360px` global Inspector (with AI Engine moved from Settings + Output & Auto-Export + Pipeline + Prompt bounds) using full debounced autosave, and exact `.hud-footer` state machine (`Idle Start` -> `Running Stop` -> `Stopping + Force Stop` -> `Post-Run Clear/Reset`).
+- [x] Gate: Live Electron + FastAPI CDP smoke check passes across all Workspace Studio interactions with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.9 — `feat(ui): rebuild Results Gallery/CSV, Logs page, and 2-tab Settings` `[COMPLETE]`
+- [x] Rebuild `frontend/pages/results.js` (`Gallery | CSV` topbar, bidirectional SQLite sync, Metadata Studio Modal with keyword chips + `Save & Re-embed EXIF`, emerald platform toggle cards synced with Workspace, `Needs Re-export` badge, `423 CSV_FILE_LOCKED` modal), add dedicated `frontend/pages/logs.js` live stream, and rebuild 2-tab `frontend/pages/settings.js` (`Vision & Defaults` | `External Tools & Runtime` + Open Logs Folder).
+- [x] Gate: Live Electron + FastAPI CDP smoke check passes across Results, Logs, and 2-tab Settings with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.10 — `test(ui): update test suites and verify rebuilt dev and dist builds` `[COMPLETE]`
+- [x] Update `tests/frontend/*.test.mjs` covering all Addendum 4 behaviors, sync `DESIGN.md` & `docs/ARCHITECTURE.md`, run full `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.11 — `fix(backend): resolve ExifTool timeout, pipeline steps, and item API` `[COMPLETE]`
+- [x] Filter standalone `"--"` lines inside `ExifToolWorker.execute()` (`-stay_open` stdin mode) to resolve the `30.0s` timeout while preserving `"--"` in one-shot `_run_exiftool_argfile`.
+- [x] Expand supported extensions across `media_prep_service.py` and `exif_service.py`: `.tiff`/`.tif` (`IMAGE_EXTENSIONS` + `xmp_iptc`), and `.mpg`/`.m2ts`/`.asf`/`.dv`/`.gif` (`VIDEO_EXTENSIONS` with Pillow GIF fallback and CSV-only EXIF skip).
+- [x] Add `JobItem.platform_meta_json` + additive SQLite startup migration in `database.py`, expose `platform_meta` and real `size_bytes` on `JobItemOut` & `JobItemPatchRequest`, emit granular `pipeline_step` (`prepare_media`, `ai_completion`, `sanitize`, `copy_output`, `embed_exif`) over WebSocket `item_update`, and add `DELETE /api/assets/{item_id}` + `POST /api/assets/bulk-delete` with active-job `409` guard, rollup recomputation, and stale-CSV marking.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`130 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 5.12 — `feat(export): align 6-platform CSV schemas, filters, and output_csv` `[COMPLETE]`
+- [x] Add `resolve_csv_output_dir()` resolving default CSV exports to `<Output Folder>/output_csv` across `csv_service.py`, `queue_service.py`, and `exports.py`.
+- [x] Align all 6 platform CSV schemas (Adobe Stock `Releases`, Shutterstock `Editorial`/`Mature content`/`illustration`, 123RF per-item `country`, Vecteezy 5-col without `Id`, Depositphotos 5-col flags, MiriCanvas 6-col `uniqueId=""` and `", "` keywords + `tier`/`contentType`) and add `PLATFORM_SUPPORTED_EXTENSIONS` format filtering + zero-compatible CSV skip.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes (`134 passed`) + Ruff clean + inline docs updated & committed.
+
+#### Sub-Phase 5.13 — `fix(ui): upgrade CustomSelect, shell icons, validators, and state` `[COMPLETE]`
+- [x] Upgrade `CustomSelect` (single-open registry + `.dropup`/`.align-right`), align sidebar SVG icons, sync `validators.js`/`electron/src/main.ts` extensions & metadata helpers, update `state.js` dual selection & 5-accordion defaults, and add Addendum 5 shared CSS tokens/rules.
+- [x] Gate: `node --check`, Electron `typecheck` + `build`, and `node --test tests/frontend/*.test.mjs` pass + inline docs updated & committed.
+
+#### Sub-Phase 5.14 — `feat(ui): refine Workspace toolbar, selection, glow, and inspector` `[COMPLETE]`
+- [x] Remove `#wsProgressStrip` & `#wsRecursiveSwitch`, fix pixel-space `.row-border-glow`, align Curator `.toolbar-left`/`.toolbar-right` + `+ Add` popover + dual selection checkboxes, render live `pipeline_step` badges, and reorder/redesign 5 Inspector accordions (`Output Setting`, `AI Engine`, `Prompt & Length Bounds`, `Pipeline & Concurrency`, `CSV Settings`).
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.15 — `feat(ui): upgrade Results Gallery/CSV, split Studio modal, and Settings` `[COMPLETE]`
+- [x] Refine Results Gallery (`Grid | List` icons, horizontal `.rc-clip-card` `.view-list`, dual selection + `Delete (N)` vs `Delete Job`), Results CSV preview (`Action` header, filtered 6-platform schemas, `output_csv` default), split scrollable autosave Metadata Studio Modal (`Re-embed EXIF (Optional)`, 6-platform controls + searchable ISO 3166-1 alpha-2 country picker), and remove `123RF Country Code` from Settings.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.16 — `test(ui): expand Addendum 5 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand `tests/frontend/*.test.mjs` & `tests/backend/`, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `scripts/check.ps1`, and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.17 — `fix(backend): add key reveal API, prompt/CSV fixes, and EXIF checks` `[COMPLETE]`
+- [x] Keep `GET/PUT /api/settings` masked and add authenticated on-demand `POST /api/settings/reveal-keys` (`X-Bridge-Token`, `Cache-Control: no-store`, scoped to `provider`, zero secret logging).
+- [x] Fix `Custom` priority stale bounds override race across `ai_prompt.py`, `pipeline_service.py`, `queue_service.py`, `api/jobs.py`, and `api/settings.py` via `sync_custom_bounds_override()` so explicit `title_*`/`desc_*` overrides synchronize with `custom_*`.
+- [x] Fix silent auto-export CSV skip in `queue_service.py` when `auto_export_csv=True` and `csv_export_platforms=[]` (emit `WARNING` log and `csv_export` WS event with `reason="NO_PLATFORMS_SELECTED"`).
+- [x] Add magic-byte format mismatch detection (`detect_magic_format` / `detect_format_mismatch`), automatic ExifTool `-m` retry for `.jpg`/`.jpeg`/`.tiff`/`.tif`/`.eps`/`.ai`, and diagnostic `classify_exif_error()` categories in `exif_service.py` + `jobs.py`/`queue_service.py`.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` passes (`151 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 5.18 — `feat(ui): polish Workspace controls, AI Engine, and preview modal` `[COMPLETE]`
+- [x] Polish Workspace `#wsAddMenuBtn`, remove footer `Open Output`, fix active footer counter (`1/x`), auto-hide subtle `.autosave-pill`, wire AI Engine eye toggle to `POST /api/settings/reveal-keys` + compact Verify summary bar + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner + `custom_*` `override` + 0-platform CSV warning hint, and polish `WorkspacePreviewModal`.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.19 — `feat(ui): upgrade Results Gallery popovers, job delete, and cards` `[COMPLETE]`
+- [x] Add `CustomSelect` per-option hover action button & viewport-safe CSV cell positioning; embed inline `Delete Job` inside Job dropdown; align Gallery single-row toolbar & Curator selection; add `Sort by`, icon-only Media Filter, and Status `rc-explorer-menu` popovers; remove EXIF badges from Gallery cards and remove footer `Completed` pill.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.20 — `feat(ui): compact Metadata Editor modal and refine Results CSV table` `[COMPLETE]`
+- [x] Rename modal header to `Metadata Editor — ...`, widen left preview column (~34%-36%), pair right-pane platform cards into compact 2-column grids, dirty-gate `Re-embed EXIF (Optional)`, auto-hide `#modalAutosavePill`, fix CSV table widths (`table-layout: fixed`) with inline Category/Country dropdowns, hide `123rf_filename` in UI, show uniform extensionless UI stems, remove `Export Directory` sidebar block, and refresh exports on `csv_export`/`job_finished` WS events.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.21 — `feat(ui): polish Settings dependency states and Logs viewer layout` `[COMPLETE]`
+- [x] Reorder Settings External Tools table (`Tool | Path | Version | Status | Action`), implement 4-state download/disabled `Installed` button lock, auto-hide `#setAutosavePill`, remove `#setViewLiveLogsBtn`, clean Logs footer (`#logsWsBadge`, `#logsOpenSettingsToolsBtn`), center Logs empty state, and sharpen level color hierarchy.
+- [x] Gate: Isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.22 — `test(ui): expand Addendum 6 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand `tests/frontend/*.test.mjs` and `tests/backend/` covering all Addendum 6 behaviors; sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`; run `scripts/check.ps1` and rebuild/verify packaged `scripts/build.ps1 -Clean` via CDP smoke test.
+- [x] Gate: `scripts/check.ps1` exits 0 and packaged `dist/win-unpacked/RJ Auto Metadata.exe` CDP smoke test passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.23 — `fix(backend): harden EXIF tags, add bulk asset APIs, speed video thumbs` `[COMPLETE]`
+- [x] Harden EXIF `xmp_iptc` (`Headline`/`ImageDescription`/`XPComment`/`IPTCDigest=new`) & `video_quicktime_xmp` (`ItemList`/`Keys`/`Microsoft:Category`, removing conflicting comma-joined subject/keyword writes); add verified platform x format support matrix in `docs/references/exiftool_format_matrix.md`.
+- [x] Add per-event-loop async semaphores & FFmpeg `-threads 2` in `media_prep_service.py`; switch video thumbnails to 1-pass `0.500s`/`0.000s` FFmpeg extraction (`<= 4` concurrent); raise `workers` max `1-100` & item pagination `limit` `le=5000`; add `POST /api/assets/bulk-patch` and `/bulk-reembed-exif`; emit `db_job_id` on WS `log` events & collapse cancelled item spam.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`157 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 5.24 — `feat(ui): add pagination, lazy thumbs, Workspace guards, Logs filter` `[COMPLETE]`
+- [x] Add reusable `pagination.js` (`25/50/100/200`), 4-slot / 400-entry `ThumbnailLoader` + `IntersectionObserver` lazy hydration, Workspace `Workers (1-100)` / neutral dark secondary buttons / disabled Start guard when 0-platform CSV auto-export is enabled / `<Output Folder>/output_csv` hint removal, and `Logs` page `db_job_id` job selector + clean timestamp/message rows.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`[CDP_SMOKE_524_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.25 — `feat(ui): redesign Results Gallery, CSV checkboxes, and bulk inline edit` `[COMPLETE]`
+- [x] Raise `listJobItems` UI fetch `limit` to `5000`, wire `bulkPatchAssets`/`bulkReEmbedAssetsExif`, redesign Results Gallery Grid/List cards + docked pagination, and upgrade Results CSV table (header alignment, leading `.rj-checkbox` column, inline MiriCanvas `CustomSelect`, `Ctrl`/`Shift` selection, multi-row bulk inline edit, video CSV note).
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`[CDP_SMOKE_525_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.26 — `feat(ui): refine Metadata Editor modal and add multi-select bulk mode` `[COMPLETE]`
+- [x] Polish Single-Item Metadata Editor split layout (wider 44% preview + flexible container, compact platform groups, right-aligned `Re-embed EXIF`) and implement Multi-Select Bulk Metadata Editor (`openBulkItemDetailModal()` with pristine/dirty fields, All/Some keyword pills + Raw CSV, explicit `Apply to N Items` & optional batch EXIF re-embed).
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`), and isolated Electron + FastAPI CDP smoke check (`[CDP_SMOKE_526_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.27 — `test(ui): expand Addendum 7 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand backend/frontend Addendum 7 suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` & `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via CDP (`[CDP_SMOKE_527_DIST_OK]`, `0` console/CSP errors).
+- [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.28 — `feat(backend): add mature/editorial flags, MiriCanvas video, and Arts` `[COMPLETE]`
+- [x] Replace `"The Arts"` -> `"Arts"` across `ai_prompt.py`, `sanitizer.py`, `category_service.py`, `docs/references/platform_csv_schemas.md`, `docs/DECISIONS.md`, and backend tests; add MiriCanvas `"Video"` content type + `.mp4`/non-gif video auto-detect in `csv_service.py`.
+- [x] Unify `AI Guidance` (`custom_instruction` + legacy `hint` fallback) and add `auto_detect_mature_nudity` independent `is_mature_content`/`is_nudity` prompt/sanitizer wiring, `editorial_content`/`editorial_location`/`editorial_date` schema & `EDITORIAL_METADATA_REQUIRED` preflight, deterministic `platform_meta`, idempotent Shutterstock CSV dateline formatting, `_humanize_exif_status()` logs in `queue_service.py`, and `db_job_id` on `exports.py` logs.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`161` pytest, Ruff clean, `38` frontend tests, Electron `tsc` clean) + inline docs updated & committed.
+
+#### Sub-Phase 5.29 — `feat(ui): unify pagination, persist session state, and polish Logs` `[COMPLETE]`
+- [x] Restructure `.rc-ac-pagination` clusters (`pagination.js`), unify `results.page`/`results.pageSize` with safe auto-clamp, persist UI & Workspace `Ready`/`lastDisplayedJobId` session state via `localStorage`, and align `Logs` job dropdown (`#N · <shortFolder> (done/total)`) + bracket stripping.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`40` frontend tests, `161` pytest, Ruff clean), and isolated Electron + FastAPI CDP smoke test (`[CDP_SMOKE_529_OK]`, `0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.30 — `feat(ui): clean Workspace cards, Inspector controls, and preview modal` `[COMPLETE]`
+- [x] Clean Workspace List/Grid cards (strip media-type/size/EXIF pills, keep `File Path`, top-right Grid badge without double border), align Workspace Preview Modal `ASSET DETAILS` (removing header status & `GENERATED TITLE` + matching preview box height cleanly), add dark `<input type="date">`, simplify `AI Guidance`/`Delay`/`Move / Delete Source Originals`, and add `Auto-Detect Mature / Nudity` + `Editorial Content` + mandatory Start guard.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`41` frontend tests, `161` pytest, Ruff clean), and isolated Electron + FastAPI CDP smoke test (`[CDP_SMOKE_530_OK]`, `0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.31 — `feat(ui): polish Results cards, CSV dateline, and Metadata modal` `[COMPLETE]`
+- [x] Simplify `#resFooterSummary`, clean Gallery List/Grid cards & duplicate `CSV_LEFT_HEADERS` `'filename'`, render reversible live Shutterstock CSV dateline prefix w/ prefix stripping on edit, add MiriCanvas `'Video'` + strict `'Arts'` in `validators.js`, align Single-Item `ASSET DETAILS`, and reorganize `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals.
+- [x] Gate: `node --check`, `.\scripts\check.ps1`, and isolated Electron + FastAPI CDP smoke test (`0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.32 — `test(ui): expand Addendum 8 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Audit/expand backend & frontend Addendum 8 suites (including strict zero `"The Arts"` guard), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
+- [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.33 — `fix(core): restore Vecteezy Id, targeted CSV stale, and log redaction` `[COMPLETE]`
+- [x] Restore physical `vecteezy_export.csv` to 6 columns (`["Filename", "Title", "Description", "Keywords", "License", "Id"]` writing `""` for `Id`, while keeping in-app Results CSV preview at 5 data columns) and update `docs/references/platform_csv_schemas.md`.
+- [x] Parameterize `mark_job_csvs_dirty(job, platforms=...)` in `csv_service.py` and compute exact value-diff `affected_platforms` filtered by `is_extension_supported_for_platform()` across `_mutate_item_fields()`, `_apply_item_patch()`, `bulk_patch_assets_endpoint()`, `delete_asset_endpoint()`, and `bulk_delete_assets_endpoint()`.
+- [x] Sanitize/redact `?token=`, `Bearer`, and `X-Bridge-Token` values inside `redactBridgeLogText()`, `appendDailyDebugLog()`, and `attachBridgeLogging()` in `electron/src/main.ts`, and deduplicate redundant Python stdlib stdout forwarding to `app_debug.log` while keeping genuine tracebacks.
+- [x] Gate: Electron `typecheck` & `build`, `preload_contract.test.mjs`, `pytest tests/backend/` (`163 passed`), and Ruff lint clean + inline docs updated & committed.
+
+#### Sub-Phase 5.34 — `fix(ui): stop Workspace batch flicker and polish Results CSV layout` `[COMPLETE]`
+- [x] Separate structural render vs in-place row patching in `frontend/pages/workspace.js` (`renderQueueStage`) so live `pipeline_step` transitions patch status badges/paths/glow without tearing down thumbnails or resetting `.row-border-glow`.
+- [x] Clean up Results -> CSV topbar/sidebar/footer (`frontend/pages/results.js`, `frontend/styles/pages.css`: remove `#resCsvItemCount`, `[data-reveal-csv]`, footer `N stale CSV`, update hint copy, widen sidebar to `360px`, and build 3-line non-truncated `.platform-toggle-card` cards).
+- [x] Left-align and tighten CSV inline dropdown columns (`Category`, `Categories`, `country`, `contentType`) and rebalance `getPlatformColWidths()` so Shutterstock `Editorial`, `Mature content`, and `illustration` headers render unclipped.
+- [x] Gate: `.\scripts\check.ps1` exits 0 and live isolated Electron + FastAPI CDP smoke check passes with `0` console/CSP errors + inline docs updated & committed.
+
+#### Sub-Phase 5.35 — `test(ui): expand Addendum 9 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand/audit Addendum 9 backend & frontend test coverage, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check (`0` console/runtime/CSP errors).
+- [x] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors and zero unredacted tokens in `app_debug.log` + inline docs updated & committed.
+
+#### Sub-Phase 5.36 — `feat(backend): persist job_logs in SQLite and optimize disk thumbnails` `[COMPLETE]`
+- [x] Add `JobLog` (`job_logs` table w/ `ON DELETE CASCADE`), non-blocking queue writer + `flush_db_log_queue()` in `logger.py`, and authenticated `GET /api/logs` + `GET /api/jobs/{job_id}/logs` endpoints with chronological ordering and legacy disk `.log` fallback.
+- [x] Move thumbnail storage to persistent `%LOCALAPPDATA%\.rjautometadata\cache\thumbs\` (`cache_dir / "thumbs"`, immune to `cleanup_stale_temp_dirs()`), standardize onto canonical `560px` master JPEGs with bounded LRU disk eviction, add fast direct-JPEG Ghostscript thumbnail args, add dimension-bounded `resvg_py` SVG scaling, and seed thumbnail cache from batch vision prep + post-EXIF output.
+- [x] Gate: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v` (`165 passed`) + Ruff clean + inline docs updated & committed.
+
+#### Sub-Phase 5.37 — `feat(media): update Vecteezy formats with PSD and unify SemVer sync` `[COMPLETE]`
+- [x] Update Vecteezy compatible extensions strictly to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` across `csv_service.py`, `validators.js`, `docs/references/platform_csv_schemas.md`; add full `.psd` Pillow composite prep + ExifTool `psd_xmp` / `8BPS` magic check / `-m` retry + `docs/references/exiftool_format_matrix.md` + Electron picker/allowlist support (`22` media extensions).
+- [x] Establish root `package.json` as single canonical SemVer source of truth with `scripts/sync_version.py` (`--check` integrated into `scripts/check.ps1` & `scripts/build.ps1`), dynamic runtime resolution (`electron/src/main.ts` -> `RJ_APP_VERSION`, `backend/app/core/config.py:resolve_app_version()`, `frontend/index.html` + `frontend/app.js`), and updated `docs/GIT_POLICY.md` Section 7.B.
+- [x] Gate: `.\.venv\Scripts\python.exe scripts\sync_version.py --check` exits 0 + full `.\scripts\check.ps1` (`[CHECK_OK]`: Electron `tsc`, `46` frontend tests, `168` backend `pytest`, Ruff clean) + inline docs updated & committed.
+
+#### Sub-Phase 5.38 — `fix(ui): hydrate Logs history, clean toasts, and guard modal diffs` `[COMPLETE]`
+- [x] Hydrate Logs view from `/api/logs` with WS deduplication, standardize UI thumbnail requests to `560px`, widen Depositphotos `EDITORIAL` column, relocate `#resVideoCsvNote` into `Export Platforms` sidebar, remove `"SQLite"` user-facing copy, vertically center toasts, and add `dirtyFields` payload guard to Single-Item modal.
+- [x] Gate: `node --check`, `.\scripts\check.ps1` (`[CHECK_OK]`: `47` frontend `node --test`, `168` backend `pytest`, Ruff & Electron `tsc` clean), and live dev CDP smoke (`[CDP_SMOKE_538_OK]`, `0` errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.39 — `test(ui): expand Addendum 10 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand Addendum 10 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` (with `sync_version.py --check`), rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via CDP smoke check.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`49` frontend `node --test`, `169` backend `pytest`, `sync_version.py --check`, Ruff & Electron `tsc` clean), `.\scripts\build.ps1 -Clean` exits 0, and packaged `dist/win-unpacked/RJ Auto Metadata.exe` passes isolated CDP smoke (`[CDP_SMOKE_538_DIST_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.40 — `feat(providers): update AI presets, add Aivene, and unify Settings` `[COMPLETE]`
+- [x] Update `backend/app/core/provider_presets.py` to 6 canonical presets (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM` `https://api.koboillm.com/v1`, `Aivene` `https://api.aivene.com/v1`, `Custom`), removing `Groq`/`Mistral`/`Blackbox`/`iLabs`, with graceful legacy normalization in `backend/app/api/settings.py` and `backend/app/services/pipeline_service.py` plus non-sensitive `api_key_lengths_by_provider` on `GET`/`PUT /api/settings`.
+- [x] Consolidate `frontend/pages/settings.js` into a single scrollable page (removing top tabs & `Workspace Studio & Migration`), include `PSD` in ExifTool description, and change `installed` Action button to a clean check-only icon (`title="Installed"`, `aria-label="Installed"`).
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`170` backend `pytest`, `49` frontend `node --test`, Ruff & Electron `tsc` clean) and live isolated CDP smoke (`[CDP_SMOKE_540_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.41 — `feat(ui): sync Logs/Results jobs, add popups, donation CTA, and motion` `[COMPLETE]`
+- [x] Sync Results & Logs job dropdown (remove `All Jobs`, default to latest job / `No jobs yet`, embed hover trash delete in Logs), add full-length hidden API key bullets with 1:1 placeholder save mapping, add Workspace rotating donation CTA (`https://s.id/rjsupport`) beside `Stop` -> `Force Stop`, add 2-button Workspace `Job Finished` (+ offline Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`49` frontend `node --test`, `170` backend `pytest`, Ruff & Electron `tsc` clean) and live isolated CDP smoke (`[CDP_SMOKE_541_OK]`, `0` console/CSP errors) + inline docs updated & committed.
+
+#### Sub-Phase 5.42 — `test(ui): expand Addendum 11 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand Addendum 11 backend/frontend suites (`52` frontend `node --test`, `171` backend `pytest`), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` (with `sync_version.py --check`), rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke check.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`52` frontend `node --test`, `171` backend `pytest`, `[VERSION_OK]`, Ruff & Electron `tsc` clean), `.\scripts\build.ps1 -Clean` exits 0, and packaged `dist/win-unpacked/RJ Auto Metadata.exe` passes isolated CDP smoke (`[CDP_SMOKE_541_DIST_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
 ---
 
-### Phase 6: Packaging, Licensing & v4.0.0 Release Readiness (`task/packaging-release-v4`) `[PLANNED]`
+### Phase TBD: Unscheduled Release Readiness (`task/packaging-release-v4`) `[DEFERRED]`
 
-#### Sub-Phase 6.1 — `build(release): add dev/app/build scripts, PyInstaller backend, and electron-builder pipeline` `[PLANNED]`
-- [ ] Add `scripts/{dev.ps1,app.ps1,app.bat,build.ps1,check.ps1}` (PyInstaller `--onedir` backend + `electron-builder` installer with zero bundled ExifTool/Ghostscript/FFmpeg/GTK3); delete superseded legacy `src/`, `main.py`, `requirements.txt`, `run_*`, `setup_*`, `tests/api/`; auto-generate clean `THIRD_PARTY_LICENSES.md` from real installed Python + JS packages.
-- [ ] Gate: `scripts/build.ps1` produces clean installer without heavy bundled tools or plaintext leaks + packaged app boots cleanly + inline docs updated & committed.
-
-#### Sub-Phase 6.2 — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[PLANNED]`
-- [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update all repo URLs to `https://github.com/riiicil/rj-auto-metadata`; regenerate accurate `README.md` and `CONTRIBUTING.md`; run complete verification suite (`pytest tests/backend/`, `node --test`, `tsc --noEmit`, packaged smoke test); prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
+#### Sub-Phase TBD — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[DEFERRED]`
+- [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update repo URLs; refresh `README.md` and `CONTRIBUTING.md`; run complete verification suite; prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
 - [ ] Gate: Full verification matrix passes 0 failures; all manifests/docs show `4.0.0`; `git status -sb` clean.

@@ -37,6 +37,13 @@ _PRIORITY_ALIASES: dict[str, str] = {
     "custom": "Custom",
 }
 
+CUSTOM_BOUNDS_FIELD_PAIRS: tuple[tuple[str, str], ...] = (
+    ("title_min_words", "custom_title_min"),
+    ("title_max_chars", "custom_title_max"),
+    ("desc_min_words", "custom_desc_min"),
+    ("desc_max_chars", "custom_desc_max"),
+)
+
 # Authoritative Adobe Stock CSV category IDs (1..21; never 10001..10988 web DOM IDs).
 ADOBE_STOCK_CATEGORIES: dict[str, str] = {
     "1": "Animals",
@@ -66,6 +73,7 @@ ADOBE_STOCK_CATEGORIES: dict[str, str] = {
 SHUTTERSTOCK_IMAGE_CATEGORIES: tuple[str, ...] = (
     "Abstract",
     "Animals/Wildlife",
+    "Arts",
     "Backgrounds/Textures",
     "Beauty/Fashion",
     "Buildings/Landmarks",
@@ -87,13 +95,13 @@ SHUTTERSTOCK_IMAGE_CATEGORIES: tuple[str, ...] = (
     "Signs/Symbols",
     "Sports/Recreation",
     "Technology",
-    "The Arts",
     "Transportation",
     "Vintage",
 )
 
 SHUTTERSTOCK_VIDEO_CATEGORIES: tuple[str, ...] = (
     "Animals/Wildlife",
+    "Arts",
     "Backgrounds/Textures",
     "Buildings/Landmarks",
     "Business/Finance",
@@ -110,7 +118,6 @@ SHUTTERSTOCK_VIDEO_CATEGORIES: tuple[str, ...] = (
     "Signs/Symbols",
     "Sports/Recreation",
     "Technology",
-    "The Arts",
     "Transportation",
 )
 
@@ -144,6 +151,7 @@ class PromptConfig:
     is_video: bool = False
     is_vector: bool = False
     auto_category: bool = True
+    auto_detect_mature_nudity: bool = False
     language: str = "en"
 
 
@@ -176,28 +184,67 @@ def _to_positive_int(val: Any) -> int:
         return 0
 
 
+def sync_custom_bounds_override(
+    target: dict[str, Any],
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Synchronize ``title_*``/``desc_*`` and ``custom_*`` bounds when priority is ``Custom``."""
+    if normalize_priority(str(target.get("priority") or "Detailed")) != "Custom":
+        return target
+    if not overrides:
+        return target
+
+    for base_key, custom_key in CUSTOM_BOUNDS_FIELD_PAIRS:
+        has_base = overrides.get(base_key) is not None
+        has_custom = overrides.get(custom_key) is not None
+        if has_base and not has_custom:
+            target[custom_key] = overrides[base_key]
+        elif has_custom and not has_base:
+            target[base_key] = overrides[custom_key]
+    return target
+
+
 def build_prompt_config_from_settings(
     settings: dict[str, Any],
     *,
+    overrides: dict[str, Any] | None = None,
     is_png: bool = False,
     is_video: bool = False,
     is_vector: bool = False,
 ) -> PromptConfig:
     """Construct an immutable ``PromptConfig`` from persisted application settings."""
-    priority = normalize_priority(str(settings.get("priority") or "Detailed"))
+    merged = dict(settings or {})
+    if overrides:
+        for key, val in overrides.items():
+            if val is not None:
+                merged[key] = val
+        sync_custom_bounds_override(merged, overrides)
+
+    priority = normalize_priority(str(merged.get("priority") or "Detailed"))
 
     if priority == "Custom":
-        t_min = _to_positive_int(settings.get("custom_title_min")) or _to_positive_int(
-            settings.get("title_min_words")
+        detailed_defaults = PRIORITY_PRESETS["Detailed"]
+
+        def _pick_custom_bound(base_key: str, custom_key: str, detailed_default: int) -> int:
+            custom_val = _to_positive_int(merged.get(custom_key))
+            base_val = _to_positive_int(merged.get(base_key))
+            if custom_val > 0 and base_val > 0 and custom_val != base_val:
+                if custom_val == detailed_default and base_val != detailed_default:
+                    return base_val
+                return custom_val
+            return custom_val or base_val
+
+        t_min = _pick_custom_bound(
+            "title_min_words", "custom_title_min", detailed_defaults["title_min_words"]
         )
-        t_max = _to_positive_int(settings.get("custom_title_max")) or _to_positive_int(
-            settings.get("title_max_chars")
+        t_max = _pick_custom_bound(
+            "title_max_chars", "custom_title_max", detailed_defaults["title_max_chars"]
         )
-        d_min = _to_positive_int(settings.get("custom_desc_min")) or _to_positive_int(
-            settings.get("desc_min_words")
+        d_min = _pick_custom_bound(
+            "desc_min_words", "custom_desc_min", detailed_defaults["desc_min_words"]
         )
-        d_max = _to_positive_int(settings.get("custom_desc_max")) or _to_positive_int(
-            settings.get("desc_max_chars")
+        d_max = _pick_custom_bound(
+            "desc_max_chars", "custom_desc_max", detailed_defaults["desc_max_chars"]
         )
     else:
         t_min = 0
@@ -205,10 +252,10 @@ def build_prompt_config_from_settings(
         d_min = 0
         d_max = 0
 
-    kw_count = _to_positive_int(settings.get("keyword_count")) or 49
-    auto_cat = settings.get("auto_kategori")
+    kw_count = _to_positive_int(merged.get("keyword_count")) or 49
+    auto_cat = merged.get("auto_kategori")
     if auto_cat is None:
-        auto_cat = settings.get("auto_category", True)
+        auto_cat = merged.get("auto_category", True)
 
     return PromptConfig(
         priority=priority,
@@ -217,14 +264,15 @@ def build_prompt_config_from_settings(
         desc_min_words=d_min,
         desc_max_chars=d_max,
         keyword_count=max(5, min(50, kw_count)),
-        hint=str(settings.get("hint") or "").strip(),
-        custom_instruction=str(settings.get("custom_instruction") or "").strip(),
-        inject_keywords=str(settings.get("inject_keywords") or "").strip(),
+        hint=str(merged.get("hint") or "").strip(),
+        custom_instruction=str(merged.get("custom_instruction") or "").strip(),
+        inject_keywords=str(merged.get("inject_keywords") or "").strip(),
         is_png=is_png,
         is_video=is_video,
         is_vector=is_vector,
         auto_category=bool(auto_cat),
-        language=str(settings.get("language") or "en").strip() or "en",
+        auto_detect_mature_nudity=bool(merged.get("auto_detect_mature_nudity", False)),
+        language=str(merged.get("language") or "en").strip() or "en",
     )
 
 
@@ -275,18 +323,18 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
         intro = "Analyze the entire image accurately and produce production-ready commercial stock metadata."
         ss_categories = SHUTTERSTOCK_IMAGE_CATEGORIES
 
-    hint_text = (config.hint or "").strip()
     custom_text = (config.custom_instruction or "").strip()
+    legacy_hint = (config.hint or "").strip()
+    if custom_text and legacy_hint and legacy_hint.lower() not in custom_text.lower():
+        combined_guidance = f"{custom_text}\n{legacy_hint}"
+    else:
+        combined_guidance = custom_text or legacy_hint
     inject_text = (config.inject_keywords or "").strip()
 
     guidance_parts: list[str] = []
-    if hint_text:
+    if combined_guidance:
         guidance_parts.append(
-            f"User context / ground-truth hint (incorporate accurately):\n\"{hint_text}\""
-        )
-    if custom_text:
-        guidance_parts.append(
-            f"Additional user instructions (prioritize these while keeping the JSON schema intact):\n\"{custom_text}\""
+            f"AI Guidance (prioritize user context and instructions while keeping the JSON schema intact):\n\"{combined_guidance}\""
         )
     if inject_text:
         guidance_parts.append(
@@ -295,9 +343,9 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
     guidance_section = ("\n\n" + "\n\n".join(guidance_parts)) if guidance_parts else ""
 
     total_title_note = ""
-    if hint_text or custom_text:
+    if combined_guidance:
         total_title_note = (
-            f" The TOTAL final title (including any additions from user instructions) "
+            f" The TOTAL final title (including any additions from AI guidance) "
             f"must not exceed {bounds['title_max_chars']} characters."
         )
 
@@ -314,7 +362,7 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
             '"adobe_stock_category" and "shutterstock_category" to "".'
         )
 
-    schema_obj = {
+    schema_obj: dict[str, Any] = {
         "title": (
             f"string, minimum {bounds['title_min_words']} words, "
             f"maximum {bounds['title_max_chars']} characters, descriptive, no special characters"
@@ -334,13 +382,30 @@ def build_metadata_prompt(config: PromptConfig) -> tuple[str, str]:
         else "empty string",
     }
 
+    compliance_requirements = ""
+    if config.auto_detect_mature_nudity:
+        schema_obj["is_mature_content"] = (
+            "boolean (true if mature content under Shutterstock rules, else false)"
+        )
+        schema_obj["is_nudity"] = (
+            "boolean (true ONLY if nudity or sexually revealing anatomy under Depositphotos rules, else false)"
+        )
+        compliance_requirements = (
+            "\n- Content Compliance Flags (classify BOTH booleans independently):\n"
+            '  * "is_mature_content" (Shutterstock Mature standard): true for nudity/sensual themes, '
+            "violence/gore, weapons, drugs/smoking, horror, or adult-oriented themes; otherwise false.\n"
+            '  * "is_nudity" (Depositphotos Nudity standard): true ONLY for artistic, editorial, or erotic '
+            "nudity, exposed intimate anatomy, or sexually suggestive/revealing content (keep false for "
+            "non-sexual violence, weapons, horror, or ordinary swimwear/fitness)."
+        )
+
     user_prompt = (
         f"{intro}{guidance_section}\n\n"
         "Output requirements:\n"
         f"- Title: minimum {bounds['title_min_words']} words, maximum {bounds['title_max_chars']} characters.{total_title_note}\n"
         f"- Description: minimum {bounds['desc_min_words']} words, maximum {bounds['desc_max_chars']} characters.\n"
         f"- Keywords: provide {request_kw} tags (single-word and 2-word phrases allowed), aiming for at least {target_kw} clean unique tags.\n"
-        f"- {category_section}\n\n"
+        f"- {category_section}{compliance_requirements}\n\n"
         "Required JSON Output Schema:\n"
         f"{json.dumps(schema_obj, indent=2)}\n\n"
         "Return ONLY the valid JSON object matching the schema above."

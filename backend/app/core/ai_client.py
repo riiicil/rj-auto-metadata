@@ -54,7 +54,8 @@ OPENROUTER_REFERER = "https://github.com/riiicil/rj-auto-metadata"
 OPENROUTER_TITLE = "RJ Auto Metadata"
 
 _KEY_SPLIT_RE = re.compile(r"[\r\n,\s\t]+")
-_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504, 529})
+_DEAD_KEY_STATUS_CODES = frozenset({401, 402, 403})
 _STRICT_TEMP_AND_COMPLETION_RE = re.compile(r"(?:^|/)(?:o\d+|gpt-[5-9])", re.IGNORECASE)
 _BASE_GPT4_NO_JSON_FORMAT_RE = re.compile(r"^(?:openai/)?gpt-4(?:-0613)?$", re.IGNORECASE)
 _IMAGE_MIME_TYPES: dict[str, str] = {
@@ -136,7 +137,7 @@ def parse_api_keys(raw_keys: Any = "") -> list[str]:
 
 
 class ApiKeyRotator:
-    """Thread-safe round-robin API key rotator with per-key Retry-After cooldown tracking."""
+    """Thread-safe round-robin API key rotator with per-key cooldown and dead-key retirement."""
 
     def __init__(
         self,
@@ -147,6 +148,8 @@ class ApiKeyRotator:
         self._keys: list[str] = parse_api_keys(keys)
         self._clock = clock
         self._cooldowns: dict[str, float] = {}
+        self._dead_keys: dict[str, tuple[str, str]] = {}
+        self._last_dead_error: tuple[str, str] | None = None
         self._cursor = 0
         self._lock = threading.Lock()
 
@@ -155,7 +158,7 @@ class ApiKeyRotator:
         return list(self._keys)
 
     def select_key(self, start_index: int | None = None) -> tuple[int, str, float]:
-        """Select the next non-cooled-down key or return the soonest expiring key + wait time."""
+        """Select the next alive non-cooled-down key, or return ``(-1, '', 0.0)`` when all keys are dead."""
         if not self._keys:
             return 0, "", 0.0
 
@@ -166,13 +169,15 @@ class ApiKeyRotator:
                 if start_index is not None
                 else self._cursor % len(self._keys)
             )
-            best_idx = base
-            best_key = self._keys[base]
+            best_idx = -1
+            best_key = ""
             best_remaining = float("inf")
 
             for offset in range(len(self._keys)):
                 idx = (base + offset) % len(self._keys)
                 key = self._keys[idx]
+                if key in self._dead_keys:
+                    continue
                 remaining = self._cooldowns.get(key, 0.0) - now
                 if remaining <= 0.0:
                     self._cursor = (idx + 1) % len(self._keys)
@@ -182,8 +187,36 @@ class ApiKeyRotator:
                     best_idx = idx
                     best_key = key
 
+            if best_idx < 0:
+                return -1, "", 0.0
+
             self._cursor = (best_idx + 1) % len(self._keys)
             return best_idx, best_key, max(0.0, best_remaining)
+
+    def mark_dead(self, key: str, *, code: str = "API_KEY_INVALID", reason: str = "") -> None:
+        """Retire ``key`` for the remainder of this rotator lifecycle after a permanent per-key fault."""
+        if not key:
+            return
+        with self._lock:
+            self._dead_keys[key] = (code, reason)
+            self._last_dead_error = (code, reason)
+
+    def is_dead(self, key: str) -> bool:
+        """Return True when ``key`` has been retired due to a permanent auth/payment error."""
+        with self._lock:
+            return key in self._dead_keys
+
+    def alive_key_count(self) -> int:
+        """Return the number of non-retired keys still available in the pool."""
+        with self._lock:
+            return sum(1 for key in self._keys if key not in self._dead_keys)
+
+    def last_dead_error(self) -> tuple[str, str]:
+        """Return ``(error_code, reason)`` for the most recent retired key."""
+        with self._lock:
+            if self._last_dead_error is not None:
+                return self._last_dead_error
+            return "API_KEY_INVALID", "All configured API keys failed authentication."
 
     def mark_cooldown(self, key: str, seconds: float) -> None:
         """Place ``key`` into cooldown for ``seconds`` from now."""
@@ -267,6 +300,12 @@ def build_provider_headers(
     is_openrouter = not is_custom and (pname == "openrouter" or "openrouter.ai" in lower_base)
 
     if active_key:
+        if not active_key.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in active_key):
+            raise AiClientError(
+                "API key contains invalid or non-ASCII characters. Open AI Engine Inspector, reveal your keys, and re-enter a valid API key.",
+                code="API_KEY_INVALID",
+                status=400,
+            )
         headers["Authorization"] = f"Bearer {active_key}"
         if is_gemini:
             headers["x-goog-api-key"] = active_key
@@ -831,28 +870,47 @@ async def fetch_provider_models(
     endpoint = resolve_models_endpoint(resolved_base, resolve_dns=use_dns)
 
     keys = parse_api_keys(api_keys)
-    active_key = keys[0] if keys else ""
-    if not active_key and not is_allowed_local_llm_url(resolved_base):
+    if not keys and not is_allowed_local_llm_url(resolved_base):
         raise AiClientError(
             "API key is required to fetch models for remote providers.",
             code="API_KEY_MISSING",
         )
 
-    headers = build_provider_headers(
-        provider_name=provider,
-        base_url=resolved_base,
-        active_key=active_key,
-    )
+    candidate_keys = keys if keys else [""]
+    response: httpx.Response | None = None
+    last_dead_error: AiClientError | None = None
 
     try:
         async with _build_async_client(timeout=timeout, transport=transport) as client:
-            response = await _send_with_safe_redirects(
-                client,
-                "GET",
-                endpoint,
-                headers=headers,
-                resolve_dns=use_dns,
-            )
+            for candidate_key in candidate_keys:
+                headers = build_provider_headers(
+                    provider_name=provider,
+                    base_url=resolved_base,
+                    active_key=candidate_key,
+                )
+                resp = await _send_with_safe_redirects(
+                    client,
+                    "GET",
+                    endpoint,
+                    headers=headers,
+                    resolve_dns=use_dns,
+                )
+                if resp.status_code in _DEAD_KEY_STATUS_CODES and len(candidate_keys) > 1:
+                    err_code = "PAYMENT_REQUIRED" if resp.status_code == 402 else "API_KEY_INVALID"
+                    err_msg = (
+                        "Payment required or insufficient provider credits. Run Verify in the AI Engine Inspector to check key status."
+                        if resp.status_code == 402
+                        else "Unauthorized or invalid API key. Run Verify in the AI Engine Inspector to check and remove invalid keys."
+                    )
+                    last_dead_error = AiClientError(
+                        err_msg,
+                        code=err_code,
+                        status=resp.status_code,
+                        details=resp.text or "",
+                    )
+                    continue
+                response = resp
+                break
     except AiClientError:
         raise
     except (httpx.TimeoutException, httpx.RequestError) as exc:
@@ -862,25 +920,34 @@ async def fetch_provider_models(
             details=str(exc),
         ) from exc
 
+    if response is None:
+        if last_dead_error is not None:
+            raise last_dead_error
+        raise AiClientError(
+            "Unauthorized or invalid API key. Run Verify in the AI Engine Inspector to check and remove invalid keys.",
+            code="API_KEY_INVALID",
+            status=401,
+        )
+
     status = response.status_code
     err_text = response.text or ""
     if status in (401, 403):
         raise AiClientError(
-            "Unauthorized or invalid API key.",
+            "Unauthorized or invalid API key. Run Verify in the AI Engine Inspector to check and remove invalid keys.",
             code="API_KEY_INVALID",
             status=status,
             details=err_text,
         )
     if status == 402:
         raise AiClientError(
-            "Payment required or insufficient provider credits.",
+            "Payment required or insufficient provider credits. Run Verify in the AI Engine Inspector to check key status.",
             code="PAYMENT_REQUIRED",
             status=status,
             details=err_text,
         )
     if status == 429:
         raise AiClientError(
-            "Rate limit exceeded while fetching models.",
+            "Rate limit exceeded while fetching models. Try again shortly or add additional API keys.",
             code="RATE_LIMIT_EXCEEDED",
             status=status,
             details=err_text,
@@ -966,13 +1033,13 @@ async def verify_provider_api_keys(
     async with _build_async_client(timeout=timeout, transport=transport) as client:
 
         async def _probe_one(idx: int, raw_key: str, masked: str) -> dict[str, Any]:
-            headers = build_provider_headers(
-                provider_name=provider,
-                base_url=resolved_base,
-                active_key=raw_key,
-            )
             async with sem:
                 try:
+                    headers = build_provider_headers(
+                        provider_name=provider,
+                        base_url=resolved_base,
+                        active_key=raw_key,
+                    )
                     resp = await _send_with_safe_redirects(
                         client,
                         "GET",
@@ -1149,6 +1216,12 @@ class AsyncAiClient:
 
         start_idx = _next_round_robin_index() if request_index is None else int(request_index)
         key_idx, active_key, initial_wait = self.rotator.select_key(start_idx)
+        if self.rotator.keys and key_idx < 0:
+            dead_code, dead_reason = self.rotator.last_dead_error()
+            raise AiClientError(
+                f"All {len(self.rotator.keys)} API keys failed ({dead_code}). {dead_reason}",
+                code=dead_code,
+            )
         if initial_wait > 0.0:
             await self._wait(initial_wait, cancel_event)
 
@@ -1220,25 +1293,68 @@ class AsyncAiClient:
 
                 err_text = response.text or ""
 
-                # Fast-fail on permanent auth, payment, or missing-model errors (0 retries)
-                if status in (401, 403):
-                    raise AiClientError(
-                        "Unauthorized or invalid API key.",
-                        code="API_KEY_INVALID",
-                        status=status,
-                        details=err_text,
+                # Per-key auth/payment faults (401/402/403): retire dead key & failover when healthy keys remain
+                if status in _DEAD_KEY_STATUS_CODES:
+                    err_code = "PAYMENT_REQUIRED" if status == 402 else "API_KEY_INVALID"
+                    err_msg = (
+                        "Payment required or insufficient provider credits. Run Verify in the AI Engine Inspector to check key status."
+                        if status == 402
+                        else "Unauthorized or invalid API key. Run Verify in the AI Engine Inspector to check and remove invalid keys."
                     )
-                if status == 402:
+                    if active_key and len(self.rotator.keys) > 1:
+                        self.rotator.mark_dead(active_key, code=err_code, reason=err_msg)
+                        next_idx, next_key, wait_seconds = self.rotator.select_key()
+                        if next_idx >= 0 and next_key:
+                            emit_raw_debug_log(
+                                "ai:key_failover",
+                                f"HTTP {status} ({err_code}) on key #{key_idx + 1} - retiring dead key and failing over to key #{next_idx + 1}.",
+                                level="WARNING",
+                            )
+                            if retry_cb is not None:
+                                retry_cb(
+                                    f"HTTP {status} on key #{key_idx + 1} ({err_code}) - skipping dead key and failing over to key #{next_idx + 1}."
+                                )
+                            if wait_seconds > 0.0:
+                                await self._wait(wait_seconds, cancel_event)
+                            key_idx = next_idx
+                            active_key = next_key
+                            continue
+                        raise AiClientError(
+                            f"All {len(self.rotator.keys)} API keys failed ({err_code}). {err_msg}",
+                            code=err_code,
+                            status=status,
+                            details=err_text,
+                        )
                     raise AiClientError(
-                        "Payment required or insufficient provider credits.",
-                        code="PAYMENT_REQUIRED",
+                        err_msg,
+                        code=err_code,
                         status=status,
                         details=err_text,
                     )
                 if status == 404:
                     raise AiClientError(
-                        f"Model not found on provider endpoint: {mutable_payload.get('model', '')}",
+                        f"Model not found on provider endpoint: {mutable_payload.get('model', '')}. Refresh models in the AI Engine Inspector and select an available model.",
                         code="MODEL_NOT_FOUND",
+                        status=status,
+                        details=err_text,
+                    )
+                if status == 413:
+                    raise AiClientError(
+                        "Media payload is too large for the provider endpoint (HTTP 413). Try lowering Vision Prep resolution in Settings.",
+                        code="PAYLOAD_TOO_LARGE",
+                        status=status,
+                        details=err_text,
+                    )
+                if status == 422:
+                    snippet = _summarize_provider_error(err_text, 150)
+                    msg = (
+                        f"Provider rejected request (HTTP 422: {snippet}). The selected model may not support image/vision inputs."
+                        if snippet
+                        else "Provider rejected request (HTTP 422). The selected model may not support image/vision inputs."
+                    )
+                    raise AiClientError(
+                        msg,
+                        code="UNPROCESSABLE_REQUEST",
                         status=status,
                         details=err_text,
                     )
@@ -1266,6 +1382,12 @@ class AsyncAiClient:
                             f"HTTP {status} from {self.provider or endpoint_url} (attempt {attempt + 1}/{self.max_retries + 1}): {_summarize_provider_error(err_text, 200)}",
                         )
                         next_idx, next_key, wait_seconds = self.rotator.select_key()
+                        if self.rotator.keys and next_idx < 0:
+                            dead_code, dead_reason = self.rotator.last_dead_error()
+                            raise AiClientError(
+                                f"All {len(self.rotator.keys)} API keys failed ({dead_code}). {dead_reason}",
+                                code=dead_code,
+                            )
                         if self.rotator.keys and wait_seconds <= 0.0 and next_key != active_key:
                             if retry_cb is not None:
                                 retry_cb(
@@ -1283,12 +1405,25 @@ class AsyncAiClient:
                             )
                         await self._wait(sleep_for, cancel_event)
                         key_idx, active_key, _ = self.rotator.select_key()
+                        if self.rotator.keys and key_idx < 0:
+                            dead_code, dead_reason = self.rotator.last_dead_error()
+                            raise AiClientError(
+                                f"All {len(self.rotator.keys)} API keys failed ({dead_code}). {dead_reason}",
+                                code=dead_code,
+                            )
                         attempt += 1
                         continue
 
+                if status == 408:
+                    raise AiClientError(
+                        "Provider request timed out (HTTP 408). Retry or lower concurrent Workers.",
+                        code="PROVIDER_SERVER_ERROR",
+                        status=status,
+                        details=err_text,
+                    )
                 if status == 429:
                     raise AiClientError(
-                        "Rate limit exceeded. Try adding multiple API keys in Settings for rotation.",
+                        "Rate limit exceeded. Try adding multiple API keys, increasing Delay, or lowering Workers.",
                         code="RATE_LIMIT_EXCEEDED",
                         status=status,
                         details=err_text,
@@ -1297,9 +1432,9 @@ class AsyncAiClient:
                 if 500 <= status < 600:
                     snippet = _summarize_provider_error(err_text, 160)
                     msg = (
-                        f"Provider server encountered an error (HTTP {status}: {snippet})."
+                        f"Provider server is temporarily overloaded or unavailable (HTTP {status}: {snippet})."
                         if snippet
-                        else f"Provider server encountered an error (HTTP {status})."
+                        else f"Provider server is temporarily overloaded or unavailable (HTTP {status})."
                     )
                     raise AiClientError(
                         msg,

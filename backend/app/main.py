@@ -9,10 +9,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import exports, folders, health, jobs, providers, system
+from app.api import exports, folders, health, jobs, logs, providers, system
 from app.api import settings as settings_router
 from app.core.config import ensure_app_dirs, get_settings
-from app.core.logger import emit_raw_debug_log, emit_system_log
+from app.core.logger import emit_raw_debug_log, emit_system_log, flush_db_log_queue
 from app.core.security import BridgeAuthMiddleware
 from app.db.database import init_db, reset_engine
 from app.services.media_prep_service import cleanup_stale_temp_dirs
@@ -49,6 +49,7 @@ logger = logging.getLogger("rjautometadata")
 
 async def _shutdown_runtime() -> None:
     await get_queue_service().shutdown()
+    flush_db_log_queue()
     reset_engine()
     logger.info("Runtime shutdown hook executed")
 
@@ -100,7 +101,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Total-Count"],
+    expose_headers=["X-Total-Count", "X-Error-Code"],
 )
 
 app.include_router(health.router)
@@ -110,6 +111,7 @@ app.include_router(system.router)
 app.include_router(folders.router)
 app.include_router(jobs.router)
 app.include_router(jobs.assets_router)
+app.include_router(logs.router)
 app.include_router(exports.router)
 app.include_router(health.ws_router)
 

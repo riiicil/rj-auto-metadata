@@ -1,0 +1,811 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { installDomGlobals } from './_dom_shim.mjs';
+import { ApiBridge, BridgeApiError } from '../../frontend/services/api_bridge.js';
+import { BridgeWsClient } from '../../frontend/services/ws_client.js';
+import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
+import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
+import { AppStore, UI_SESSION_STORAGE_KEY } from '../../frontend/state.js';
+import { refreshBootstrapData } from '../../frontend/app.js';
+import { paginateItems } from '../../frontend/components/pagination.js';
+import { AppRouter, normalizeRoute, routeToHash } from '../../frontend/router.js';
+
+test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoints, and 423 lock metadata', async () => {
+  const calls = [];
+  const bridge = new ApiBridge({
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8777',
+      getBridgeToken: async () => 'secret-bridge-token'
+    }),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith('/health')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'application/json']]),
+          json: async () => ({ status: 'ok', db_ok: true })
+        };
+      }
+      if (url.includes('/thumbnail')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'image/jpeg']]),
+          blob: async () => ({ size: 128, type: 'image/jpeg' })
+        };
+      }
+      if (url.endsWith('/api/exports/10') && init.method === 'POST') {
+        return {
+          ok: false,
+          status: 423,
+          headers: new Map([
+            ['content-type', 'application/json'],
+            ['X-Error-Code', 'CSV_FILE_LOCKED']
+          ]),
+          json: async () => ({
+            detail: 'Target CSV is open in another program',
+            code: 'CSV_FILE_LOCKED',
+            locked_files: [{ platform: 'adobe_stock', filename: 'adobe_stock_export.csv' }]
+          })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({ ok: true })
+      };
+    }
+  });
+
+  const health = await bridge.health();
+  assert.equal(health.status, 'ok');
+  assert.equal(calls[0].init.headers['X-Bridge-Token'], undefined);
+
+  await bridge.inspectSources({ source_paths: ['C:\\Media\\a.jpg', 'C:\\Media\\Sub'] });
+  assert.equal(calls[1].url, 'http://127.0.0.1:8777/api/folders/inspect-sources');
+  assert.equal(calls[1].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+
+  await bridge.reEmbedAssetExif(7);
+  assert.equal(calls[2].url, 'http://127.0.0.1:8777/api/assets/7/re-embed');
+  assert.equal(calls[2].init.method, 'POST');
+
+  await bridge.deleteAsset(7);
+  assert.equal(calls[3].url, 'http://127.0.0.1:8777/api/assets/7');
+  assert.equal(calls[3].init.method, 'DELETE');
+
+  await bridge.bulkDeleteAssets([7, 8]);
+  assert.equal(calls[4].url, 'http://127.0.0.1:8777/api/assets/bulk-delete');
+  assert.equal(calls[4].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[4].init.body), { item_ids: [7, 8] });
+
+  await bridge.revealProviderKeys('Gemini');
+  assert.equal(calls[5].url, 'http://127.0.0.1:8777/api/settings/reveal-keys');
+  assert.equal(calls[5].init.method, 'POST');
+  assert.equal(calls[5].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+  assert.deepEqual(JSON.parse(calls[5].init.body), { provider: 'Gemini' });
+
+  const blob = await bridge.fetchThumbnailBlob('/api/assets/7/thumbnail', { size: 320 });
+  assert.equal(blob.type, 'image/jpeg');
+  assert.equal(calls[6].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
+  assert.equal(calls[6].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+
+  await assert.rejects(
+    () => bridge.exportJobCsvs(10, { output_dir: 'C:\\Out', platforms: ['adobe_stock'] }),
+    (err) => {
+      assert.ok(err instanceof BridgeApiError);
+      assert.equal(err.status, 423);
+      assert.equal(err.code, 'CSV_FILE_LOCKED');
+      assert.equal(err.payload.locked_files[0].filename, 'adobe_stock_export.csv');
+      return true;
+    }
+  );
+});
+
+test('SettingsAutosave coalesces debounced edits, refreshes providers on demand, and flushes cleanly', async () => {
+  const store = new AppStore();
+  const savedPayloads = [];
+  let providerCalls = 0;
+
+  const api = {
+    async saveSettings(payload) {
+      savedPayloads.push(payload);
+      return { settings: { ...store.getState().settings, ...payload } };
+    },
+    async getProviders() {
+      providerCalls += 1;
+      return { providers: [{ name: 'Gemini', has_key: true }] };
+    }
+  };
+
+  const autosave = new SettingsAutosave({ api, store, delayMs: 50 });
+  const p1 = autosave.queuePatch({ workers: 6 });
+  const p2 = autosave.queuePatch({ delay: 12 }, { refreshProviders: true });
+  assert.equal(store.getState().autosaveStatus, 'saving');
+  assert.equal(autosave.hasPending(), true);
+
+  await Promise.all([p1, p2]);
+  assert.equal(savedPayloads.length, 1);
+  assert.deepEqual(savedPayloads[0], { workers: 6, delay: 12 });
+  assert.equal(providerCalls, 1);
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  assert.equal(autosave.hasPending(), false);
+
+  void autosave.queuePatch({ country_123rf: 'JP' });
+  assert.equal(autosave.hasPending(), true);
+  await autosave.flush();
+  assert.equal(savedPayloads.length, 2);
+  assert.equal(savedPayloads[1].country_123rf, 'JP');
+  autosave.dispose();
+
+  const timedAutosave = new SettingsAutosave({ api, store, delayMs: 50, savedDisplayMs: 45 });
+  await timedAutosave.queuePatch({ workers: 4 });
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(store.getState().autosaveStatus, 'idle');
+
+  await timedAutosave.queuePatch({ workers: 5 });
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  void timedAutosave.queuePatch({ workers: 6 });
+  assert.equal(store.getState().autosaveStatus, 'saving');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(store.getState().autosaveStatus, 'saved');
+
+  // No-op flush while already 'saved' (e.g., route navigation) must not cancel auto-hide timer
+  await timedAutosave.queuePatch({ workers: 7 });
+  assert.equal(store.getState().autosaveStatus, 'saved');
+  await timedAutosave.flush();
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(store.getState().autosaveStatus, 'idle');
+  timedAutosave.dispose();
+});
+
+test('ThumbnailLoader caches blob URLs, deduplicates inflight requests, and revokes LRU evictions', async () => {
+  const dom = installDomGlobals();
+  try {
+    let fetches = 0;
+    const loader = new ThumbnailLoader({
+      maxEntries: 20,
+      api: {
+        async fetchThumbnailBlob(endpoint) {
+          fetches += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          return { endpoint };
+        }
+      }
+    });
+
+    const [u1, u2] = await Promise.all([loader.loadAsset(5, 320), loader.loadAsset(5, 320)]);
+    assert.equal(u1, u2);
+    assert.equal(fetches, 1);
+
+    const u3 = await loader.loadAsset(5, 320);
+    assert.equal(u3, u1);
+    assert.equal(fetches, 1);
+
+    for (let i = 10; i < 32; i += 1) {
+      await loader.loadSource(`C:\\Media\\file_${i}.jpg`, 240);
+    }
+    assert.ok(dom.revokedUrls.length >= 2, 'Expected LRU eviction to call URL.revokeObjectURL');
+
+    loader.clear();
+    assert.ok(dom.revokedUrls.length >= 20, 'Expected clear() to revoke cached URLs');
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('AppRouter handles 5 Studio routes, normalizes hashes, and triggers before-navigate hooks', () => {
+  const dom = installDomGlobals();
+  try {
+    assert.equal(normalizeRoute('#/'), 'workspace');
+    assert.equal(normalizeRoute('#/results'), 'results');
+    assert.equal(normalizeRoute('#/logs'), 'logs');
+    assert.equal(normalizeRoute('#/settings'), 'settings');
+    assert.equal(normalizeRoute('#/about'), 'about');
+    assert.equal(normalizeRoute('#/unknown'), 'workspace');
+    assert.equal(routeToHash('workspace'), '#/');
+    assert.equal(routeToHash('logs'), '#/logs');
+    assert.equal(routeToHash('about'), '#/about');
+
+    const store = new AppStore();
+    const transitions = [];
+    const mounts = [];
+    const router = new AppRouter({
+      rootEl: dom.document.getElementById('appViewRoot'),
+      store,
+      context: { store },
+      onBeforeNavigate: (from, to) => transitions.push(`${from}->${to}`),
+      routes: {
+        workspace: () => {
+          mounts.push('workspace');
+          return () => mounts.push('unmount:workspace');
+        },
+        results: () => mounts.push('results'),
+        logs: () => mounts.push('logs'),
+        settings: () => mounts.push('settings'),
+        about: () => mounts.push('about')
+      }
+    });
+
+    router.start('workspace');
+    router.navigate('logs');
+    router.navigate('settings');
+    router.navigate('about');
+    assert.deepEqual(mounts, ['workspace', 'unmount:workspace', 'logs', 'settings', 'about']);
+    assert.deepEqual(transitions, ['null->workspace', 'workspace->logs', 'logs->settings', 'settings->about']);
+    assert.equal(dom.document.getElementById('routeBreadcrumb').textContent, 'About');
+    router.stop();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('AppStore synchronizes platforms on setSettings, handles Workspace reset/clear, and merges WS events', () => {
+  const store = new AppStore();
+  assert.deepEqual(store.getState().workspace.checkedIds, []);
+  assert.deepEqual(store.getState().results.checkedItemIds, []);
+  assert.deepEqual(store.getState().workspace.openSections, {
+    output: true,
+    ai: true,
+    prompt: false,
+    pipeline: false,
+    csv: false
+  });
+
+  store.setSettings({ csv_export_platforms: ['adobe_stock', 'shutterstock'] });
+  assert.deepEqual(store.getState().results.selectedPlatforms, ['adobe_stock', 'shutterstock']);
+
+  store.patchWorkspace({ checkedIds: ['file-1'] });
+  store.patchResults({ selectedJobId: 42, items: [{ id: 100, status: 'pending', keywords: [] }] });
+  store.setActiveJob(
+    { id: 42, job_uid: 'uid-42', status: 'running', source_paths: ['C:\\Media\\one.jpg'], completed_items: 0, total_items: 1 },
+    [{ id: 100, job_id: 42, filename: 'one.jpg', source_path: 'C:\\Media\\one.jpg', media_type: 'image', status: 'running' }]
+  );
+
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 42,
+    item_id: 100,
+    status: 'running',
+    pipeline_step: 'ai_completion',
+    size_bytes: 2048,
+    platform_meta: { shutterstock_illustration: 'no' }
+  });
+  assert.equal(store.getState().activeItems[0].pipeline_step, 'ai_completion');
+  assert.equal(store.getState().activeItems[0].size_bytes, 2048);
+  assert.equal(store.getState().results.items[0].pipeline_step, 'ai_completion');
+  assert.equal(store.getState().results.items[0].platform_meta.shutterstock_illustration, 'no');
+
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 42,
+    item_id: 100,
+    status: 'completed',
+    exif_status: 'exif_ok',
+    title: 'Golden Hour'
+  });
+  assert.equal(store.getState().activeItems[0].pipeline_step, null);
+  assert.equal(store.getState().results.items[0].pipeline_step, null);
+
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 42,
+    level: 'WARNING',
+    message: 'Rate limit retry scheduled'
+  });
+  store.applyWsEvent({ type: 'csv_export', job_id: 42, ok: true });
+  store.applyWsEvent({ type: 'job_finished', job_id: 42, status: 'completed', completed_items: 1 });
+
+  assert.equal(store.getState().activeJob.status, 'completed');
+  assert.equal(store.getState().lastCsvExport.job_id, 42);
+  assert.equal(store.getState().lastJobFinished.job_id, 42);
+  assert.equal(store.getState().lastJobFinished.status, 'completed');
+  assert.equal(store.getState().lastJobFinished.completed_items, 1);
+  assert.equal(store.getState().results.items[0].title, 'Golden Hour');
+  assert.equal(store.getState().logs.length, 1);
+
+  store.resetWorkspaceQueueToReady();
+  assert.equal(store.getState().activeJob, null);
+  assert.equal(store.getState().workspace.stagedFiles[0].status, 'ready');
+  assert.deepEqual(store.getState().workspace.sourcePaths, ['C:\\Media\\one.jpg']);
+  assert.deepEqual(store.getState().workspace.checkedIds, []);
+
+  store.patchWorkspace({ checkedIds: ['file-2'] });
+  store.clearWorkspaceQueue();
+  assert.equal(store.getState().workspace.stagedFiles.length, 0);
+  assert.equal(store.getState().workspace.sourcePaths.length, 0);
+  assert.deepEqual(store.getState().workspace.checkedIds, []);
+});
+
+test('BridgeWsClient emits parsed JSON events and disconnects cleanly', async () => {
+  const sockets = [];
+  class FakeSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.sent = [];
+      sockets.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      }, 5);
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  const client = new BridgeWsClient({
+    urlBuilder: async () => 'ws://127.0.0.1:8777/ws/jobs?token=abc',
+    WebSocketImpl: (url) => new FakeSocket(url),
+    pingIntervalMs: 50000
+  });
+
+  const events = [];
+  client.on('message', (evt) => events.push(evt));
+  await client.connect();
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(client.getStatus(), 'connected');
+    sockets[0].onmessage({ data: JSON.stringify({ type: 'log', message: 'Hello WS' }) });
+    assert.equal(events[0].message, 'Hello WS');
+  } finally {
+    client.disconnect();
+  }
+  assert.equal(client.getStatus(), 'disconnected');
+});
+
+test('Addendum 7: paginateItems slices/clamps bounds, ThumbnailLoader caps concurrency at 4 (400 LRU), and AppStore retains cross-job db_job_id logs', async () => {
+  const sample = Array.from({ length: 120 }, (_, idx) => idx + 1);
+  const p1 = paginateItems(sample, 1, 50);
+  assert.equal(p1.page, 1);
+  assert.equal(p1.totalPages, 3);
+  assert.equal(p1.startIndex, 0);
+  assert.equal(p1.endIndex, 50);
+  assert.deepEqual(p1.items.slice(0, 3), [1, 2, 3]);
+
+  const pClamped = paginateItems(sample, 99, 50);
+  assert.equal(pClamped.page, 3);
+  assert.equal(pClamped.items.length, 20);
+
+  const pEmpty = paginateItems([], 2, 50);
+  assert.equal(pEmpty.page, 1);
+  assert.equal(pEmpty.totalPages, 1);
+  assert.equal(pEmpty.items.length, 0);
+
+  const prevUrl = globalThis.URL;
+  let seq = 0;
+  globalThis.URL = {
+    createObjectURL: () => `blob:thumb-${++seq}`,
+    revokeObjectURL: () => {}
+  };
+  let active = 0;
+  let peakActive = 0;
+  const dispatchOrder = [];
+  const loader = new ThumbnailLoader({
+    api: {
+      async fetchThumbnailBlob(_endpoint, query) {
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        dispatchOrder.push(query.path);
+        await new Promise((r) => setTimeout(r, 15));
+        active -= 1;
+        return { ok: true };
+      }
+    }
+  });
+
+  try {
+    assert.equal(loader._maxEntries, 400);
+    assert.equal(loader._maxConcurrency, 4);
+    const urls = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) => loader.loadSource(`C:\\Media\\clip_${idx}.mp4`, 180))
+    );
+    assert.equal(urls.length, 10);
+    assert.equal(peakActive <= 4, true);
+    assert.equal(peakActive >= 2, true);
+    assert.deepEqual(
+      dispatchOrder,
+      Array.from({ length: 10 }, (_, idx) => `C:\\Media\\clip_${idx}.mp4`)
+    );
+  } finally {
+    globalThis.URL = prevUrl;
+    loader.clear();
+  }
+
+  const store = new AppStore();
+  assert.equal(store.getState().workspace.page, 1);
+  assert.equal(store.getState().workspace.pageSize, 50);
+  assert.equal(store.getState().results.page, 1);
+  assert.equal(store.getState().results.pageSize, 50);
+  assert.equal(store.getState().logsUi.jobId, null);
+
+  store.setActiveJob({ id: 10, job_uid: 'uid-10', status: 'running' }, []);
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 'uid-9',
+    db_job_id: 9,
+    level: 'SUCCESS',
+    timestamp: '2026-12-01T06:00:01Z',
+    message: 'Previous job log retained'
+  });
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 'uid-10',
+    db_job_id: 10,
+    level: 'INFO',
+    timestamp: '2026-12-01T06:00:02Z',
+    message: 'Active job log entry'
+  });
+  assert.equal(store.getState().logs.length, 2);
+  assert.equal(store.getState().logs[0].db_job_id, 9);
+  assert.equal(store.getState().logs[1].db_job_id, 10);
+
+  const bulkCalls = [];
+  const bulkBridge = new ApiBridge({
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8777',
+      getBridgeToken: async () => 'bulk-token'
+    }),
+    fetchImpl: async (url, init) => {
+      bulkCalls.push({ url, init, body: init?.body ? JSON.parse(init.body) : null });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({ updated_count: 2, embedded: 2, skipped: 0, failed: 0, items: [] })
+      };
+    }
+  });
+  await bulkBridge.bulkPatchAssets([10, 11], {
+    title: 'Shared Title',
+    platform_meta: { miricanvas_content_type: 'SVG element' }
+  });
+  await bulkBridge.bulkReEmbedAssetsExif([10, 11]);
+  assert.equal(bulkCalls[0].url, 'http://127.0.0.1:8777/api/assets/bulk-patch');
+  assert.equal(bulkCalls[0].init.method, 'POST');
+  assert.equal(bulkCalls[0].init.headers['X-Bridge-Token'], 'bulk-token');
+  assert.deepEqual(bulkCalls[0].body.item_ids, [10, 11]);
+  assert.equal(bulkCalls[0].body.patch.title, 'Shared Title');
+  assert.equal(bulkCalls[1].url, 'http://127.0.0.1:8777/api/assets/bulk-reembed-exif');
+  assert.deepEqual(bulkCalls[1].body.item_ids, [10, 11]);
+});
+
+test('AppStore persists UI session prefs and refreshBootstrapData restores lastDisplayedJobId or prunes staged sourcePaths', async () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v))
+  };
+
+  // Corrupt JSON degrades gracefully to defaults
+  mem.set(UI_SESSION_STORAGE_KEY, '{corrupt-json');
+  const store1 = new AppStore({ storage: mockStorage });
+  assert.equal(store1.getState().workspace.viewMode, 'list');
+  assert.equal(store1.getState().results.csvPlatform, 'adobe_stock');
+
+  store1.patchWorkspace({
+    openSections: { output: false, ai: true, prompt: true, pipeline: true, csv: false },
+    viewMode: 'grid',
+    pageSize: 100,
+    sourcePaths: ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg']
+  });
+  store1.patchResults({
+    viewMode: 'list',
+    pageSize: 25,
+    sortBy: 'title',
+    sortDir: 'desc',
+    activeTab: 'csv',
+    csvPlatform: 'shutterstock'
+  });
+  store1.setActiveJob({ id: 42, job_uid: 'uid-42', status: 'completed', source_paths: ['C:\\Media\\alive.jpg'] }, []);
+
+  // Fresh AppStore instance rehydrates persisted session preferences & lastDisplayedJobId
+  const store2 = new AppStore({ storage: mockStorage });
+  assert.deepEqual(store2.getState().workspace.openSections, {
+    output: false,
+    ai: true,
+    prompt: true,
+    pipeline: true,
+    csv: false
+  });
+  assert.equal(store2.getState().workspace.viewMode, 'grid');
+  assert.equal(store2.getState().workspace.pageSize, 100);
+  assert.equal(store2.getState().workspace.lastDisplayedJobId, 42);
+  assert.deepEqual(store2.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg']);
+  assert.equal(store2.getState().results.viewMode, 'list');
+  assert.equal(store2.getState().results.pageSize, 25);
+  assert.equal(store2.getState().results.sortBy, 'title');
+  assert.equal(store2.getState().results.sortDir, 'desc');
+  assert.equal(store2.getState().results.activeTab, 'csv');
+  assert.equal(store2.getState().results.csvPlatform, 'shutterstock');
+
+  // refreshBootstrapData restores saved completed job #42 + items
+  const mockApiJob = {
+    getSettings: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['shutterstock'] }),
+    getProviders: async () => ({ providers: [] }),
+    getDependencies: async () => ({}),
+    getDownloadStatus: async () => ({}),
+    listJobs: async () => ({
+      jobs: [{ id: 42, job_uid: 'uid-42', status: 'completed', output_dir: 'C:\\Out', source_paths: ['C:\\Media\\alive.jpg'], completed_items: 1, total_items: 1 }]
+    }),
+    listJobItems: async (jid) => ({
+      items: [{ id: 901, job_id: jid, filename: 'alive.jpg', status: 'completed' }],
+      total: 1
+    })
+  };
+  await refreshBootstrapData(mockApiJob, store2);
+  assert.equal(store2.getState().activeJob?.id, 42);
+  assert.equal(store2.getState().activeItems.length, 1);
+
+  // Reset returns to Ready while keeping sourcePaths and clearing lastDisplayedJobId
+  store2.resetWorkspaceQueueToReady();
+  assert.equal(store2.getState().activeJob, null);
+  assert.equal(store2.getState().workspace.lastDisplayedJobId, null);
+  assert.deepEqual(store2.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg']);
+
+  // Reload with staged missing + alive file -> silently prunes missing path
+  store2.patchWorkspace({ sourcePaths: ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg'] });
+  const store3 = new AppStore({ storage: mockStorage });
+  const inspectCalls = [];
+  const mockApiInspect = {
+    getSettings: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['shutterstock'] }),
+    getProviders: async () => ({ providers: [] }),
+    getDependencies: async () => ({}),
+    getDownloadStatus: async () => ({}),
+    listJobs: async () => ({ jobs: [] }),
+    inspectSources: async (body) => {
+      inspectCalls.push(body.source_paths);
+      if (body.source_paths.includes('C:\\Media\\missing.jpg')) {
+        return {
+          valid: false,
+          errors: ['Source path does not exist: C:\\Media\\missing.jpg'],
+          files: [{ path: 'C:\\Media\\alive.jpg', filename: 'alive.jpg', extension: '.jpg', media_type: 'image', size_bytes: 120 }]
+        };
+      }
+      return {
+        valid: true,
+        errors: [],
+        files: [{ path: 'C:\\Media\\alive.jpg', filename: 'alive.jpg', extension: '.jpg', media_type: 'image', size_bytes: 120 }]
+      };
+    }
+  };
+  await refreshBootstrapData(mockApiInspect, store3);
+  assert.equal(inspectCalls.length, 2);
+  assert.deepEqual(store3.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg']);
+  assert.equal(store3.getState().workspace.stagedFiles.length, 1);
+  assert.equal(store3.getState().workspace.inspection?.valid, true);
+
+  store3.clearWorkspaceQueue();
+  assert.equal(store3.getState().workspace.lastDisplayedJobId, null);
+  assert.deepEqual(store3.getState().workspace.sourcePaths, []);
+});
+
+test('Addendum 10: ApiBridge logs endpoints, AppStore.mergeLogs chronological dedup, and ThumbnailLoader 560px canonical default', async () => {
+  const calls = [];
+  const bridge = new ApiBridge({
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8777',
+      getBridgeToken: async () => 'tok-logs-539'
+    }),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      if (url.includes('/thumbnail')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'image/jpeg']]),
+          blob: async () => ({ size: 64, type: 'image/jpeg' })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({ logs: [], total: 0, source: 'sqlite' })
+      };
+    }
+  });
+
+  await bridge.getLogs({ job_id: 12, limit: 250 });
+  assert.equal(calls[0].url, 'http://127.0.0.1:8777/api/logs?job_id=12&limit=250');
+  assert.equal(calls[0].init.headers['X-Bridge-Token'], 'tok-logs-539');
+
+  await bridge.getJobLogs(12, { limit: 100 });
+  assert.equal(calls[1].url, 'http://127.0.0.1:8777/api/jobs/12/logs?limit=100');
+  assert.equal(calls[1].init.headers['X-Bridge-Token'], 'tok-logs-539');
+
+  const store = new AppStore();
+  store.applyWsEvent({
+    type: 'log',
+    timestamp: '2026-12-02 10:00:05.000',
+    level: 'SUCCESS',
+    job_id: 'uid-12',
+    db_job_id: 12,
+    message: 'Done item'
+  });
+  store.mergeLogs([
+    {
+      id: 1,
+      timestamp: '2026-12-02 10:00:01.000',
+      level: 'INFO',
+      job_id: 'uid-12',
+      db_job_id: 12,
+      message: 'Start item'
+    },
+    {
+      id: 2,
+      timestamp: '2026-12-02 10:00:05.000',
+      level: 'SUCCESS',
+      job_id: 'uid-12',
+      db_job_id: 12,
+      message: 'Done item'
+    }
+  ]);
+  store.applyWsEvent({
+    type: 'connected',
+    recent_events: [
+      {
+        type: 'log',
+        id: 2,
+        timestamp: '2026-12-02 10:00:05.000',
+        level: 'SUCCESS',
+        job_id: 'uid-12',
+        db_job_id: 12,
+        message: 'Done item'
+      },
+      {
+        type: 'log',
+        timestamp: '2026-12-02 10:00:09.000',
+        level: 'INFO',
+        job_id: 'uid-12',
+        db_job_id: 12,
+        message: 'Tail event'
+      }
+    ]
+  });
+  const logs = store.getState().logs;
+  assert.equal(logs.length, 3);
+  assert.deepEqual(
+    logs.map((l) => l.message),
+    ['Start item', 'Done item', 'Tail event']
+  );
+
+  const origCreateObjUrl = globalThis.URL?.createObjectURL;
+  const origRevokeObjUrl = globalThis.URL?.revokeObjectURL;
+  globalThis.URL.createObjectURL = () => 'blob:mock-560';
+  globalThis.URL.revokeObjectURL = () => {};
+  try {
+    const thumbCalls = [];
+    const loader = new ThumbnailLoader({
+      api: {
+        fetchThumbnailBlob: async (endpoint, query) => {
+          thumbCalls.push({ endpoint, query });
+          return { size: 64, type: 'image/jpeg' };
+        }
+      }
+    });
+    assert.equal(CANONICAL_THUMB_SIZE, 560);
+    await loader.loadAsset(99);
+    await loader.loadSource('C:\\Media\\layered.psd');
+    assert.equal(thumbCalls[0].query.size, 560);
+    assert.equal(thumbCalls[1].query.size, 560);
+  } finally {
+    globalThis.URL.createObjectURL = origCreateObjUrl;
+    globalThis.URL.revokeObjectURL = origRevokeObjUrl;
+  }
+});
+
+test('Addendum 11: synced Results/Logs selectedJobId, removeJobLogs, finished popup guard, donation ticker, and Web Audio chime', async () => {
+  const { DONATION_URL, DONATION_VARIANTS, mountRotatingDonationButton, openDonationUrl } = await import(
+    '../../frontend/components/donation.js'
+  );
+  const { playCompletionSound } = await import('../../frontend/services/sound.js');
+
+  const store = new AppStore({ storage: null });
+  assert.equal(store.getState().results.selectedJobId, null);
+  assert.equal(store.getState().logsUi.jobId, null);
+
+  // Bidirectional sync Results <-> Logs
+  store.patchResults({ selectedJobId: 15 });
+  assert.equal(store.getState().results.selectedJobId, 15);
+  assert.equal(store.getState().logsUi.jobId, 15);
+
+  store.patchLogsUi({ jobId: '22' });
+  assert.equal(store.getState().logsUi.jobId, 22);
+  assert.equal(store.getState().results.selectedJobId, 22);
+
+  // removeJobLogs clears deleted job entries cleanly while retaining sibling job logs
+  store.mergeLogs([
+    { id: 1, db_job_id: 15, job_id: 'uid-15', level: 'INFO', timestamp: '2026-12-03 10:00:00', message: 'Job 15 log' },
+    { id: 2, db_job_id: 22, job_id: 'uid-22', level: 'SUCCESS', timestamp: '2026-12-03 10:01:00', message: 'Job 22 log' }
+  ]);
+  store.removeJobLogs(15, 'uid-15');
+  assert.deepEqual(store.getState().logs.map((l) => l.db_job_id), [22]);
+
+  // Finished popup guard prevents repeat modals for the same job finish
+  assert.equal(store.hasSeenFinishedPopup('22:2026-12-03T10:01:00Z'), false);
+  store.markFinishedPopupSeen('22:2026-12-03T10:01:00Z');
+  assert.equal(store.hasSeenFinishedPopup('22:2026-12-03T10:01:00Z'), true);
+
+  // Donation helper invariants + openExternal call
+  assert.equal(DONATION_URL, 'https://s.id/rjsupport');
+  assert.equal(DONATION_VARIANTS.length, 5);
+  assert.deepEqual(
+    DONATION_VARIANTS.map((v) => v.label),
+    ['Send a coffee', 'Donate a coin', 'Support dev', 'Gift a pizza', 'Sponsor dev']
+  );
+
+  const openedUrls = [];
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    rjMeta: {
+      openExternal: async (url) => {
+        openedUrls.push(url);
+        return true;
+      }
+    }
+  };
+  try {
+    await openDonationUrl();
+    assert.deepEqual(openedUrls, ['https://s.id/rjsupport']);
+
+    const listeners = {};
+    const fakeBtn = {
+      isConnected: true,
+      dataset: {},
+      innerHTML: '',
+      classList: { add() {}, remove() {} },
+      setAttribute() {},
+      addEventListener(evt, fn) { listeners[evt] = fn; },
+      removeEventListener(evt) { delete listeners[evt]; }
+    };
+    const stop = mountRotatingDonationButton(fakeBtn, { intervalMs: 25, startIndex: 0 });
+    assert.ok(fakeBtn.innerHTML.includes('Send a coffee'));
+    listeners.click();
+    assert.equal(openedUrls.length, 2);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(fakeBtn.innerHTML.includes('Donate a coin'));
+    stop();
+
+    // Headless Web Audio chime safely no-ops when AudioContext is absent
+    assert.equal(playCompletionSound('success'), false);
+
+    // Mocked AudioContext plays both success and neutral chimes cleanly
+    let oscCount = 0;
+    globalThis.window.AudioContext = class FakeAudioContext {
+      constructor() {
+        this.currentTime = 0;
+        this.state = 'running';
+        this.destination = {};
+      }
+      createOscillator() {
+        oscCount += 1;
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start() {},
+          stop() {}
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {}
+        };
+      }
+    };
+    assert.equal(playCompletionSound('success'), true);
+    assert.equal(playCompletionSound('neutral'), true);
+    assert.equal(oscCount, 4);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});
