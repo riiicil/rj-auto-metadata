@@ -296,7 +296,9 @@ test('AppStore synchronizes platforms on setSettings, handles Workspace reset/cl
 
   assert.equal(store.getState().activeJob.status, 'completed');
   assert.equal(store.getState().lastCsvExport.job_id, 42);
-  assert.deepEqual(store.getState().lastJobFinished, { job_id: 42, status: 'completed', timestamp: '' });
+  assert.equal(store.getState().lastJobFinished.job_id, 42);
+  assert.equal(store.getState().lastJobFinished.status, 'completed');
+  assert.equal(store.getState().lastJobFinished.completed_items, 1);
   assert.equal(store.getState().results.items[0].title, 'Golden Hour');
   assert.equal(store.getState().logs.length, 1);
 
@@ -418,7 +420,7 @@ test('Addendum 7: paginateItems slices/clamps bounds, ThumbnailLoader caps concu
   assert.equal(store.getState().workspace.pageSize, 50);
   assert.equal(store.getState().results.page, 1);
   assert.equal(store.getState().results.pageSize, 50);
-  assert.equal(store.getState().logsUi.jobId, 'all');
+  assert.equal(store.getState().logsUi.jobId, null);
 
   store.setActiveJob({ id: 10, job_uid: 'uid-10', status: 'running' }, []);
   store.applyWsEvent({

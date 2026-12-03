@@ -8,7 +8,7 @@ import {
   paginateItems
 } from '../components/pagination.js';
 import { openBulkItemDetailModal, openItemDetailModal } from '../components/item_detail_modal.js';
-import { openConfirmDialog, openCsvLockModal } from '../components/dialog_modal.js';
+import { openConfirmDialog, openCsvLockModal, openExportCompleteModal } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
 import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 import {
@@ -824,6 +824,23 @@ export function mountResultsPage(container, ctx) {
         showToast('Skipped CSV export: 0 compatible completed assets for selected platform(s)', 'info');
       } else {
         showToast(`Exported ${exportedCount} platform CSV file(s)`, 'success');
+      }
+      if (exportedCount > 0) {
+        const exportedPlatforms = Object.keys(res?.exported_files || {});
+        const resolvedOutDir =
+          String(res?.output_dir || '').trim() ||
+          resolveDefaultCsvOutputDir(job.output_dir || state.settings?.output_dir || '');
+        openExportCompleteModal({
+          exportedPlatforms,
+          exportedCount,
+          outputDir: resolvedOutDir,
+          failedPlatforms: Array.isArray(res?.failed_platforms) ? res.failed_platforms : [],
+          onOpenOutputFolder: () => {
+            if (resolvedOutDir) {
+              void globalThis.window?.rjMeta?.openPath?.(resolvedOutDir);
+            }
+          }
+        });
       }
     } catch (err) {
       if (err?.status === 423 || err?.code === 'CSV_FILE_LOCKED') {
@@ -1751,6 +1768,7 @@ export function mountResultsPage(container, ctx) {
         const deletedWorkspaceJob =
           cur.activeJob?.id === targetJob.id || cur.workspace?.lastDisplayedJobId === targetJob.id;
         store.patch({ jobs: remaining });
+        store.removeJobLogs?.(targetJob.id, targetJob.job_uid);
         if (deletedWorkspaceJob) {
           store.clearWorkspaceQueue();
         }

@@ -13,7 +13,10 @@ import {
   mountSwitch
 } from '../components/custom_controls.js';
 import { openWorkspacePreviewModal } from '../components/workspace_preview_modal.js';
+import { openJobFinishedModal } from '../components/dialog_modal.js';
+import { mountRotatingDonationButton } from '../components/donation.js';
 import { showToast } from '../components/toast.js';
+import { playCompletionSound } from '../services/sound.js';
 import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 import {
   DEFAULT_SETTINGS,
@@ -43,12 +46,38 @@ function cloneSettings(raw = {}) {
   return {
     ...merged,
     api_keys_by_provider: cloneMap(merged.api_keys_by_provider),
+    api_key_lengths_by_provider: cloneMap(merged.api_key_lengths_by_provider),
     models_by_provider: cloneMap(merged.models_by_provider),
     selected_model_by_provider: { ...(merged.selected_model_by_provider || {}) },
     csv_export_platforms: Array.isArray(merged.csv_export_platforms)
       ? [...merged.csv_export_platforms]
       : EXPORT_PLATFORMS.map((p) => p.id)
   };
+}
+
+const BULLET_MASK_CHAR = '\u2022';
+const BULLET_MASK_LINE_RE = /^\u2022+$/;
+const DEFAULT_MASKED_KEY_LEN = 36;
+const MIN_MASKED_KEY_LEN = 4;
+const MAX_MASKED_KEY_LEN = 72;
+
+function isBulletMaskLine(line) {
+  return BULLET_MASK_LINE_RE.test(String(line || '').trim());
+}
+
+function splitKeyLinesPreserveOrder(rawText) {
+  return String(rawText || '')
+    .split(/[\r\n,]+/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean);
+}
+
+function clampMaskedDisplayLength(rawLen) {
+  const num = Number(rawLen);
+  if (!Number.isFinite(num) || num <= 0) {
+    return DEFAULT_MASKED_KEY_LEN;
+  }
+  return Math.min(MAX_MASKED_KEY_LEN, Math.max(MIN_MASKED_KEY_LEN, Math.round(num)));
 }
 
 function getMediaFallbackIcon(mediaType) {
@@ -106,6 +135,8 @@ export function mountWorkspacePage(container, ctx) {
   let revealedProvider = '';
   let revealedDirty = false;
   let revealSeq = 0;
+  const maskedKeySlotsByProvider = {};
+  const keyLengthsByProvider = {};
   let showAllModels = false;
   const modelCatalogByProvider = {};
   let verifyResults = [];
@@ -117,8 +148,11 @@ export function mountWorkspacePage(container, ctx) {
   let lastJobSnapshotKey = '';
   let lastQueueStructureKey = '';
   let lastFooterRenderKey = '';
+  let stopDonationTicker = null;
   let thumbObserver = null;
   cleanupFns.push(() => {
+    stopDonationTicker?.();
+    stopDonationTicker = null;
     thumbObserver?.disconnect?.();
     thumbObserver = null;
     destroyPaginationBar(container.querySelector('#wsPaginationHost'));
@@ -207,7 +241,7 @@ export function mountWorkspacePage(container, ctx) {
               </div>
               <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
             </button>
-            <div class="hud-section-body">
+            <div class="hud-section-collapse"><div class="hud-section-body">
               <div class="field-group">
                 <label class="field-label" for="wsOutputDirInput">
                   <span>Output Folder</span>
@@ -219,7 +253,7 @@ export function mountWorkspacePage(container, ctx) {
                   <button type="button" class="btn btn--sm btn--icon" id="wsOpenOutputBtn" title="Open output folder">${renderIcon('folderOpen')}</button>
                 </div>
               </div>
-            </div>
+            </div></div>
           </div>
 
           <div class="hud-section-box ${openSections.ai ? 'is-open' : ''}" data-section="ai">
@@ -230,7 +264,7 @@ export function mountWorkspacePage(container, ctx) {
               </div>
               <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
             </button>
-            <div class="hud-section-body">
+            <div class="hud-section-collapse"><div class="hud-section-body">
               <div id="wsAiBannerHost"></div>
 
               <div class="settings-two-col">
@@ -292,7 +326,7 @@ export function mountWorkspacePage(container, ctx) {
                 </div>
                 <span class="field-hint" id="wsModelStatsHint">No models loaded yet. Click refresh after setting keys.</span>
               </div>
-            </div>
+            </div></div>
           </div>
 
           <div class="hud-section-box ${openSections.prompt ? 'is-open' : ''}" data-section="prompt">
@@ -303,7 +337,7 @@ export function mountWorkspacePage(container, ctx) {
               </div>
               <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
             </button>
-            <div class="hud-section-body">
+            <div class="hud-section-collapse"><div class="hud-section-body">
               <div class="field-group">
                 <span class="field-label">Priority Preset</span>
                 <div id="wsPriorityHost"></div>
@@ -338,7 +372,7 @@ export function mountWorkspacePage(container, ctx) {
                 <label class="field-label" for="wsCustomInstrInput">AI Guidance</label>
                 <textarea class="textarea-control" id="wsCustomInstrInput" rows="2" placeholder="Optional context, style, or extra instructions for the AI..."></textarea>
               </div>
-            </div>
+            </div></div>
           </div>
 
           <div class="hud-section-box ${openSections.pipeline ? 'is-open' : ''}" data-section="pipeline">
@@ -349,7 +383,7 @@ export function mountWorkspacePage(container, ctx) {
               </div>
               <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
             </button>
-            <div class="hud-section-body">
+            <div class="hud-section-collapse"><div class="hud-section-body">
               <div class="settings-two-col">
                 <div class="field-group">
                   <span class="field-label">Workers (1-100)</span>
@@ -384,7 +418,7 @@ export function mountWorkspacePage(container, ctx) {
                 ${renderIcon('alertTriangle')}
                 <span>Destructive cleanup enabled: originals are removed only after copy, EXIF, DB, and CSV verification succeed.</span>
               </div>
-            </div>
+            </div></div>
           </div>
 
           <div class="hud-section-box ${openSections.csv ? 'is-open' : ''}" data-section="csv">
@@ -395,13 +429,13 @@ export function mountWorkspacePage(container, ctx) {
               </div>
               <span class="hud-section-chevron">${renderIcon('chevronRight')}</span>
             </button>
-            <div class="hud-section-body">
+            <div class="hud-section-collapse"><div class="hud-section-body">
               <div id="wsAutoExportSwitchHost"></div>
               <div class="field-group" id="wsQuickPlatformsWrap" ${draft.auto_export_csv === false ? 'hidden' : ''}>
                 <div class="platform-quick-grid" id="wsQuickPlatformsHost"></div>
               </div>
               <div id="wsCsvCompatNoticeHost"></div>
-            </div>
+            </div></div>
           </div>
           </div>
         </aside>
@@ -456,7 +490,7 @@ export function mountWorkspacePage(container, ctx) {
     }
     const list = Array.isArray(keysSource)
       ? keysSource.filter((k) => String(k || '').trim())
-      : parseApiKeysInput(keysSource || '');
+      : splitKeyLinesPreserveOrder(keysSource || '');
     labelEl.textContent = `API Keys (${list.length})`;
   }
 
@@ -488,6 +522,107 @@ export function mountWorkspacePage(container, ctx) {
         }
       }, delay);
     }
+  }
+
+  function syncKnownKeyLengthsFromSettings(settingsObj) {
+    const rawMap = settingsObj?.api_key_lengths_by_provider;
+    if (!rawMap || typeof rawMap !== 'object') {
+      return;
+    }
+    for (const [prov, lengths] of Object.entries(rawMap)) {
+      if (Array.isArray(lengths)) {
+        keyLengthsByProvider[prov] = lengths.map((n) => Number(n) || 0);
+      }
+    }
+  }
+  syncKnownKeyLengthsFromSettings(draft);
+
+  function getKnownKeyLengths(providerName) {
+    const direct = keyLengthsByProvider[providerName];
+    if (Array.isArray(direct)) {
+      return direct;
+    }
+    const fromDraft = draft.api_key_lengths_by_provider?.[providerName];
+    if (Array.isArray(fromDraft)) {
+      return fromDraft;
+    }
+    const fromStore = store.getState().settings?.api_key_lengths_by_provider?.[providerName];
+    return Array.isArray(fromStore) ? fromStore : [];
+  }
+
+  function buildHiddenKeyDisplayLines(providerName, rawKeys, explicitLengths = null) {
+    const keyList = Array.isArray(rawKeys)
+      ? rawKeys.map((k) => String(k || '').trim()).filter(Boolean)
+      : parseApiKeysInput(rawKeys || '');
+    const lengthHints = Array.isArray(explicitLengths)
+      ? explicitLengths
+      : getKnownKeyLengths(providerName);
+    const slots = [];
+    const lines = keyList.map((key, idx) => {
+      const canonicalMask = isBulletMaskLine(key)
+        ? (maskedKeySlotsByProvider[providerName]?.[idx]?.canonicalMask || key)
+        : key;
+      const hintLen = Number(lengthHints?.[idx] || 0);
+      const inferredLen =
+        hintLen > 0
+          ? hintLen
+          : !isMaskedKeyPlaceholder(key) && !isBulletMaskLine(key) && !key.startsWith('enc:v1:')
+            ? key.length
+            : DEFAULT_MASKED_KEY_LEN;
+      const displayLen = clampMaskedDisplayLength(inferredLen);
+      const displayLine = BULLET_MASK_CHAR.repeat(displayLen);
+      slots.push({ displayLine, canonicalMask, length: inferredLen });
+      return displayLine;
+    });
+    maskedKeySlotsByProvider[providerName] = slots;
+    return lines;
+  }
+
+  function resolveApiKeysFromInput(providerName, rawText) {
+    if (!keysMasked) {
+      const dedupedPlain = parseApiKeysInput(rawText || '');
+      keyLengthsByProvider[providerName] = dedupedPlain.map((k) => k.length);
+      return dedupedPlain;
+    }
+    const rawLines = splitKeyLinesPreserveOrder(rawText || '');
+    const slots = maskedKeySlotsByProvider[providerName] || [];
+    const usedSlots = new Set();
+    const seenResolved = new Set();
+    const resolved = [];
+    const nextLengths = [];
+    for (let idx = 0; idx < rawLines.length; idx += 1) {
+      const line = rawLines[idx];
+      let mappedKey = line;
+      let mappedLen = line.length;
+      if (isBulletMaskLine(line)) {
+        if (idx < slots.length && !usedSlots.has(idx) && slots[idx].displayLine === line) {
+          usedSlots.add(idx);
+          mappedKey = slots[idx].canonicalMask;
+          mappedLen = slots[idx].length;
+        } else {
+          const matchIdx = slots.findIndex(
+            (slot, slotIdx) => !usedSlots.has(slotIdx) && slot.displayLine === line
+          );
+          if (matchIdx >= 0) {
+            usedSlots.add(matchIdx);
+            mappedKey = slots[matchIdx].canonicalMask;
+            mappedLen = slots[matchIdx].length;
+          }
+        }
+      } else if (isMaskedKeyPlaceholder(line)) {
+        mappedLen = getKnownKeyLengths(providerName)[idx] || DEFAULT_MASKED_KEY_LEN;
+      }
+      // Preserve distinct masked placeholders (including multiple '****' short keys), dedupe duplicate plaintext pastes
+      if (mappedKey === '****' || !seenResolved.has(mappedKey)) {
+        if (mappedKey !== '****') {
+          seenResolved.add(mappedKey);
+        }
+        resolved.push(mappedKey);
+        nextLengths.push(mappedLen);
+      }
+    }
+    keyLengthsByProvider[providerName] = nextLengths;
+    return resolved;
   }
 
   function applyKeyMaskStyle() {
@@ -523,6 +658,7 @@ export function mountWorkspacePage(container, ctx) {
           keysMasked = false;
           revealedProvider = targetProvider;
           revealedDirty = false;
+          keyLengthsByProvider[targetProvider] = revealedKeys.map((k) => k.length);
           draft.api_keys_by_provider = {
             ...(draft.api_keys_by_provider || {}),
             [targetProvider]: [...revealedKeys]
@@ -563,6 +699,8 @@ export function mountWorkspacePage(container, ctx) {
         }
       }
       const currentKeys = parseApiKeysInput(apiKeysInput?.value || '');
+      const exactLengths = currentKeys.map((k) => k.length);
+      keyLengthsByProvider[targetProvider] = exactLengths;
       const storedKeys = store.getState().settings?.api_keys_by_provider?.[targetProvider];
       const nextMasked =
         !revealedDirty &&
@@ -574,8 +712,9 @@ export function mountWorkspacePage(container, ctx) {
         ...(draft.api_keys_by_provider || {}),
         [targetProvider]: nextMasked
       };
+      const hiddenLines = buildHiddenKeyDisplayLines(targetProvider, nextMasked, exactLengths);
       if (apiKeysInput) {
-        apiKeysInput.value = nextMasked.join('\n');
+        apiKeysInput.value = hiddenLines.join('\n');
       }
       updateApiKeysLabel(nextMasked);
       revealedProvider = '';
@@ -618,7 +757,7 @@ export function mountWorkspacePage(container, ctx) {
     if (!activeProvider) {
       return;
     }
-    const parsedKeys = parseApiKeysInput(apiKeysInput?.value || '');
+    const parsedKeys = resolveApiKeysFromInput(activeProvider, apiKeysInput?.value || '');
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: parsedKeys
@@ -648,6 +787,7 @@ export function mountWorkspacePage(container, ctx) {
       flushActiveProviderIntoDraft();
       const flushedKeys = [...(draft.api_keys_by_provider?.[prevProvider] || [])];
       if (wasRevealed) {
+        keyLengthsByProvider[prevProvider] = flushedKeys.map((k) => k.length);
         const storedKeys = store.getState().settings?.api_keys_by_provider?.[prevProvider];
         const maskedPrev =
           !wasDirty && Array.isArray(storedKeys) && storedKeys.length === flushedKeys.length
@@ -1011,9 +1151,16 @@ export function mountWorkspacePage(container, ctx) {
     if (apiKeysInput) {
       const keepRevealed = !keysMasked && revealedProvider === providerName;
       if (document.activeElement !== apiKeysInput && !keepRevealed) {
-        apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
+        if (keysMasked) {
+          const hiddenLines = buildHiddenKeyDisplayLines(providerName, keys);
+          apiKeysInput.value = hiddenLines.join('\n');
+        } else {
+          apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
+        }
       }
-      const activeKeysList = parseApiKeysInput(apiKeysInput.value);
+      const activeKeysList = keepRevealed
+        ? parseApiKeysInput(apiKeysInput.value)
+        : resolveApiKeysFromInput(providerName, apiKeysInput.value);
       if (keepRevealed) {
         draft.api_keys_by_provider = {
           ...(draft.api_keys_by_provider || {}),
@@ -1165,6 +1312,7 @@ export function mountWorkspacePage(container, ctx) {
 
   function hydrateInspectorFromSettings(nextSettings) {
     draft = cloneSettings(nextSettings);
+    syncKnownKeyLengthsFromSettings(draft);
     activeProvider = draft.provider || 'Gemini';
     providerSelect.setItems(buildProviderOptions(), true);
     providerSelect.setValue(activeProvider, true);
@@ -2025,6 +2173,8 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
     lastFooterRenderKey = footerPhaseKey;
+    stopDonationTicker?.();
+    stopDonationTicker = null;
 
     if (isStopping) {
       actionsHost.innerHTML = `
@@ -2043,10 +2193,15 @@ export function mountWorkspacePage(container, ctx) {
 
     if (isRunning) {
       actionsHost.innerHTML = `
+        <button type="button" class="btn btn--sm btn--donation" id="wsDonationBtn"></button>
         <button type="button" class="btn btn--warning btn--sm" id="wsStopBtn">
           ${renderIcon('square')}<span>Stop</span>
         </button>
       `;
+      const donationBtn = actionsHost.querySelector('#wsDonationBtn');
+      if (donationBtn) {
+        stopDonationTicker = mountRotatingDonationButton(donationBtn, { intervalMs: 3500 });
+      }
       actionsHost.querySelector('#wsStopBtn')?.addEventListener('click', () => {
         void handleStopJob('graceful');
       });
@@ -2450,7 +2605,7 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     const targetProvider = activeProvider;
-    const parsedCurrent = parseApiKeysInput(apiKeysInput?.value || '');
+    const parsedCurrent = resolveApiKeysFromInput(targetProvider, apiKeysInput?.value || '');
     let baseKeys =
       parsedCurrent.length > 0
         ? parsedCurrent
@@ -2478,16 +2633,28 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
 
-    const displayKeys =
-      keysMasked && hadMaskedPlaceholders
-        ? survivingKeys.map(maskKeyForDisplay)
-        : survivingKeys;
+    const survivingLengths = survivingKeys.map((k, idx) =>
+      !isMaskedKeyPlaceholder(k) && !isBulletMaskLine(k)
+        ? k.length
+        : (getKnownKeyLengths(targetProvider)[idx] || DEFAULT_MASKED_KEY_LEN)
+    );
+    keyLengthsByProvider[targetProvider] = survivingLengths;
+
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [targetProvider]: [...survivingKeys]
     };
     if (apiKeysInput) {
-      apiKeysInput.value = displayKeys.join('\n');
+      if (keysMasked) {
+        const hiddenLines = buildHiddenKeyDisplayLines(
+          targetProvider,
+          survivingKeys.map(maskKeyForDisplay),
+          survivingLengths
+        );
+        apiKeysInput.value = hiddenLines.join('\n');
+      } else {
+        apiKeysInput.value = survivingKeys.join('\n');
+      }
     }
     updateApiKeysLabel(survivingKeys);
     if (!keysMasked && revealedProvider === targetProvider) {
@@ -2525,7 +2692,7 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   apiKeysInput?.addEventListener('input', () => {
-    const parsed = parseApiKeysInput(apiKeysInput.value);
+    const parsed = resolveApiKeysFromInput(activeProvider, apiKeysInput.value);
     if (!keysMasked) {
       revealedProvider = activeProvider;
       revealedDirty = true;
@@ -2550,6 +2717,8 @@ export function mountWorkspacePage(container, ctx) {
     if (apiKeysInput) {
       apiKeysInput.value = '';
     }
+    maskedKeySlotsByProvider[activeProvider] = [];
+    keyLengthsByProvider[activeProvider] = [];
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: []
@@ -2576,12 +2745,16 @@ export function mountWorkspacePage(container, ctx) {
       return;
     }
     const parsed = parseApiKeysInput(content);
+    const importedLengths = parsed.map((k) => k.length);
+    keyLengthsByProvider[activeProvider] = importedLengths;
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: parsed
     };
     if (apiKeysInput) {
-      apiKeysInput.value = parsed.join('\n');
+      apiKeysInput.value = keysMasked
+        ? buildHiddenKeyDisplayLines(activeProvider, parsed, importedLengths).join('\n')
+        : parsed.join('\n');
     }
     if (!keysMasked) {
       revealedProvider = activeProvider;
@@ -2839,6 +3012,42 @@ export function mountWorkspacePage(container, ctx) {
     renderCsvCompatNotice(state);
     renderQueueStage(state);
     renderFooter(state);
+
+    const finishedEvt = state.lastJobFinished;
+    if (finishedEvt?.job_id) {
+      const termStatus = String(finishedEvt.status || '').toLowerCase();
+      const popupKey = `${finishedEvt.job_id}:${finishedEvt.finished_at || finishedEvt.timestamp || termStatus}`;
+      if (
+        ['completed', 'partial_failed', 'failed', 'stopped', 'cancelled'].includes(termStatus) &&
+        !store.hasSeenFinishedPopup?.(popupKey)
+      ) {
+        store.markFinishedPopupSeen?.(popupKey);
+        playCompletionSound(termStatus === 'completed' ? 'success' : 'neutral');
+        const jobSummary =
+          (state.activeJob?.id === finishedEvt.job_id ? state.activeJob : null) ||
+          (state.jobs || []).find((j) => Number(j.id) === Number(finishedEvt.job_id)) ||
+          finishedEvt;
+        openJobFinishedModal({
+          job: {
+            ...jobSummary,
+            id: finishedEvt.job_id,
+            status: termStatus,
+            completed_items: finishedEvt.completed_items ?? jobSummary?.completed_items ?? 0,
+            failed_items: finishedEvt.failed_items ?? jobSummary?.failed_items ?? 0,
+            skipped_items: finishedEvt.skipped_items ?? jobSummary?.skipped_items ?? 0,
+            cancelled_items: finishedEvt.cancelled_items ?? jobSummary?.cancelled_items ?? 0
+          },
+          csvExport: state.lastCsvExport,
+          onViewResults: () => {
+            store.patchResults({
+              selectedJobId: Number(finishedEvt.job_id),
+              activeTab: 'gallery'
+            });
+            router.navigate('results');
+          }
+        });
+      }
+    }
   }
 
   hydrateInspectorFromSettings(draft);

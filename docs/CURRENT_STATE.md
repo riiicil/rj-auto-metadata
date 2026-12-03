@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-03*  
 *Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.40` Complete — 6-Provider Registry w/ Aivene & KoboiLLM Endpoint, `api_key_lengths_by_provider`, Single-Page Settings & Icon-Only Installed Check; Next: `Sub-Phase 5.41`)*
+*Current Milestone: Phase 5 In Progress (`Sub-Phase 5.41` Complete — Synced Results/Logs Jobs w/ Inline Delete, Full-Length Hidden Key Bullets, Completion Popups + SFX, Donation CTA & UI Motion; Next: `Sub-Phase 5.42`)*
 
 ---
 
@@ -13,7 +13,7 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.40` `[COMPLETE]`, `5.41`-`5.42` `[PLANNED]`)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[IN_PROGRESS]` (`5.1`-`5.41` `[COMPLETE]`, `5.42` `[PLANNED]`)
 - **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
 
 ---
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.40` `[COMPLETE]`, `5.41`-`5.42` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) |
+| `task/electron-vanilla-ui` | Active (`5.1`-`5.41` `[COMPLETE]`, `5.42` `[PLANNED]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -159,14 +159,20 @@
   - Expanded Addendum 10 regression suites across `tests/frontend/ui_contracts_and_lint.test.mjs` (zero user-facing `"SQLite"` copy, dynamic SemVer shell, centered toasts, sidebar `#resVideoCsvNote`, `CANONICAL_THUMB_SIZE = 560`, `dirtyFields`, Vecteezy 7 formats + `.psd`), `tests/frontend/state_and_bridge.test.mjs` (`ApiBridge.getLogs`/`getJobLogs`, `AppStore.mergeLogs` chronological dedup, `ThumbnailLoader` `560px` default), and `tests/backend/integration/test_phase5_studio_api.py` (`.psd` `/inspect-sources` + Vecteezy export + single-item `vecteezy_license` PATCH leaving `adobe_stock` and `shutterstock` clean).
   - Synchronized `DESIGN.md` and `docs/{ARCHITECTURE,ROADMAP,CURRENT_STATE,HANDOFF,agent-logs/2026-12-02}.md` (`Phase 5` `[COMPLETE]`, `Phase TBD` `[DEFERRED]`).
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, Electron `tsc` + build, `49` frontend `node --test`, `169` backend `pytest`, Ruff clean), ran `.\scripts\build.ps1 -Clean` cleanly (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-dev.0-x64.exe`, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via isolated Chromium CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` console/runtime/CSP errors).
-- **Sub-Phase 5.40 *(this commit)***:
+- **Sub-Phase 5.40 (`29d879e`)**:
   - Updated `backend/app/core/provider_presets.py` to 6 canonical presets (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM` `https://api.koboillm.com/v1`, `Aivene` `https://api.aivene.com/v1`, `Custom`), removing `Groq`/`Mistral`/`Blackbox`/`iLabs`, and added `REMOVED_LEGACY_PROVIDERS` + `normalize_legacy_provider()` wired through `backend/app/api/settings.py` and `backend/app/services/pipeline_service.py` so legacy persisted records fall back cleanly to `Gemini` (or `Custom` when `custom_base_url` is set).
   - Added `compute_api_key_lengths_by_provider()` in `backend/app/core/security.py` and exposed non-sensitive `api_key_lengths_by_provider` alongside masked `api_keys_by_provider` on `GET`/`PUT /api/settings` (silently ignoring it if echoed back on `PUT`).
   - Consolidated `frontend/pages/settings.js` into a single scrollable page (`Vision Media Prep & Global Defaults`, `External CLI Dependencies`, `App Data & Diagnostic Logs`), removed the top tab bar and `Workspace Studio & Migration` section, updated ExifTool purpose copy to include `PSD`, and replaced the installed Action text button with a clean check-only icon (`title="Installed"`, `aria-label="Installed"`) styled in `frontend/styles/components.css`.
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, Electron `tsc` + build, `49` frontend `node --test`, `170` backend `pytest`, Ruff clean) and live isolated Electron + FastAPI CDP smoke (`[CDP_SMOKE_540_OK]`, `0` console/runtime/CSP errors).
+- **Sub-Phase 5.41 *(this commit)***:
+  - Synchronized `results.selectedJobId` and `logsUi.jobId` inside `frontend/state.js` (`patchResults`, `patchLogsUi`, `removeJobLogs`, `hasSeenFinishedPopup`/`markFinishedPopupSeen`), removed `'All Jobs'` from `frontend/pages/logs.js` (auto-selecting latest job or clean `'No jobs yet'` empty state), and added inline hover trash job deletion inside `#logsJobSelectHost` synced across Logs, Results, and Workspace.
+  - Added `frontend/services/sound.js` (offline Web Audio API completion chime), `frontend/components/donation.js` (`https://s.id/rjsupport` + 5 rotating inline Lucide SVG variants using new `coffee`/`coins`/`heart`/`pizza` icons in `frontend/components/icons.js`), and compact 2-button dismissible `openJobFinishedModal()` & `openExportCompleteModal()` in `frontend/components/dialog_modal.js` (zero `Close`/`Done` buttons).
+  - Updated `frontend/pages/workspace.js` with full-length hidden API key bullet display (`buildHiddenKeyDisplayLines`/`resolveApiKeysFromInput` preserving 1:1 backend masked-placeholder save round-trip without deduplicating distinct identical-length keys), rotating donation CTA (`#wsDonationBtn`) beside `Stop` swapping into `Force Stop` during `Stopping`, and once-per-finish `Job Finished` popup + chime; wired `openExportCompleteModal()` into `frontend/pages/results.js` `runCsvExport()`.
+  - Added restrained `120ms-180ms` Raycast-style motion (`--ease-out-expo`, `--motion-fast`, `--motion-base`, modal/backdrop fade-scale, direction-aware popover/dropdown slides, `.hud-section-collapse` `grid-template-rows` accordions with unclipped `:has(.custom-select.is-open)` overflow, conditional panel reveals, toast entrance, switch thumb & button press feedback) with `@media (prefers-reduced-motion: reduce)` guards across `frontend/styles/{tokens,components,pages}.css`.
+  - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `49` frontend `node --test`, `170` backend `pytest`, Ruff & Electron `tsc` clean) and live isolated Electron + FastAPI CDP smoke (`[CDP_SMOKE_541_OK]`, `0` console/runtime/CSP errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 5.41** (`feat(ui): sync Logs/Results jobs, add popups, donation CTA, and motion`): remove `'All Jobs'` and synchronize Results/Logs selected job dropdown with inline delete, render full-length hidden API key bullets with 1:1 placeholder save mapping, implement Workspace rotating donation CTA + `Stop` -> `Force Stop` swap + 2-button Workspace `Job Finished` (+ Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
+- Execute **Sub-Phase 5.42** (`test(ui): expand Addendum 11 suites and verify dev and dist builds`): expand backend & frontend Addendum 11 test suites, synchronize `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, run `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke check.

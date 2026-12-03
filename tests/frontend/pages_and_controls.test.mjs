@@ -282,31 +282,37 @@ test('mountWorkspacePage supports multi-source staging, List/Grid thumbnails, AI
     assert.equal(doc.getElementById('wsPreviewShowGalleryBtn').disabled, true);
     doc.getElementById('wsPreviewCloseBtn').click();
 
-    // Custom -> Gemini -> Custom retains URL & keys and triggers debounced autosave
+    // Custom -> Gemini -> Custom retains URL & keys (rendered as full-length hidden bullets matching 'key-custom-1' length 12) and triggers debounced autosave
     const geminiOpt = doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]');
     geminiOpt.click();
     assert.equal(doc.getElementById('wsCustomUrlInput').disabled, true);
     doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
     assert.equal(doc.getElementById('wsCustomUrlInput').value, 'http://127.0.0.1:11434/v1');
-    assert.equal(doc.getElementById('wsApiKeysInput').value, 'key-custom-1');
+    assert.equal(doc.getElementById('wsApiKeysInput').value, '\u2022'.repeat('key-custom-1'.length));
 
     await ctx.autosave.flush();
     assert.ok(ctx.savedPatches.length >= 1);
 
-    // State machine: Running (Stop) -> Stopping (Stopping + Force Stop) -> Completed (Clear + Reset) -> Gallery link
+    // State machine: Running (Donation CTA + Stop) -> Stopping (Stopping + Force Stop) -> Completed (Clear + Reset + Job Finished Popup) -> Gallery link
     ctx.store.setActiveJob(
       { id: 1, status: 'running', source_paths: ['C:\\In\\logo.svg'], completed_items: 0, total_items: 2 },
       [{ id: 11, job_id: 1, filename: 'logo.svg', media_type: 'vector', status: 'running', output_path: 'C:\\Out\\logo.svg' }]
     );
+    assert.ok(doc.getElementById('wsDonationBtn'));
     assert.ok(doc.getElementById('wsStopBtn'));
     assert.ok(doc.querySelector('#wsQueueHost .row-border-glow'));
 
     ctx.store.applyWsEvent({ type: 'job_stopping', job_id: 1 });
+    assert.equal(doc.getElementById('wsDonationBtn'), null);
     assert.ok(doc.getElementById('wsStoppingBtn'));
     assert.ok(doc.getElementById('wsForceStopBtn'));
 
     ctx.store.applyWsEvent({ type: 'job_finished', job_id: 1, status: 'completed', completed_items: 2 });
     await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.ok(doc.getElementById('dialogDonationBtn'));
+    assert.ok(doc.getElementById('dialogViewResultsBtn'));
+    doc.getElementById('dialogCloseBtn').click();
     ctx.store.applyWsEvent({ type: 'item_update', job_id: 1, item_id: 11, status: 'completed', title: 'Minimal Teal Badge' });
     assert.ok(doc.getElementById('wsClearBtn'));
     assert.ok(doc.getElementById('wsResetBtn'));
@@ -962,8 +968,11 @@ test('mountLogsPage filters entries, copies to clipboard, clears, and opens logs
         }
       }
     });
-    ctx.store.appendLog({ job_id: 1, level: 'INFO', timestamp: '2026-11-29T12:00:00Z', message: 'Info line' });
-    ctx.store.appendLog({ job_id: 1, level: 'ERROR', timestamp: '2026-11-29T12:00:01Z', message: 'Error line' });
+    ctx.store.patch({
+      jobs: [{ id: 1, job_uid: 'job-1', status: 'completed', output_dir: 'C:\\Out\\Job1', total_items: 2, completed_items: 2 }]
+    });
+    ctx.store.appendLog({ job_id: 'job-1', db_job_id: 1, level: 'INFO', timestamp: '2026-11-29T12:00:00Z', message: 'Info line' });
+    ctx.store.appendLog({ job_id: 'job-1', db_job_id: 1, level: 'ERROR', timestamp: '2026-11-29T12:00:01Z', message: 'Error line' });
 
     const unmount = mountLogsPage(dom.document.getElementById('appViewRoot'), ctx);
     const doc = dom.document;
@@ -1536,9 +1545,9 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     assert.equal(keysInput.getAttribute('spellcheck'), 'false');
     assert.equal(keysInput.getAttribute('autocomplete'), 'off');
     assert.equal(keysInput.getAttribute('autocapitalize'), 'off');
-    assert.equal(keysInput.value, 'AIza...1111\nAIza...2222\nAIza...3333');
+    assert.equal(keysInput.value, `${'\u2022'.repeat(36)}\n${'\u2022'.repeat(36)}\n${'\u2022'.repeat(36)}`);
 
-    // 3. True API key reveal on Eye toggle + re-mask on hide and provider switch
+    // 3. True API key reveal on Eye toggle + full-length re-mask on hide and provider switch
     doc.getElementById('wsToggleKeysMaskBtn').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(revealCalls, ['Gemini']);
@@ -1547,7 +1556,10 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
 
     doc.getElementById('wsToggleKeysMaskBtn').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(keysInput.value, 'AIza...1111\nAIza...2222\nAIza...3333');
+    assert.equal(
+      keysInput.value,
+      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealInvalid2222'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
+    );
     assert.equal(keysInput.style.webkitTextSecurity, 'disc');
 
     doc.getElementById('wsToggleKeysMaskBtn').click();
@@ -1556,10 +1568,13 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(keysInput.style.webkitTextSecurity, 'disc');
-    assert.equal(keysInput.value, 'sk-c...9999');
+    assert.equal(keysInput.value, '\u2022'.repeat(36));
     doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]').click();
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal(keysInput.value, 'AIza...1111\nAIza...2222\nAIza...3333');
+    assert.equal(
+      keysInput.value,
+      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealInvalid2222'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
+    );
 
     // 4. Compact Verify summary bar + invalid-first Details + Remove Invalid + dismiss
     doc.getElementById('wsVerifyKeysBtn').click();
@@ -1578,7 +1593,10 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.getElementById('wsRemoveInvalidKeysBtn').click();
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
-    assert.equal(keysInput.value, 'AIza...1111\nAIza...3333');
+    assert.equal(
+      keysInput.value,
+      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
+    );
     assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('2 valid'));
     assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('0 invalid'));
     doc.getElementById('wsDismissVerifyBtn').click();
@@ -2374,6 +2392,9 @@ test('mountLogsPage enforces Addendum 6 footer cleanup, centered empty state, le
   const dom = installDomGlobals();
   try {
     const ctx = createMockCtx(dom);
+    ctx.store.patch({
+      jobs: [{ id: 2, job_uid: 'uid-2', status: 'completed', output_dir: 'C:\\Out\\Job2', total_items: 4, completed_items: 4 }]
+    });
     const unmount = mountLogsPage(dom.document.getElementById('appViewRoot'), ctx);
     const doc = dom.document;
 
@@ -2686,9 +2707,12 @@ test('openItemDetailModal and mountLogsPage cover exif_timeout retry, platform d
 
     // 3. Logs WARN/CRITICAL aliases and search empty state centering
     const ctx = createMockCtx(dom);
+    ctx.store.patch({
+      jobs: [{ id: 3, job_uid: 'job-3', status: 'completed', output_dir: 'C:\\Out\\Job3', total_items: 2, completed_items: 2 }]
+    });
     const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
-    ctx.store.appendLog({ job_id: 3, level: 'WARN', timestamp: '2026-11-30T07:00:01Z', message: 'Low disk space' });
-    ctx.store.appendLog({ job_id: 3, level: 'CRITICAL', timestamp: '2026-11-30T07:00:02Z', message: 'Fatal backend crash' });
+    ctx.store.appendLog({ job_id: 'job-3', db_job_id: 3, level: 'WARN', timestamp: '2026-11-30T07:00:01Z', message: 'Low disk space' });
+    ctx.store.appendLog({ job_id: 'job-3', db_job_id: 3, level: 'CRITICAL', timestamp: '2026-11-30T07:00:02Z', message: 'Fatal backend crash' });
 
     const viewport = doc.getElementById('logsViewport');
     doc.querySelector('#logsLevelSegmented [data-value="WARNING"]').click();
@@ -2829,17 +2853,20 @@ test('Addendum 7 Sub-Phase 5.24: Workspace pagination, 1-100 workers, neutral CT
 
     const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), logsCtx);
     const vp = doc.getElementById('logsViewport');
-    assert.equal(vp.querySelectorAll('.log-line').length, 2);
+    // Without 'All Jobs', Logs defaults to latest job (#2)
+    assert.equal(vp.querySelectorAll('.log-line').length, 1);
     assert.equal(vp.querySelector('.log-line-level'), null);
     assert.equal(vp.querySelector('.log-line-job'), null);
-
-    const jobOpt2 = doc.querySelector('#logsJobSelectHost [data-value="2"]');
-    assert.ok(jobOpt2);
-    jobOpt2.click();
-    assert.equal(vp.querySelectorAll('.log-line').length, 1);
     assert.ok(vp.textContent.includes('[2026-12-01 10:00:05.456]'));
     assert.ok(vp.textContent.includes('Second job completed clean'));
     assert.equal(vp.textContent.includes('First job starting'), false);
+
+    const jobOpt1 = doc.querySelector('#logsJobSelectHost [data-value="1"]');
+    assert.ok(jobOpt1);
+    jobOpt1.click();
+    assert.equal(vp.querySelectorAll('.log-line').length, 1);
+    assert.ok(vp.textContent.includes('First job starting'));
+    assert.equal(vp.textContent.includes('Second job completed clean'), false);
 
     unmountLogs();
     logsCtx.autosave.dispose();
@@ -4156,8 +4183,18 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
 
     const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
     await new Promise((r) => setTimeout(r, 25));
-    assert.deepEqual(logApiCalls[0], { limit: 500 });
-    assert.equal(store.getState().logs.length, 2);
+    // Without 'All Jobs', Logs auto-selects latest job (#11) and fetches /api/logs?job_id=11&limit=500
+    assert.deepEqual(logApiCalls[0], { job_id: 11, limit: 500 });
+    assert.equal(store.getState().logs.length, 1);
+    assert.equal(doc.querySelectorAll('.log-line').length, 1);
+
+    // Switching job selector to #10 fetches /api/logs?job_id=10&limit=500 and syncs Results selectedJobId
+    doc.querySelector('#logsJobSelectHost [data-value="10"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(logApiCalls[1], { job_id: 10, limit: 500 });
+    assert.equal(store.getState().results.selectedJobId, 10);
+    assert.equal(store.getState().logs.length, 3);
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
 
     // Duplicate WS log event matching DB timestamp+level+message+db_job_id must not duplicate
     store.applyWsEvent({
@@ -4168,14 +4205,7 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
       db_job_id: 10,
       message: 'Completed item hero.jpg'
     });
-    assert.equal(store.getState().logs.length, 2);
-
-    // Switching job selector fetches /api/logs?job_id=11&limit=500
-    doc.querySelector('#logsJobSelectHost [data-value="11"]').click();
-    await new Promise((r) => setTimeout(r, 25));
-    assert.deepEqual(logApiCalls[1], { job_id: 11, limit: 500 });
     assert.equal(store.getState().logs.length, 3);
-    assert.equal(doc.querySelectorAll('.log-line').length, 1);
 
     // Filtered-out level shows updated empty text
     doc.querySelector('#logsLevelHost [data-value="ERROR"]').click();

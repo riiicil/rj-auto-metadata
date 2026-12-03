@@ -154,7 +154,7 @@ function createInitialState(persisted = null) {
       focusItemId: null
     },
     logsUi: {
-      jobId: 'all',
+      jobId: null,
       level: 'ALL',
       search: '',
       autoScroll: true
@@ -173,6 +173,17 @@ export class AppStore {
     this._storageKey = options.storageKey || UI_SESSION_STORAGE_KEY;
     this._state = createInitialState(readPersistedSession(this._storage, this._storageKey));
     this._listeners = new Set();
+    this._seenFinishedPopupKeys = new Set();
+  }
+
+  hasSeenFinishedPopup(key) {
+    return Boolean(key) && this._seenFinishedPopupKeys.has(String(key));
+  }
+
+  markFinishedPopupSeen(key) {
+    if (key) {
+      this._seenFinishedPopupKeys.add(String(key));
+    }
   }
 
   _persistSession() {
@@ -262,20 +273,64 @@ export class AppStore {
   }
 
   patchResults(partial) {
+    const nextResults = { ...this._state.results, ...partial };
+    let nextLogsUi = this._state.logsUi;
+    if (partial && Object.prototype.hasOwnProperty.call(partial, 'selectedJobId')) {
+      const syncedId = sanitizePositiveId(partial.selectedJobId);
+      nextResults.selectedJobId = syncedId;
+      nextLogsUi = { ...nextLogsUi, jobId: syncedId };
+    }
     this._state = {
       ...this._state,
-      results: { ...this._state.results, ...partial }
+      results: nextResults,
+      logsUi: nextLogsUi
     };
     this._persistSession();
     this._notify();
   }
 
   patchLogsUi(partial) {
+    const nextLogsUi = { ...this._state.logsUi, ...partial };
+    let nextResults = this._state.results;
+    let shouldPersist = false;
+    if (partial && Object.prototype.hasOwnProperty.call(partial, 'jobId')) {
+      const syncedId = sanitizePositiveId(partial.jobId);
+      nextLogsUi.jobId = syncedId;
+      if (nextResults.selectedJobId !== syncedId) {
+        nextResults = { ...nextResults, selectedJobId: syncedId };
+        shouldPersist = true;
+      }
+    }
     this._state = {
       ...this._state,
-      logsUi: { ...this._state.logsUi, ...partial }
+      logsUi: nextLogsUi,
+      results: nextResults
     };
+    if (shouldPersist) {
+      this._persistSession();
+    }
     this._notify();
+  }
+
+  removeJobLogs(jobId, jobUid = '') {
+    const targetId = sanitizePositiveId(jobId);
+    const targetUid = String(jobUid || '').trim();
+    if (targetId === null && !targetUid) {
+      return;
+    }
+    const filtered = (this._state.logs || []).filter((entry) => {
+      if (targetId !== null && entry?.db_job_id != null && Number(entry.db_job_id) === targetId) {
+        return false;
+      }
+      if (targetUid && String(entry?.job_id || '').trim() === targetUid) {
+        return false;
+      }
+      return true;
+    });
+    if (filtered.length !== (this._state.logs || []).length) {
+      this._state = { ...this._state, logs: filtered };
+      this._notify();
+    }
   }
 
   setSettings(nextSettings) {
@@ -740,7 +795,13 @@ export class AppStore {
         lastJobFinished: {
           job_id: finishedJobId,
           status: evt.status ?? nextActive?.status ?? '',
-          timestamp: evt.timestamp || ''
+          timestamp: evt.timestamp || '',
+          finished_at: evt.finished_at || evt.timestamp || '',
+          total_items: evt.total_items ?? nextActive?.total_items ?? 0,
+          completed_items: evt.completed_items ?? nextActive?.completed_items ?? 0,
+          failed_items: evt.failed_items ?? nextActive?.failed_items ?? 0,
+          skipped_items: evt.skipped_items ?? nextActive?.skipped_items ?? 0,
+          cancelled_items: evt.cancelled_items ?? nextActive?.cancelled_items ?? 0
         }
       };
       this._notify();

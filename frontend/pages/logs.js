@@ -1,7 +1,9 @@
 import { renderIcon } from '../components/icons.js';
 import { escapeHtml, mountSegmentedControl, mountSwitch } from '../components/custom_controls.js';
 import { CustomSelect } from '../components/custom_select.js';
+import { openConfirmDialog } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
+import { isActiveJobStatus } from '../services/validators.js';
 
 function formatLogTimestamp(rawTimestamp) {
   const raw = String(rawTimestamp || '').trim();
@@ -23,28 +25,57 @@ export function formatUiLogMessage(rawMessage) {
   return stripped || raw;
 }
 
+function normalizeJobId(raw) {
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function isJobExecuting(job) {
+  return Boolean(job && isActiveJobStatus(job.status));
+}
+
 /**
- * Live session log stream view (#/logs) isolated from Workspace.
+ * Live & persisted session log stream view (#/logs) synced with Results job selection.
  */
 export function mountLogsPage(container, ctx) {
   const { store, api } = ctx;
   const cleanupFns = [];
 
   const initial = store.getState();
-  let jobFilter = initial.logsUi?.jobId || 'all';
   let levelFilter = initial.logsUi?.level || 'ALL';
   let searchFilter = initial.logsUi?.search || '';
   let autoScroll = initial.logsUi?.autoScroll !== false;
   let lastRenderSignature = '';
   let lastJobOptionsSignature = '';
+  let lastHydratedJobId = null;
   let disposed = false;
   let hydrateSeq = 0;
+
+  function resolveEffectiveJobId(state) {
+    const jobList = Array.isArray(state.jobs) ? state.jobs : [];
+    const sortedJobs = [...jobList]
+      .filter((job) => job && normalizeJobId(job.id) !== null)
+      .sort((a, b) => Number(b.id) - Number(a.id));
+    if (sortedJobs.length === 0) {
+      return null;
+    }
+    const candidate =
+      normalizeJobId(state.logsUi?.jobId) ??
+      normalizeJobId(state.results?.selectedJobId) ??
+      normalizeJobId(state.activeJob?.id);
+    if (candidate !== null && sortedJobs.some((j) => Number(j.id) === candidate)) {
+      return candidate;
+    }
+    return Number(sortedJobs[0].id);
+  }
+
+  let selectedJobId = resolveEffectiveJobId(initial);
 
   container.innerHTML = `
     <div class="page-shell">
       <div class="studio-toolbar studio-toolbar--wrap">
         <div class="studio-toolbar-group" style="flex-wrap:wrap;">
-          <div id="logsJobSelectHost" style="width:220px;"></div>
+          <div id="logsJobSelectHost" style="width:240px;"></div>
           <div id="logsLevelHost" style="width:280px;"></div>
           <div class="rc-search-wrap" style="width:240px;">
             ${renderIcon('search')}
@@ -91,64 +122,49 @@ export function mountLogsPage(container, ctx) {
   }
 
   function buildJobSelectOptions(state) {
-    const byId = new Map();
     const jobList = Array.isArray(state.jobs) ? state.jobs : [];
-    for (const job of jobList) {
-      if (job && job.id != null) {
-        byId.set(String(job.id), {
-          id: Number(job.id),
-          label: formatJobOptionLabel(job)
-        });
-      }
-    }
-    const logs = Array.isArray(state.logs) ? state.logs : [];
-    for (const entry of logs) {
-      if (entry?.db_job_id != null && !byId.has(String(entry.db_job_id))) {
-        byId.set(String(entry.db_job_id), {
-          id: Number(entry.db_job_id),
-          label: `#${entry.db_job_id} · ${String(entry.job_id || `Job #${entry.db_job_id}`).trim()}`
-        });
-      }
-    }
+    const sorted = [...jobList]
+      .filter((job) => job && normalizeJobId(job.id) !== null)
+      .sort((a, b) => Number(b.id) - Number(a.id));
 
-    const sorted = Array.from(byId.values()).sort((a, b) => b.id - a.id);
-    const items = [{ value: 'all', label: 'All Jobs' }];
-    for (const row of sorted) {
-      items.push({
-        value: String(row.id),
-        label: row.label
-      });
-    }
-    return items;
+    return sorted.map((job) => ({
+      value: String(job.id),
+      label: formatJobOptionLabel(job),
+      actionIcon: renderIcon('trash'),
+      actionTitle: 'Delete job',
+      actionDisabled: isJobExecuting(job)
+    }));
   }
 
-  function resolveJobUidForFilter(state, selectedVal) {
-    const clean = String(selectedVal || 'all');
-    if (!clean || clean === 'all') {
+  function resolveJobUidForFilter(state, targetId) {
+    if (targetId === null) {
       return '';
     }
-    const numId = Number(clean);
-    const matchedJob = (state.jobs || []).find((j) => Number(j?.id) === numId);
+    const matchedJob = (state.jobs || []).find((j) => Number(j?.id) === Number(targetId));
     return String(matchedJob?.job_uid || '');
   }
 
-  function getFilteredLogs(state) {
+  function getJobScopedLogs(state, targetId) {
     const allLogs = state.logs || [];
-    const q = searchFilter.trim().toLowerCase();
-    const targetJobId = String(jobFilter || 'all');
-    const targetJobUid = resolveJobUidForFilter(state, targetJobId);
-
+    if (targetId === null) {
+      return [];
+    }
+    const targetStr = String(targetId);
+    const targetJobUid = resolveJobUidForFilter(state, targetId);
     return allLogs.filter((entry) => {
-      if (targetJobId !== 'all') {
-        const entryDbId = entry?.db_job_id != null ? String(entry.db_job_id) : '';
-        const entryUid = String(entry?.job_id || '');
-        const matchesDb = entryDbId !== '' && entryDbId === targetJobId;
-        const matchesUid = targetJobUid !== '' && entryUid === targetJobUid;
-        if (!matchesDb && !matchesUid) {
-          return false;
-        }
-      }
+      const entryDbId = entry?.db_job_id != null ? String(entry.db_job_id) : '';
+      const entryUid = String(entry?.job_id || '');
+      const matchesDb = entryDbId !== '' && entryDbId === targetStr;
+      const matchesUid = targetJobUid !== '' && entryUid === targetJobUid;
+      return matchesDb || matchesUid;
+    });
+  }
 
+  function getFilteredLogs(state) {
+    const scoped = getJobScopedLogs(state, selectedJobId);
+    const q = searchFilter.trim().toLowerCase();
+
+    return scoped.filter((entry) => {
       const lvl = String(entry.level || 'INFO').toUpperCase();
       if (levelFilter === 'ERROR') {
         if (lvl !== 'ERROR' && lvl !== 'CRITICAL') {
@@ -176,18 +192,14 @@ export function mountLogsPage(container, ctx) {
     });
   }
 
-  async function hydrateLogs(selectedJobVal) {
-    if (typeof api?.getLogs !== 'function' || disposed) {
+  async function hydrateLogs(targetJobId) {
+    if (typeof api?.getLogs !== 'function' || disposed || targetJobId === null) {
       return;
     }
     const seq = ++hydrateSeq;
-    const clean = String(selectedJobVal || 'all');
-    const query =
-      clean !== 'all' && Number.isFinite(Number(clean)) && Number(clean) > 0
-        ? { job_id: Number(clean), limit: 500 }
-        : { limit: 500 };
+    lastHydratedJobId = targetJobId;
     try {
-      const res = await api.getLogs(query);
+      const res = await api.getLogs({ job_id: Number(targetJobId), limit: 500 });
       if (disposed || seq !== hydrateSeq) {
         return;
       }
@@ -200,53 +212,132 @@ export function mountLogsPage(container, ctx) {
     }
   }
 
+  function confirmDeleteJob(targetJob) {
+    if (!targetJob || isJobExecuting(targetJob)) {
+      return;
+    }
+    openConfirmDialog({
+      title: `Delete Job #${targetJob.id}?`,
+      message: 'This deletes the job record and generated item rows from history. Source media and exported CSV files on disk remain untouched.',
+      tone: 'danger',
+      confirmLabel: 'Delete Job',
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        await api.deleteJob(targetJob.id);
+        const cur = store.getState();
+        const remaining = (cur.jobs || []).filter((j) => Number(j.id) !== Number(targetJob.id));
+        const deletedSelected =
+          Number(selectedJobId) === Number(targetJob.id) ||
+          Number(cur.results?.selectedJobId) === Number(targetJob.id);
+        const deletedWorkspaceJob =
+          Number(cur.activeJob?.id) === Number(targetJob.id) ||
+          Number(cur.workspace?.lastDisplayedJobId) === Number(targetJob.id);
+
+        store.patch({ jobs: remaining });
+        store.removeJobLogs?.(targetJob.id, targetJob.job_uid);
+        if (deletedWorkspaceJob) {
+          store.clearWorkspaceQueue();
+        }
+        if (deletedSelected) {
+          const sortedRemaining = [...remaining].sort((a, b) => Number(b.id) - Number(a.id));
+          const nextId = sortedRemaining[0]?.id ?? null;
+          selectedJobId = normalizeJobId(nextId);
+          lastHydratedJobId = null;
+          lastRenderSignature = '';
+          store.patchResults({
+            selectedJobId: selectedJobId,
+            items: [],
+            total: 0,
+            exports: [],
+            focusItemId: null,
+            selectedItemIds: [],
+            checkedItemIds: []
+          });
+          if (selectedJobId !== null) {
+            void hydrateLogs(selectedJobId);
+          }
+        }
+        showToast(`Deleted Job #${targetJob.id}`, 'success');
+      }
+    });
+  }
+
   const jobSelect = new CustomSelect(container.querySelector('#logsJobSelectHost'), {
+    id: 'logsJobSelect',
     items: buildJobSelectOptions(initial),
-    value: String(jobFilter || 'all'),
+    value: selectedJobId !== null ? String(selectedJobId) : '',
     searchable: true,
-    placeholder: 'All Jobs',
-    onChange: (nextJobId) => {
-      jobFilter = String(nextJobId || 'all');
-      store.patchLogsUi({ jobId: jobFilter });
+    placeholder: (initial.jobs || []).length === 0 ? 'No jobs yet' : 'Select job...',
+    onAction: (item) => {
+      const targetId = Number(item?.value);
+      const targetJob = (store.getState().jobs || []).find((j) => Number(j.id) === targetId);
+      confirmDeleteJob(targetJob);
+    },
+    onChange: (nextVal) => {
+      const nextId = normalizeJobId(nextVal);
+      if (nextId === null) {
+        return;
+      }
+      selectedJobId = nextId;
+      store.patchLogsUi({ jobId: nextId });
       lastRenderSignature = '';
       renderLogs(store.getState());
-      void hydrateLogs(jobFilter);
+      void hydrateLogs(nextId);
     }
   });
   cleanupFns.push(() => jobSelect.destroy());
 
   function renderLogs(state) {
     const jobItems = buildJobSelectOptions(state);
-    const jobOptSig = jobItems.map((it) => `${it.value}:${it.label}`).join('|');
+    const resolvedId = resolveEffectiveJobId(state);
+    const prevSelected = selectedJobId;
+    selectedJobId = resolvedId;
+
+    const jobOptSig = `${jobItems.map((it) => `${it.value}:${it.label}:${it.actionDisabled ? 1 : 0}`).join('|')}|sel:${selectedJobId ?? ''}`;
     if (jobOptSig !== lastJobOptionsSignature) {
       lastJobOptionsSignature = jobOptSig;
+      jobSelect.placeholder = jobItems.length === 0 ? 'No jobs yet' : 'Select job...';
       jobSelect.setItems(jobItems, true);
-      if (jobFilter !== 'all' && !jobItems.some((it) => it.value === String(jobFilter))) {
-        jobFilter = 'all';
-        store.patchLogsUi({ jobId: 'all' });
-      }
-      jobSelect.setValue(String(jobFilter || 'all'), true);
+      jobSelect.setValue(selectedJobId !== null ? String(selectedJobId) : '', true);
+    }
+
+    if (
+      selectedJobId !== null &&
+      normalizeJobId(state.logsUi?.jobId) !== selectedJobId
+    ) {
+      store.patchLogsUi({ jobId: selectedJobId });
+      return;
+    }
+
+    if (selectedJobId !== null && (selectedJobId !== prevSelected || lastHydratedJobId !== selectedJobId)) {
+      void hydrateLogs(selectedJobId);
     }
 
     const viewport = container.querySelector('#logsViewport');
     const countLabel = container.querySelector('#logsCountLabel');
-    const allLogs = state.logs || [];
+    const scopedLogs = getJobScopedLogs(state, selectedJobId);
     const filtered = getFilteredLogs(state);
-    const tail = allLogs[allLogs.length - 1];
-    const sig = `${allLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${jobFilter}:${levelFilter}:${searchFilter}`;
+    const tail = scopedLogs[scopedLogs.length - 1];
+    const hasJobs = jobItems.length > 0;
+    const sig = `${hasJobs ? 1 : 0}:${scopedLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${selectedJobId ?? 'none'}:${levelFilter}:${searchFilter}`;
     if (sig === lastRenderSignature) {
       return;
     }
     lastRenderSignature = sig;
 
     if (countLabel) {
-      countLabel.textContent = `${filtered.length} / ${allLogs.length} entries`;
+      countLabel.textContent = `${filtered.length} / ${scopedLogs.length} entries`;
     }
     if (!viewport) {
       return;
     }
 
     viewport.classList.toggle('is-empty', filtered.length === 0);
+
+    if (!hasJobs) {
+      viewport.innerHTML = `<div class="empty-state logs-empty-state">No jobs yet. Run a batch in Workspace to view job logs here.</div>`;
+      return;
+    }
 
     if (filtered.length === 0) {
       viewport.innerHTML = `<div class="empty-state logs-empty-state">No logs match the active filters yet.</div>`;
@@ -345,7 +436,9 @@ export function mountLogsPage(container, ctx) {
   const unsub = store.subscribe(renderLogs);
   cleanupFns.push(unsub);
   renderLogs(store.getState());
-  void hydrateLogs(jobFilter);
+  if (selectedJobId !== null && lastHydratedJobId !== selectedJobId) {
+    void hydrateLogs(selectedJobId);
+  }
 
   return () => {
     disposed = true;

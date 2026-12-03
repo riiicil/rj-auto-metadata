@@ -274,9 +274,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Consolidate `frontend/pages/settings.js` into a single scrollable page (removing top tabs & `Workspace Studio & Migration`), include `PSD` in ExifTool description, and change `installed` Action button to a clean check-only icon (`title="Installed"`, `aria-label="Installed"`).
 - [x] Gate: `.\scripts\check.ps1` exits 0 (`170` backend `pytest`, `49` frontend `node --test`, Ruff & Electron `tsc` clean) and live isolated CDP smoke (`[CDP_SMOKE_540_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
-#### Sub-Phase 5.41 — `feat(ui): sync Logs/Results jobs, add popups, donation CTA, and motion` `[PLANNED]`
-- [ ] Sync Results & Logs job dropdown (remove `All Jobs`, embed hover trash delete in Logs), add full-length hidden API key bullets with 1:1 placeholder save mapping, add Workspace rotating donation CTA beside `Stop` -> `Force Stop`, add 2-button Workspace `Job Finished` (+ Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
-- [ ] Gate: `.\scripts\check.ps1` exits 0 and live isolated CDP smoke passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.41 — `feat(ui): sync Logs/Results jobs, add popups, donation CTA, and motion` `[COMPLETE]`
+- [x] Sync Results & Logs job dropdown (remove `All Jobs`, default to latest job / `No jobs yet`, embed hover trash delete in Logs), add full-length hidden API key bullets with 1:1 placeholder save mapping, add Workspace rotating donation CTA (`https://s.id/rjsupport`) beside `Stop` -> `Force Stop`, add 2-button Workspace `Job Finished` (+ offline Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`49` frontend `node --test`, `170` backend `pytest`, Ruff & Electron `tsc` clean) and live isolated CDP smoke (`[CDP_SMOKE_541_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
 #### Sub-Phase 5.42 — `test(ui): expand Addendum 11 suites and verify dev and dist builds` `[PLANNED]`
 - [ ] Expand Addendum 11 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke check.
