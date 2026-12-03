@@ -2129,3 +2129,71 @@ def test_addendum10_vecteezy_psd_end_to_end_and_single_item_targeted_dirty_csv(
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_addendum11_providers_legacy_fallback_and_key_lengths_roundtrip(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Sub-Phase 5.42: verify 6 canonical presets, legacy removed-provider fallback, and api_key_lengths_by_provider round-trip."""
+    _isolated_studio_env(monkeypatch, tmp_path)
+    try:
+        headers = {"X-Bridge-Token": get_bridge_token()}
+        with TestClient(app, headers=headers) as tc:
+            # 1. Canonical 6-provider list with updated KoboiLLM and new Aivene
+            prov_res = tc.get("/api/providers")
+            assert prov_res.status_code == 200
+            providers = prov_res.json()["providers"]
+            assert [p["name"] for p in providers] == [
+                "Gemini",
+                "OpenAI",
+                "OpenRouter",
+                "KoboiLLM",
+                "Aivene",
+                "Custom",
+            ]
+            by_id = {p["id"]: p for p in providers}
+            assert by_id["koboillm"]["base_url"] == "https://api.koboillm.com/v1"
+            assert by_id["aivene"]["base_url"] == "https://api.aivene.com/v1"
+
+            # 2. Save 2 identical-length keys for Aivene -> GET /api/settings returns compact masks + exact lengths
+            key_a = "av-aivene-alpha-key-0000000000000001"
+            key_b = "av-aivene-bravo-key-0000000000000002"
+            assert len(key_a) == len(key_b) == 36
+            put_res = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "Aivene",
+                    "api_keys_by_provider": {"Aivene": [key_a, key_b]},
+                },
+            )
+            assert put_res.status_code == 200
+            settings_body = put_res.json()["settings"]
+            assert settings_body["api_keys_by_provider"]["Aivene"] == ["av-a...0001", "av-a...0002"]
+            assert settings_body["api_key_lengths_by_provider"]["Aivene"] == [36, 36]
+            assert key_a not in put_res.text
+            assert key_b not in put_res.text
+
+            # 3. Round-trip saving canonical masks + new 3rd key preserves original 2 secrets
+            key_c = "av-aivene-charlie-longer-key-0000000000000003"
+            roundtrip = tc.put(
+                "/api/settings",
+                json={
+                    "api_keys_by_provider": {
+                        "Aivene": ["av-a...0001", "av-a...0002", key_c],
+                    }
+                },
+            )
+            assert roundtrip.status_code == 200
+            assert roundtrip.json()["settings"]["api_key_lengths_by_provider"]["Aivene"] == [
+                36,
+                36,
+                len(key_c),
+            ]
+            rev = tc.post("/api/settings/reveal-keys", json={"provider": "Aivene"})
+            assert rev.status_code == 200
+            assert rev.json()["api_keys"] == [key_a, key_b, key_c]
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

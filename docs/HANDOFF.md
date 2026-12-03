@@ -6,24 +6,24 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 In Progress (`Sub-Phase 5.41` `[COMPLETE]`; `5.42` `[PLANNED]`; Phase TBD `[DEFERRED]`)
+- **Current Milestone**: Phase 5 Complete (`Sub-Phase 5.1`-`5.42` `[COMPLETE]`; Phase TBD `[DEFERRED]`)
 - **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `feat(ui): sync Logs/Results jobs, add popups, donation CTA, and motion` (`29d879e` prior)
-- **Working Tree**: Clean upon Sub-Phase `5.41` commit
-- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `49` frontend `node --test`, `170` backend `pytest`, Ruff lint, git hygiene clean) + dev CDP (`[CDP_SMOKE_541_OK]`, `0` errors)
+- **Latest Commit**: *(this commit)* `test(ui): expand Addendum 11 suites and verify dev and dist builds` (`2a4f847` prior)
+- **Working Tree**: Clean upon Sub-Phase `5.42` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `52` frontend `node --test`, `171` backend `pytest`, Ruff lint, git hygiene clean) + `.\scripts\build.ps1 -Clean` + packaged CDP (`[CDP_SMOKE_541_DIST_OK]`, `0` errors)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Sub-Phase `5.41` (Addendum 11 part 2) is complete on `task/electron-vanilla-ui`:
-- Removed `'All Jobs'` from Logs, synced selected job ID across Results & Logs with inline delete parity, upgraded hidden `#wsApiKeysInput` lines to full-length bullets with 1:1 placeholder save mapping, added `frontend/services/sound.js` & `frontend/components/donation.js` (`https://s.id/rjsupport`), wired Workspace rotating donation CTA beside `Stop` -> `Force Stop`, implemented 2-button Workspace `Job Finished` (+ Web Audio SFX) and Results `Export Complete` popups, and added restrained `120ms-180ms` UI motion + `@media (prefers-reduced-motion: reduce)` guards.
+Addendum 11 (`Sub-Phase 5.40`–`5.42`) and all of Phase 5 are complete on `task/electron-vanilla-ui`:
+- 6 canonical AI providers (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM` `https://api.koboillm.com/v1`, `Aivene` `https://api.aivene.com/v1`, `Custom`) with graceful legacy fallback, non-sensitive `api_key_lengths_by_provider` + full-length hidden key bullets w/ 1:1 placeholder save mapping, consolidated single-page Settings (`PSD` in ExifTool copy & check-only installed Action icon), synced Results/Logs job dropdown w/ inline Logs delete and zero `'All Jobs'`, Workspace rotating donation CTA (`https://s.id/rjsupport`) beside `Stop` -> `Force Stop`, 2-button Workspace `Job Finished` (+ offline Web Audio SFX) and Results `Export Complete` popups, and restrained `120ms-180ms` CSS motion + reduced-motion guards are implemented, tested (`52` frontend, `171` pytest), built cleanly, and verified via both dev (`[CDP_SMOKE_541_OK]`) and packaged (`[CDP_SMOKE_541_DIST_OK]`) Chromium CDP runs.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. **Step 1 (`Sub-Phase 5.42`)**: Expand Addendum 11 backend/frontend test suites (`tests/backend/`, `tests/frontend/`), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` + `.\scripts\build.ps1 -Clean`, and verify packaged `dist/win-unpacked/RJ Auto Metadata.exe` via isolated CDP smoke (`node scratch\cdp_smoke_541.mjs --dist`).
+1. Await owner review/merge of `task/electron-vanilla-ui` into `dev`, or explicit instruction to begin deferred **Phase TBD** (`chore(release)` `4.0.0` release prep).
 
 ---
 
@@ -51,7 +51,8 @@ Sub-Phase `5.41` (Addendum 11 part 2) is complete on `task/electron-vanilla-ui`:
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 61 | 2026-12-03 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.41`: Removed `'All Jobs'` & synced Results/Logs job dropdown w/ inline Logs delete, added full-length hidden API key bullets + 1:1 placeholder save mapping, added `sound.js` Web Audio chime & `donation.js` (`https://s.id/rjsupport`) rotating CTA beside `Stop` -> `Force Stop`, added 2-button `Job Finished` & `Export Complete` popups, and added restrained `120ms-180ms` UI motion + reduced-motion guards (`49` frontend, `170` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_541_OK]`) | Sub-Phase `5.42`: Expand Addendum 11 test suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
+| 62 | 2026-12-03 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.42`: Expanded Addendum 11 frontend/backend regression suites (`52` frontend `node --test`, `171` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_541_DIST_OK]`, `0` errors) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 61 | 2026-12-03 | `task/electron-vanilla-ui` | `2a4f847` | Sub-Phase `5.41`: Removed `'All Jobs'` & synced Results/Logs job dropdown w/ inline Logs delete, added full-length hidden API key bullets + 1:1 placeholder save mapping, added `sound.js` Web Audio chime & `donation.js` (`https://s.id/rjsupport`) rotating CTA beside `Stop` -> `Force Stop`, added 2-button `Job Finished` & `Export Complete` popups, and added restrained `120ms-180ms` UI motion + reduced-motion guards (`49` frontend, `170` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_541_OK]`) | Sub-Phase `5.42`: Expand Addendum 11 test suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
 | 60 | 2026-12-03 | `task/electron-vanilla-ui` | `29d879e` | Sub-Phase `5.40`: Updated provider registry to 6 canonical presets (`KoboiLLM` `https://api.koboillm.com/v1`, new `Aivene` `https://api.aivene.com/v1`, removed `Groq`/`Mistral`/`Blackbox`/`iLabs` w/ graceful legacy fallback), exposed `api_key_lengths_by_provider` on settings API, and consolidated `settings.js` into 1 scrollable page with `PSD` in ExifTool copy & check-only installed Action icon (`49` frontend, `170` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_540_OK]`) | Sub-Phase `5.41`: Synced Logs/Results dropdown, full-length hidden key bullets, completion popups + SFX, donation CTA & UI motion |
 | 59 | 2026-12-02 | `task/electron-vanilla-ui` | `bd73729` | Sub-Phase `5.39`: Expanded Addendum 10 frontend/backend regression suites (`49` frontend `node --test`, `169` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors) | Sub-Phase `5.40`: Provider cleanup + Aivene, key lengths & single-page Settings |
 | 58 | 2026-12-02 | `task/electron-vanilla-ui` | `2fa3038` | Sub-Phase `5.38`: Hydrated Logs history from `/api/logs` w/ WS dedup, standardized UI thumbnails to `CANONICAL_THUMB_SIZE = 560`, widened Depositphotos `EDITORIAL` header, moved `#resVideoCsvNote` into `Export Platforms` sidebar, removed `"SQLite"` user-facing copy, centered `.toast` icon/close geometry, and added Single-Item modal `dirtyFields` diff guard (`47` frontend, `168` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_538_OK]`) | Sub-Phase `5.39`: Expand Addendum 10 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |

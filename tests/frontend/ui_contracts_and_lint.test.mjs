@@ -378,3 +378,57 @@ test('Addendum 10 contracts: zero user-facing SQLite copy, dynamic SemVer shell,
     ['.eps', '.jpeg', '.jpg', '.mov', '.mp4', '.png', '.psd']
   );
 });
+
+test('Addendum 11 contracts: 6 canonical providers, Aivene/KoboiLLM URLs, donation CTA, single-page Settings, and CSS motion/reduced-motion guards', () => {
+  const presetsSrc = fs.readFileSync(
+    path.join(repoRoot, 'backend', 'app', 'core', 'provider_presets.py'),
+    'utf-8'
+  );
+  assert.ok(presetsSrc.includes('https://api.koboillm.com/v1'));
+  assert.ok(presetsSrc.includes('https://api.aivene.com/v1'));
+  assert.ok(presetsSrc.includes('id="aivene"'));
+  for (const removedUrl of [
+    'api.groq.com',
+    'api.mistral.ai',
+    'api.blackbox.ai',
+    'api.thisilabs.com',
+    'litellm.koboi2026.biz.id'
+  ]) {
+    assert.equal(
+      presetsSrc.includes(removedUrl),
+      false,
+      `provider_presets.py must not contain removed endpoint ${removedUrl}`
+    );
+  }
+
+  const donationSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'donation.js'), 'utf-8');
+  assert.ok(donationSrc.includes('https://s.id/rjsupport'));
+  for (const label of ['Send a coffee', 'Donate a coin', 'Support dev', 'Gift a pizza', 'Sponsor dev']) {
+    assert.ok(donationSrc.includes(label), `donation.js must contain variant "${label}"`);
+  }
+
+  const settingsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'settings.js'), 'utf-8');
+  assert.equal(settingsSrc.includes('setTabVisionBtn'), false);
+  assert.equal(settingsSrc.includes('setTabToolsBtn'), false);
+  assert.equal(settingsSrc.includes('setImportLegacyBtn'), false);
+  assert.ok(settingsSrc.includes('PSD'));
+  assert.ok(settingsSrc.includes('aria-label="Installed"'));
+
+  const logsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'logs.js'), 'utf-8');
+  assert.equal(logsSrc.includes("'All Jobs'"), false);
+  assert.ok(logsSrc.includes('No jobs yet'));
+  assert.ok(logsSrc.includes('confirmDeleteJob'));
+
+  const tokensCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'tokens.css'), 'utf-8');
+  const compCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'components.css'), 'utf-8');
+  const pagesCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'pages.css'), 'utf-8');
+
+  assert.match(tokensCss, /--ease-out-expo:/);
+  assert.match(tokensCss, /--motion-fast:/);
+  assert.match(tokensCss, /--motion-base:/);
+  assert.match(compCss, /\.hud-section-collapse\s*\{/);
+  assert.match(compCss, /\.btn--donation\s*\{/);
+  assert.match(compCss, /\.modal-dialog--completion\s*\{/);
+  assert.match(compCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(pagesCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+});

@@ -4279,3 +4279,199 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
     dom.cleanup();
   }
 });
+
+test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synced Logs/Results inline delete, Workspace donation CTA -> Force Stop & 2-button Job Finished / Export Complete popups', async () => {
+  const openedExternals = [];
+  const openedPaths = [];
+  const dom = installDomGlobals({
+    rjMeta: {
+      openExternal: async (url) => {
+        openedExternals.push(url);
+        return true;
+      },
+      openPath: async (p) => {
+        openedPaths.push(p);
+        return true;
+      }
+    }
+  });
+
+  try {
+    const doc = dom.document;
+    const deletedJobIds = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async deleteJob(id) {
+          deletedJobIds.push(id);
+          return { deleted: true, job_id: id };
+        },
+        async getLogs({ job_id }) {
+          return {
+            logs: [
+              {
+                id: job_id * 10,
+                db_job_id: job_id,
+                job_id: `uid-${job_id}`,
+                level: 'SUCCESS',
+                timestamp: '2026-12-03 11:00:00.000',
+                message: `Log entry for job #${job_id}`
+              }
+            ]
+          };
+        },
+        async exportJobCsvs(jobId) {
+          return {
+            ok: true,
+            job_id: jobId,
+            output_dir: 'C:\\Out\\Job21\\output_csv',
+            exported_files: {
+              adobe_stock: 'C:\\Out\\Job21\\output_csv\\adobe_stock_export.csv',
+              vecteezy: 'C:\\Out\\Job21\\output_csv\\vecteezy_export.csv'
+            },
+            failed_platforms: []
+          };
+        }
+      }
+    });
+
+    // 1. Workspace: two distinct 42-char keys render as two 42-bullet lines & map 1:1 back to canonical placeholders when appending a 3rd key
+    ctx.store.patch({
+      providers: [
+        { id: 'gemini', name: 'Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai/', is_custom: false },
+        { id: 'aivene', name: 'Aivene', base_url: 'https://api.aivene.com/v1', is_custom: false },
+        { id: 'koboillm', name: 'KoboiLLM', base_url: 'https://api.koboillm.com/v1', is_custom: false }
+      ],
+      settings: {
+        ...ctx.store.getState().settings,
+        provider: 'Aivene',
+        api_keys_by_provider: {
+          Aivene: ['av-a...1111', 'av-b...2222']
+        },
+        api_key_lengths_by_provider: {
+          Aivene: [42, 42]
+        }
+      }
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    const keysInput = doc.getElementById('wsApiKeysInput');
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
+    assert.equal(keysInput.value, `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(42)}`);
+
+    // Append a 3rd newly pasted key while hidden -> untouched lines map 1:1 back to canonical placeholders without deduplicating
+    keysInput.value = `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(42)}\nav-new-pasted-key-333333333333`;
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    const lastSavedKeys = ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene;
+    assert.deepEqual(lastSavedKeys, ['av-a...1111', 'av-b...2222', 'av-new-pasted-key-333333333333']);
+
+    // 2. Workspace footer Running -> Donation CTA -> Stopping -> Force Stop -> Job Finished 2-button popup (once-only)
+    ctx.store.setActiveJob(
+      { id: 21, job_uid: 'uid-21', status: 'running', total_items: 2, completed_items: 0, output_dir: 'C:\\Out\\Job21' },
+      [{ id: 210, job_id: 21, filename: 'shot.jpg', media_type: 'image', status: 'running' }]
+    );
+    const wsDonationBtn = doc.getElementById('wsDonationBtn');
+    assert.ok(wsDonationBtn);
+    assert.ok(doc.getElementById('wsStopBtn'));
+    wsDonationBtn.click();
+    assert.deepEqual(openedExternals, ['https://s.id/rjsupport']);
+
+    ctx.store.applyWsEvent({ type: 'job_stopping', job_id: 21 });
+    assert.equal(doc.getElementById('wsDonationBtn'), null);
+    assert.ok(doc.getElementById('wsStoppingBtn'));
+    assert.ok(doc.getElementById('wsForceStopBtn'));
+
+    ctx.store.applyWsEvent({
+      type: 'job_finished',
+      job_id: 21,
+      status: 'completed',
+      completed_items: 2,
+      failed_items: 0,
+      timestamp: '2026-12-03T11:05:00Z'
+    });
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.equal(doc.getElementById('dialogModalTitle').textContent.trim(), 'Job Completed');
+    const jobModalButtons = doc.querySelectorAll('.modal-footer button');
+    assert.equal(jobModalButtons.length, 2);
+    assert.equal(doc.getElementById('dialogCancelBtn'), null);
+    doc.getElementById('dialogDonationBtn').click();
+    assert.equal(openedExternals.length, 2);
+    doc.getElementById('dialogViewResultsBtn').click();
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+    assert.equal(ctx.store.getState().results.selectedJobId, 21);
+    assert.equal(ctx.navCalls[0], 'results');
+    unmountWs();
+
+    // Revisiting Workspace must NOT re-open the same Job Finished popup
+    const unmountWsAgain = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+    unmountWsAgain();
+
+    // 3. Logs synced dropdown (zero 'All Jobs'), inline trash delete updates both Logs and Results
+    const job20 = { id: 20, job_uid: 'uid-20', status: 'completed', output_dir: 'C:\\Out\\Job20', total_items: 1, completed_items: 1 };
+    const job21 = { id: 21, job_uid: 'uid-21', status: 'completed', output_dir: 'C:\\Out\\Job21', total_items: 2, completed_items: 2 };
+    ctx.store.patch({ jobs: [job21, job20] });
+    ctx.store.patchResults({ selectedJobId: 21 });
+
+    const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(doc.querySelector('#logsJobSelectHost [data-value="all"]'), null);
+    assert.equal(ctx.store.getState().logsUi.jobId, 21);
+
+    // Inline delete job #20 from Logs dropdown
+    doc.querySelector('#logsJobSelectHost .custom-select-trigger').click();
+    doc.querySelector('#logsJobSelectHost [data-select-action="20"]').click();
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    doc.getElementById('dialogConfirmBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(deletedJobIds, [20]);
+    assert.deepEqual(ctx.store.getState().jobs.map((j) => j.id), [21]);
+    unmountLogs();
+
+    // Empty jobs state in Logs renders 'No jobs yet' copy cleanly
+    ctx.store.patch({ jobs: [] });
+    ctx.store.patchResults({ selectedJobId: null });
+    const unmountEmptyLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('No jobs yet'));
+    unmountEmptyLogs();
+
+    // 4. Results -> CSV Export triggers 2-button Export Complete popup with Donation CTA & Open Output Folder
+    ctx.store.patch({ jobs: [job21] });
+    ctx.store.patchResults({
+      selectedJobId: 21,
+      activeTab: 'csv',
+      selectedPlatforms: ['adobe_stock', 'vecteezy'],
+      items: [
+        {
+          id: 210,
+          job_id: 21,
+          filename: 'shot.jpg',
+          extension: '.jpg',
+          media_type: 'image',
+          status: 'completed',
+          title: 'Sunset Shot',
+          description: 'Golden harbor sunset',
+          keywords: ['sunset'],
+          platform_meta: {}
+        }
+      ],
+      total: 1,
+      exports: []
+    });
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    doc.getElementById('resExportCsvBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.equal(doc.getElementById('dialogModalTitle').textContent.trim(), 'Export Complete');
+    assert.equal(doc.querySelectorAll('.modal-footer button').length, 2);
+    assert.equal(doc.querySelectorAll('.completion-platform-chip').length, 2);
+    doc.getElementById('dialogOpenOutputBtn').click();
+    assert.equal(doc.getElementById('modalRoot').hidden, true);
+    assert.deepEqual(openedPaths, ['C:\\Out\\Job21\\output_csv']);
+    unmountRes();
+
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});

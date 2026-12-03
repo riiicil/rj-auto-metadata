@@ -697,3 +697,111 @@ test('Addendum 10: ApiBridge logs endpoints, AppStore.mergeLogs chronological de
     globalThis.URL.revokeObjectURL = origRevokeObjUrl;
   }
 });
+
+test('Addendum 11: synced Results/Logs selectedJobId, removeJobLogs, finished popup guard, donation ticker, and Web Audio chime', async () => {
+  const { DONATION_URL, DONATION_VARIANTS, mountRotatingDonationButton, openDonationUrl } = await import(
+    '../../frontend/components/donation.js'
+  );
+  const { playCompletionSound } = await import('../../frontend/services/sound.js');
+
+  const store = new AppStore({ storage: null });
+  assert.equal(store.getState().results.selectedJobId, null);
+  assert.equal(store.getState().logsUi.jobId, null);
+
+  // Bidirectional sync Results <-> Logs
+  store.patchResults({ selectedJobId: 15 });
+  assert.equal(store.getState().results.selectedJobId, 15);
+  assert.equal(store.getState().logsUi.jobId, 15);
+
+  store.patchLogsUi({ jobId: '22' });
+  assert.equal(store.getState().logsUi.jobId, 22);
+  assert.equal(store.getState().results.selectedJobId, 22);
+
+  // removeJobLogs clears deleted job entries cleanly while retaining sibling job logs
+  store.mergeLogs([
+    { id: 1, db_job_id: 15, job_id: 'uid-15', level: 'INFO', timestamp: '2026-12-03 10:00:00', message: 'Job 15 log' },
+    { id: 2, db_job_id: 22, job_id: 'uid-22', level: 'SUCCESS', timestamp: '2026-12-03 10:01:00', message: 'Job 22 log' }
+  ]);
+  store.removeJobLogs(15, 'uid-15');
+  assert.deepEqual(store.getState().logs.map((l) => l.db_job_id), [22]);
+
+  // Finished popup guard prevents repeat modals for the same job finish
+  assert.equal(store.hasSeenFinishedPopup('22:2026-12-03T10:01:00Z'), false);
+  store.markFinishedPopupSeen('22:2026-12-03T10:01:00Z');
+  assert.equal(store.hasSeenFinishedPopup('22:2026-12-03T10:01:00Z'), true);
+
+  // Donation helper invariants + openExternal call
+  assert.equal(DONATION_URL, 'https://s.id/rjsupport');
+  assert.equal(DONATION_VARIANTS.length, 5);
+  assert.deepEqual(
+    DONATION_VARIANTS.map((v) => v.label),
+    ['Send a coffee', 'Donate a coin', 'Support dev', 'Gift a pizza', 'Sponsor dev']
+  );
+
+  const openedUrls = [];
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    rjMeta: {
+      openExternal: async (url) => {
+        openedUrls.push(url);
+        return true;
+      }
+    }
+  };
+  try {
+    await openDonationUrl();
+    assert.deepEqual(openedUrls, ['https://s.id/rjsupport']);
+
+    const listeners = {};
+    const fakeBtn = {
+      isConnected: true,
+      dataset: {},
+      innerHTML: '',
+      classList: { add() {}, remove() {} },
+      setAttribute() {},
+      addEventListener(evt, fn) { listeners[evt] = fn; },
+      removeEventListener(evt) { delete listeners[evt]; }
+    };
+    const stop = mountRotatingDonationButton(fakeBtn, { intervalMs: 25, startIndex: 0 });
+    assert.ok(fakeBtn.innerHTML.includes('Send a coffee'));
+    listeners.click();
+    assert.equal(openedUrls.length, 2);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(fakeBtn.innerHTML.includes('Donate a coin'));
+    stop();
+
+    // Headless Web Audio chime safely no-ops when AudioContext is absent
+    assert.equal(playCompletionSound('success'), false);
+
+    // Mocked AudioContext plays both success and neutral chimes cleanly
+    let oscCount = 0;
+    globalThis.window.AudioContext = class FakeAudioContext {
+      constructor() {
+        this.currentTime = 0;
+        this.state = 'running';
+        this.destination = {};
+      }
+      createOscillator() {
+        oscCount += 1;
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start() {},
+          stop() {}
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {}
+        };
+      }
+    };
+    assert.equal(playCompletionSound('success'), true);
+    assert.equal(playCompletionSound('neutral'), true);
+    assert.equal(oscCount, 4);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});

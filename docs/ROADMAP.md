@@ -13,7 +13,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 2** | `task/ai-gateway-sanitizer` | Universal OpenAI-compat vision client, 4-tier catalog filter, key rotator, prompt engine & sanitizer | `[COMPLETE]` |
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
-| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[IN_PROGRESS]` |
+| **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
 | **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
 
 ---
@@ -97,7 +97,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI (`task/electron-vanilla-ui`) `[IN_PROGRESS]`
+### Phase 5: Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI (`task/electron-vanilla-ui`) `[COMPLETE]`
 
 #### Sub-Phase 5.1 — `feat(electron): scaffold secure Electron shell, safeStorage IPC, and backend lifecycle` `[COMPLETE]`
 - [x] Implement `electron/src/{main,preload}.ts` and `electron/package.json`: per-launch `RJ_BRIDGE_TOKEN`, `contextIsolation: true`, `sandbox: true`, strict offline CSP, `app://rjam/` protocol, `safeStorage` encrypt/decrypt IPC, native folder picker + allowlisted `open-path`, and Windows `taskkill /pid <pid> /T /F` clean teardown on `before-quit`.
@@ -278,9 +278,9 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Sync Results & Logs job dropdown (remove `All Jobs`, default to latest job / `No jobs yet`, embed hover trash delete in Logs), add full-length hidden API key bullets with 1:1 placeholder save mapping, add Workspace rotating donation CTA (`https://s.id/rjsupport`) beside `Stop` -> `Force Stop`, add 2-button Workspace `Job Finished` (+ offline Web Audio SFX) and Results `Export Complete` popups, and add restrained `120ms-180ms` CSS motion + `prefers-reduced-motion` guards.
 - [x] Gate: `.\scripts\check.ps1` exits 0 (`49` frontend `node --test`, `170` backend `pytest`, Ruff & Electron `tsc` clean) and live isolated CDP smoke (`[CDP_SMOKE_541_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
-#### Sub-Phase 5.42 — `test(ui): expand Addendum 11 suites and verify dev and dist builds` `[PLANNED]`
-- [ ] Expand Addendum 11 backend/frontend suites, sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1`, rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke check.
-- [ ] Gate: `.\scripts\check.ps1` exits 0, `.\scripts\build.ps1 -Clean` exits 0, packaged CDP passes with `0` console/CSP errors + inline docs updated & committed.
+#### Sub-Phase 5.42 — `test(ui): expand Addendum 11 suites and verify dev and dist builds` `[COMPLETE]`
+- [x] Expand Addendum 11 backend/frontend suites (`52` frontend `node --test`, `171` backend `pytest`), sync `DESIGN.md`/`docs/ARCHITECTURE.md`/`docs/ROADMAP.md`, pass `.\scripts\check.ps1` (with `sync_version.py --check`), rebuild via `.\scripts\build.ps1 -Clean`, and verify packaged binary via isolated CDP smoke check.
+- [x] Gate: `.\scripts\check.ps1` exits 0 (`52` frontend `node --test`, `171` backend `pytest`, `[VERSION_OK]`, Ruff & Electron `tsc` clean), `.\scripts\build.ps1 -Clean` exits 0, and packaged `dist/win-unpacked/RJ Auto Metadata.exe` passes isolated CDP smoke (`[CDP_SMOKE_541_DIST_OK]`, `0` console/CSP errors) + inline docs updated & committed.
 
 ---
 
