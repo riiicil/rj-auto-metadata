@@ -4640,6 +4640,10 @@ test('Workspace renders concise HTTP-status Fatal Stop / Circuit Breaker banners
     const unmountAbout = mountAboutPage(doc.getElementById('appViewRoot'), ctx);
     try {
       assert.equal(doc.getElementById('aboutVersionBadge').textContent, 'v4.0.0-dev.0');
+      assert.equal(doc.getElementById('aboutFooterLabel').textContent.trim(), '\u00a9 Riiicil 2026');
+      assert.ok(doc.querySelector('.hud-footer-actions #aboutDonationBtn'));
+      assert.ok(doc.querySelector('.about-hero-actions #aboutOpenRepoBtn'));
+      assert.ok(doc.querySelector('.about-hero-actions #aboutReportIssueBtn'));
       const socialBtns = doc.querySelectorAll('#aboutSocialGrid .about-social-card');
       assert.equal(socialBtns.length, 5);
       assert.deepEqual(

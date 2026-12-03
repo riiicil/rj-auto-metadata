@@ -103,30 +103,30 @@ export function mountAboutPage(container, ctx) {
   const platformCount = EXPORT_PLATFORMS.length;
 
   container.innerHTML = `
-    <div class="page-frame">
+    <div class="page-shell">
       <div class="page-scroll">
-        <div class="page-stack about-stack">
+        <div class="rc-settings-pane about-pane">
           <section class="about-hero" aria-label="Application overview">
             <div class="about-hero-identity">
-              <img
-                class="about-hero-logo"
-                src="assets/logo_rj.png"
-                alt="RJ Auto Metadata"
-                width="40"
-                height="40"
-              />
+              <div class="about-hero-logo-box">
+                <img
+                  class="about-hero-logo"
+                  src="assets/logo_rj.png"
+                  alt="RJ Auto Metadata"
+                  width="26"
+                  height="26"
+                />
+              </div>
               <div class="about-hero-copy">
                 <div class="about-hero-title-row">
-                  <h1 class="about-hero-title">RJ Auto Metadata</h1>
+                  <span class="about-hero-title">RJ Auto Metadata</span>
                   <span class="version-badge tabular-nums" id="aboutVersionBadge">v—</span>
                 </div>
                 <p class="about-hero-desc">
-                  Local-first AI microstock metadata generator, ExifTool embedder, and ${platformCount}-platform CSV exporter.
+                  Local-first AI microstock metadata generator, ExifTool embedder &amp; ${platformCount}-platform CSV exporter.
                 </p>
                 <div class="about-meta-strip">
                   <span>MIT License</span>
-                  <span class="about-meta-dot" aria-hidden="true">&middot;</span>
-                  <span>100% Local</span>
                   <span class="about-meta-dot" aria-hidden="true">&middot;</span>
                   <span>Zero Telemetry</span>
                 </div>
@@ -135,11 +135,13 @@ export function mountAboutPage(container, ctx) {
             <div class="about-hero-actions">
               <button
                 type="button"
-                class="btn btn--sm btn--donation"
-                id="aboutDonationBtn"
-                data-donation-url="${escapeHtml(DONATION_URL)}"
-                title="Support development (${escapeHtml(DONATION_URL)})"
-              ></button>
+                class="btn btn--sm"
+                id="aboutOpenRepoBtn"
+                data-external-url="${escapeHtml(ABOUT_REPO_URL)}"
+                title="View source code on GitHub"
+              >
+                ${renderIcon('github')}<span>Open Repository</span>
+              </button>
               <button
                 type="button"
                 class="btn btn--sm"
@@ -153,7 +155,9 @@ export function mountAboutPage(container, ctx) {
           </section>
 
           <section class="rc-settings-section" aria-label="Connect and social links">
-            <h2 class="rc-settings-heading">Connect &amp; Socials</h2>
+            <div class="rc-settings-section-head">
+              <div class="rc-settings-section-title">Connect &amp; Socials</div>
+            </div>
             <div class="about-social-grid" id="aboutSocialGrid">
               ${ABOUT_SOCIAL_LINKS.map(
                 (item) => `
@@ -179,31 +183,35 @@ export function mountAboutPage(container, ctx) {
 
           <div class="about-two-col">
             <section class="rc-settings-section" aria-label="Capabilities and privacy">
-              <h2 class="rc-settings-heading">Capabilities &amp; Privacy</h2>
+              <div class="rc-settings-section-head">
+                <div class="rc-settings-section-title">Overview</div>
+              </div>
               <div class="rc-settings-panel">
-                <div class="rc-settings-row about-row">
+                <div class="rc-settings-row">
                   <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">Supported Media (${formatCount} formats)</span>
-                    <span class="rc-settings-row-desc">Raster (JPG, PNG, WebP, TIFF, GIF, PSD), Vectors (SVG, EPS, AI), and Video (MP4, MOV, MKV, AVI, WebM).</span>
+                    <span class="rc-settings-row-label">Media Support (${formatCount} formats)</span>
+                    <span class="rc-settings-row-desc">JPG, PNG, WebP, TIFF, GIF, PSD, SVG, EPS, AI, MP4, MOV, MKV, AVI, WebM, and more.</span>
                   </div>
                 </div>
-                <div class="rc-settings-row about-row">
+                <div class="rc-settings-row">
                   <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">CSV Export Schemas (${platformCount} platforms)</span>
+                    <span class="rc-settings-row-label">CSV Export (${platformCount} platforms)</span>
                     <span class="rc-settings-row-desc">${escapeHtml(platformNames)}.</span>
                   </div>
                 </div>
-                <div class="rc-settings-row about-row">
+                <div class="rc-settings-row">
                   <div class="rc-settings-row-info">
-                    <span class="rc-settings-row-label">Local-First Privacy</span>
-                    <span class="rc-settings-row-desc">API keys are encrypted with OS safeStorage, zero analytics are collected, and source files stay untouched by default.</span>
+                    <span class="rc-settings-row-label">Security &amp; Storage</span>
+                    <span class="rc-settings-row-desc">API keys sealed with OS safeStorage; source files remain untouched by default.</span>
                   </div>
                 </div>
               </div>
             </section>
 
             <section class="rc-settings-section" aria-label="Keyboard shortcuts">
-              <h2 class="rc-settings-heading">Keyboard Shortcuts</h2>
+              <div class="rc-settings-section-head">
+                <div class="rc-settings-section-title">Keyboard Shortcuts</div>
+              </div>
               <div class="rc-settings-panel">
                 ${SHORTCUTS.map(
                   (row) => `
@@ -221,25 +229,21 @@ export function mountAboutPage(container, ctx) {
             </section>
           </div>
 
-          <section class="rc-settings-section" aria-label="Credits and diagnostics">
-            <h2 class="rc-settings-heading">Stack &amp; Diagnostics</h2>
+          <section class="rc-settings-section" aria-label="Runtime stack and diagnostics">
+            <div class="rc-settings-section-head">
+              <div class="rc-settings-section-title">Stack &amp; Diagnostics</div>
+            </div>
             <div class="rc-settings-panel">
-              <div class="rc-settings-row about-row">
+              <div class="rc-settings-row about-compact-row">
                 <div class="rc-settings-row-info">
-                  <span class="rc-settings-row-label">Author &amp; License</span>
-                  <span class="rc-settings-row-desc">Built by riiicil and released under the MIT License.</span>
+                  <span class="rc-settings-row-label">Runtime Stack</span>
+                  <span class="rc-settings-row-desc">Electron, FastAPI, SQLModel, ExifTool, Ghostscript, FFmpeg, resvg.</span>
                 </div>
               </div>
-              <div class="rc-settings-row about-row">
-                <div class="rc-settings-row-info">
-                  <span class="rc-settings-row-label">Core Runtime Stack</span>
-                  <span class="rc-settings-row-desc">Electron, FastAPI, SQLModel, ExifTool, Ghostscript, FFmpeg, and resvg.</span>
-                </div>
-              </div>
-              <div class="rc-settings-row about-row">
+              <div class="rc-settings-row about-compact-row">
                 <div class="rc-settings-row-info">
                   <span class="rc-settings-row-label">System Diagnostics</span>
-                  <span class="rc-settings-row-desc" id="aboutDiagnosticsSummary">Copies app version, platform, and CLI tool status without any secrets or file paths.</span>
+                  <span class="rc-settings-row-desc" id="aboutDiagnosticsSummary">Copy version, OS, and CLI tool status for bug reports (no secrets or file paths).</span>
                 </div>
                 <div class="rc-settings-row-control">
                   <button type="button" class="btn btn--sm" id="aboutCopySysInfoBtn">
@@ -256,18 +260,17 @@ export function mountAboutPage(container, ctx) {
         <div class="hud-footer-meta">
           <span class="hud-stats-badge is-ready">
             <span class="hud-status-dot" aria-hidden="true"></span>
-            <span id="aboutFooterLabel">RJ Auto Metadata · MIT License</span>
+            <span id="aboutFooterLabel">\u00a9 Riiicil 2026</span>
           </span>
         </div>
         <div class="hud-footer-actions">
           <button
             type="button"
-            class="btn btn--sm"
-            id="aboutOpenRepoBtn"
-            data-external-url="${escapeHtml(ABOUT_REPO_URL)}"
-          >
-            ${renderIcon('github')}<span>Open Repository</span>
-          </button>
+            class="btn btn--sm btn--donation"
+            id="aboutDonationBtn"
+            data-donation-url="${escapeHtml(DONATION_URL)}"
+            title="Support development (${escapeHtml(DONATION_URL)})"
+          ></button>
         </div>
       </footer>
     </div>
@@ -301,15 +304,9 @@ export function mountAboutPage(container, ctx) {
 
   function render(state) {
     const versionBadge = container.querySelector('#aboutVersionBadge');
-    const footerLabel = container.querySelector('#aboutFooterLabel');
     const cleanVer = String(state?.appVersion || '').trim();
     if (versionBadge) {
       versionBadge.textContent = cleanVer ? `v${cleanVer}` : 'v4.0.0';
-    }
-    if (footerLabel) {
-      footerLabel.textContent = cleanVer
-        ? `RJ Auto Metadata v${cleanVer} · MIT License`
-        : 'RJ Auto Metadata · MIT License';
     }
   }
 
