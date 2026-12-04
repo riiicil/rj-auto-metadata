@@ -665,10 +665,37 @@ def test_subphase67_settings_reset_factory_reset_and_tools_path_consolidation(
         assert (get_settings().tools_dir / "exiftool" / "exiftool.exe").is_file()
         assert not legacy_dir.exists()
 
+        # Electron injects RJ_APP_DATA_DIR and RJ_TOOLS_DIR pointing to default app_data_dir/tools;
+        # legacy migration and per-tool fallback for remaining legacy tools must still execute.
+        default_app_data = local_root / ".rjautometadata"
+        default_tools = default_app_data / "tools"
+        monkeypatch.setenv("RJ_APP_DATA_DIR", str(default_app_data))
+        monkeypatch.setenv("RJ_TOOLS_DIR", str(default_tools))
+        reset_settings_cache()
+        assert get_legacy_windows_tools_dir() == legacy_dir
+        (legacy_dir / "exiftool").mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "exiftool" / "exiftool.exe").write_bytes(b"stale-duplicate")
+        (legacy_dir / "ffmpeg").mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "ffmpeg" / "ffmpeg.exe").write_bytes(b"legacy-ffmpeg")
+        assert migrate_legacy_tools_dir() is True
+        assert (default_tools / "exiftool" / "exiftool.exe").read_bytes() == b"legacy-exif"
+        assert (default_tools / "ffmpeg" / "ffmpeg.exe").read_bytes() == b"legacy-ffmpeg"
+
     custom_tools = tmp_path / "custom_tools_override"
     monkeypatch.setenv("RJ_TOOLS_DIR", str(custom_tools))
     reset_settings_cache()
     assert get_settings().tools_dir == custom_tools
+    if sys.platform == "win32":
+        assert get_legacy_windows_tools_dir() is None
+        assert migrate_legacy_tools_dir() is False
+
+    custom_data = tmp_path / "custom_appdata_override"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(custom_data))
+    monkeypatch.delenv("RJ_TOOLS_DIR", raising=False)
+    reset_settings_cache()
+    if sys.platform == "win32":
+        assert get_legacy_windows_tools_dir() is None
+        assert migrate_legacy_tools_dir() is False
 
     # 2. skip_move_originals_confirm persistence + POST /api/settings/reset + POST /api/system/factory-reset
     try:

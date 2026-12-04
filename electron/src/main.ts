@@ -82,7 +82,6 @@ export const ALLOWED_OPEN_FILE_EXTENSIONS = new Set([
   '.tiff',
   '.tif',
   '.psd',
-  '.webp',
   '.gif',
   '.svg',
   '.eps',

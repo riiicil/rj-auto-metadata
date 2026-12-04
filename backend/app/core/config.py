@@ -107,13 +107,31 @@ class Settings(BaseSettings):
         return self.app_data_dir / "tools"
 
 
+def _paths_equal(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(
+            os.path.normpath(str(b))
+        )
+
+
 def get_legacy_windows_tools_dir() -> Path | None:
-    """Return the pre-consolidation Windows tools directory when RJ_TOOLS_DIR is unset."""
+    """Return the pre-consolidation Windows tools directory unless pointing to custom overrides."""
     if sys.platform != "win32":
         return None
-    if (os.environ.get("RJ_TOOLS_DIR") or "").strip():
-        return None
     base = (os.environ.get("LOCALAPPDATA") or "").strip() or str(Path.home())
+    default_app_data = Path(base) / ".rjautometadata"
+    default_tools_dir = default_app_data / "tools"
+
+    app_data_override = (os.environ.get("RJ_APP_DATA_DIR") or "").strip()
+    if app_data_override and not _paths_equal(Path(app_data_override), default_app_data):
+        return None
+
+    tools_override = (os.environ.get("RJ_TOOLS_DIR") or "").strip()
+    if tools_override and not _paths_equal(Path(tools_override), default_tools_dir):
+        return None
+
     return Path(base) / "RJ Auto Metadata" / "tools"
 
 
@@ -124,23 +142,17 @@ def migrate_legacy_tools_dir() -> bool:
         return False
 
     target_dir = get_settings().tools_dir
-    try:
-        if legacy_dir.resolve() == target_dir.resolve():
-            return False
-    except OSError:
+    if _paths_equal(legacy_dir, target_dir):
         return False
 
     tool_names = ("exiftool", "ghostscript", "ffmpeg")
-    if any((target_dir / name).exists() for name in tool_names):
-        return False
-
     moved_any = False
-    target_dir.mkdir(parents=True, exist_ok=True)
     for name in tool_names:
         src = legacy_dir / name
         dst = target_dir / name
         if src.exists() and not dst.exists():
             try:
+                target_dir.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(dst))
                 moved_any = True
             except OSError:

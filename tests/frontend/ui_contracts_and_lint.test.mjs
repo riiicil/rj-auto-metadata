@@ -579,3 +579,35 @@ test('Sub-Phase 6.8 contracts: pnpm pack, no tzdata collect, lockfile, CI, provi
     'Expected scripts/cdp_smoke.mjs'
   );
 });
+
+test('Sub-Phase 6.9 contracts: complete THIRD_PARTY_LICENSES.md, extraResources legal notices, and no .webp allowlist', () => {
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_LICENSES.md'), 'utf-8');
+  assert.equal(notices.includes('See package metadata'), false);
+  assert.equal(notices.includes('See package.json'), false);
+  assert.match(notices, /\|\s*`resvg_py`\s*\|\s*`[^`]+`\s*\|\s*MIT\s*\|/);
+  for (const pkg of ['websockets', 'httptools', 'PyYAML', 'watchfiles', 'python-dotenv']) {
+    assert.ok(notices.includes(`| \`${pkg}\` |`), `THIRD_PARTY_LICENSES.md missing ${pkg}`);
+  }
+  assert.equal(notices.includes('| `electron` | `30.5.1` |'), false);
+
+  const electronPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
+  );
+  const extras = electronPkg.build?.extraResources || [];
+  assert.ok(
+    extras.some((item) => item?.from === '../LICENSE' && item?.to === 'LICENSE'),
+    'electron/package.json extraResources must bundle ../LICENSE'
+  );
+  assert.ok(
+    extras.some(
+      (item) =>
+        item?.from === '../THIRD_PARTY_LICENSES.md' && item?.to === 'THIRD_PARTY_LICENSES.md'
+    ),
+    'electron/package.json extraResources must bundle ../THIRD_PARTY_LICENSES.md'
+  );
+
+  const mainTs = fs.readFileSync(path.join(repoRoot, 'electron', 'src', 'main.ts'), 'utf-8');
+  const openExtMatch = mainTs.match(/ALLOWED_OPEN_FILE_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(openExtMatch, 'Expected ALLOWED_OPEN_FILE_EXTENSIONS in electron/src/main.ts');
+  assert.equal(openExtMatch[1].includes("'.webp'"), false);
+});

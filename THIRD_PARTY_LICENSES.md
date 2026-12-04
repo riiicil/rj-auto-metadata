@@ -14,6 +14,7 @@ This file is auto-generated from the actual v4 Python backend runtime dependenci
 | `fastapi` | `0.165.0` | MIT |
 | `h11` | `0.16.0` | MIT License |
 | `httpcore` | `1.0.9` | BSD-3-Clause |
+| `httptools` | `0.9.0` | MIT |
 | `httpx` | `0.29.0` | BSD-3-Clause |
 | `idna` | `3.20` | BSD-3-Clause |
 | `opentelemetry-api` | `1.45.2` | Apache-2.0 |
@@ -23,20 +24,23 @@ This file is auto-generated from the actual v4 Python backend runtime dependenci
 | `pydantic_core` | `2.50.5` | MIT |
 | `python-dotenv` | `1.2.4` | BSD-3-Clause |
 | `python-multipart` | `0.0.34` | Apache-2.0 |
-| `resvg_py` | `0.5.0` | See package metadata |
+| `PyYAML` | `6.0.4` | MIT License |
+| `resvg_py` | `0.5.0` | MIT |
 | `SQLAlchemy` | `2.1.9` | MIT |
 | `sqlmodel` | `0.0.50` | MIT |
 | `starlette` | `1.10.0` | BSD-3-Clause |
 | `typing-inspection` | `0.4.5` | MIT |
 | `typing_extensions` | `4.16.0` | PSF-2.0 |
 | `uvicorn` | `0.54.0` | BSD-3-Clause |
+| `watchfiles` | `1.3.0` | MIT License |
+| `websockets` | `17.4` | BSD-3-Clause |
 
 ## 2. Desktop Shell & Build Dependencies (`electron/`)
 
 | Package | Version | License |
 | :--- | :--- | :--- |
 | `@types/node` | `20.19.43` | MIT |
-| `electron` | `30.5.1` | MIT |
+| `electron` | `45.6.1` | MIT |
 | `electron-builder` | `26.18.0` | MIT |
 | `typescript` | `5.9.3` | Apache-2.0 |
 

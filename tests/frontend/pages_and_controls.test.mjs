@@ -5699,3 +5699,96 @@ test('Sub-Phase 6.7: Results truncation notice, destructive confirm Dont-show-ag
     dom.cleanup();
   }
 });
+
+test('Sub-Phase 6.9 carryover: openConfirmDialog locks close/cancel controls during async submit and re-enables on error', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const modalRoot = doc.getElementById('modalRoot');
+
+    // 1. Failing async onConfirm keeps dialog open, blocks close/Escape/backdrop mid-flight, and re-enables on rejection
+    let rejectConfirm;
+    let cancelCount = 0;
+    const dlgReject = openConfirmDialog({
+      title: 'Async Confirm Fail',
+      message: 'Proceed?',
+      dontShowAgainLabel: 'Do not ask again',
+      onConfirm: () =>
+        new Promise((_, reject) => {
+          rejectConfirm = reject;
+        }),
+      onCancel: () => {
+        cancelCount += 1;
+      }
+    });
+
+    const confirmBtn = doc.getElementById('dialogConfirmBtn');
+    const cancelBtn = doc.getElementById('dialogCancelBtn');
+    const closeBtn = doc.getElementById('dialogCloseBtn');
+    const dontShowCb = doc.getElementById('dialogDontShowAgainCheckbox');
+
+    confirmBtn.click();
+    assert.equal(confirmBtn.disabled, true);
+    assert.equal(cancelBtn.disabled, true);
+    assert.equal(closeBtn.disabled, true);
+    assert.equal(dontShowCb.disabled, true);
+
+    // Mid-flight cancel/close attempts must be ignored
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+    cancelBtn.click();
+    closeBtn.click();
+    dlgReject.close();
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(cancelCount, 0);
+
+    rejectConfirm(new Error('network fail'));
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(confirmBtn.disabled, false);
+    assert.equal(cancelBtn.disabled, false);
+    assert.equal(closeBtn.disabled, false);
+    assert.equal(dontShowCb.disabled, false);
+    assert.equal(cancelCount, 0);
+
+    // After rejection settles, user can cancel normally
+    cancelBtn.click();
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(cancelCount, 1);
+
+    // 2. Resolving async onConfirm closes cleanly without firing onCancel
+    let resolveConfirm;
+    let resolvedCancelCount = 0;
+    let receivedDontShow = null;
+    openConfirmDialog({
+      title: 'Async Confirm Success',
+      message: 'Proceed?',
+      dontShowAgainLabel: 'Skip next time',
+      onConfirm: (dontShow) => {
+        receivedDontShow = dontShow;
+        return new Promise((resolve) => {
+          resolveConfirm = resolve;
+        });
+      },
+      onCancel: () => {
+        resolvedCancelCount += 1;
+      }
+    });
+
+    doc.getElementById('dialogDontShowAgainCheckbox').checked = true;
+    doc.getElementById('dialogConfirmBtn').click();
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(resolvedCancelCount, 0);
+
+    resolveConfirm();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(receivedDontShow, true);
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(resolvedCancelCount, 0);
+  } finally {
+    dom.cleanup();
+  }
+});

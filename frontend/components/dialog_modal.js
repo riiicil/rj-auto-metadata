@@ -35,6 +35,7 @@ export function openConfirmDialog({
   const triggerEl = captureModalTrigger(modalRoot);
   let closed = false;
   let confirmed = false;
+  let submitting = false;
   let releaseFocusTrap = () => {};
   const onKeyDown = (evt) => {
     if (evt.key === 'Escape') {
@@ -47,7 +48,7 @@ export function openConfirmDialog({
     }
   };
   const close = () => {
-    if (closed) {
+    if (closed || submitting) {
       return;
     }
     closed = true;
@@ -109,27 +110,49 @@ export function openConfirmDialog({
   releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
   document.addEventListener('keydown', onKeyDown);
 
-  modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);
-  modalRoot.querySelector('#dialogCancelBtn')?.addEventListener('click', close);
+  const closeBtn = modalRoot.querySelector('#dialogCloseBtn');
+  const cancelBtn = modalRoot.querySelector('#dialogCancelBtn');
+  const confirmBtn = modalRoot.querySelector('#dialogConfirmBtn');
+  const dontShowCheckbox = modalRoot.querySelector('#dialogDontShowAgainCheckbox');
+
+  const setSubmitting = (active) => {
+    submitting = active;
+    if (confirmBtn) {
+      confirmBtn.disabled = active;
+    }
+    if (cancelBtn) {
+      cancelBtn.disabled = active;
+    }
+    if (closeBtn) {
+      closeBtn.disabled = active;
+    }
+    if (dontShowCheckbox) {
+      dontShowCheckbox.disabled = active;
+    }
+  };
+
+  closeBtn?.addEventListener('click', close);
+  cancelBtn?.addEventListener('click', close);
   modalRoot.addEventListener('click', onBackdropClick);
 
-  const confirmBtn = modalRoot.querySelector('#dialogConfirmBtn');
   confirmBtn?.addEventListener('click', async () => {
-    const dontShowAgain = Boolean(
-      modalRoot.querySelector('#dialogDontShowAgainCheckbox')?.checked
-    );
+    if (closed || submitting) {
+      return;
+    }
+    const dontShowAgain = Boolean(dontShowCheckbox?.checked);
     if (typeof onConfirm !== 'function') {
       confirmed = true;
       close();
       return;
     }
-    confirmBtn.disabled = true;
+    setSubmitting(true);
     try {
       await onConfirm(dontShowAgain);
+      setSubmitting(false);
       confirmed = true;
       close();
     } catch {
-      confirmBtn.disabled = false;
+      setSubmitting(false);
     }
   });
 
