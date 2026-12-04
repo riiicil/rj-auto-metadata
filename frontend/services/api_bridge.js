@@ -133,6 +133,10 @@ export class ApiBridge {
     return this.request('GET', '/api/system/dependencies');
   }
 
+  getSecurityStatus() {
+    return this.request('GET', '/api/system/security-status');
+  }
+
   getDownloadStatus() {
     return this.request('GET', '/api/system/downloads/status');
   }

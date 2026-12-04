@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-04*  
 *Active Branch: `task/packaging-release`*  
-*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.2` Complete — Manual Keywords, Verbatim EXIF Re-embed & Navigation Copy)*
+*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.3` Complete — Electron 45 Upgrade, Shutdown Alignment & Secret Hardening)*
 
 ---
 
@@ -14,7 +14,7 @@
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
-- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1`-`6.2` `[COMPLETE]`; `6.3`-`6.10` `[PLANNED]`)
+- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1`-`6.3` `[COMPLETE]`; `6.4`-`6.10` `[PLANNED]`)
 
 ---
 
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`153cea4`) | Integration branch with Phases 0, 1, 2, 3, 4, and 5 merged `--no-ff` |
-| `task/packaging-release` | Active (`6.1`-`6.2` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
+| `task/packaging-release` | Active (`6.1`-`6.3` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -36,8 +36,8 @@
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & characterization baselines removed in `5.5` | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01.md` & `2026-12-02.md` updated through Sub-Phase `5.37` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-10 Studio specs | `[COMPLETE]` |
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified; `sync_version.py --check` gated in `check.ps1` & `build.ps1` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
-| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-9 + Sub-Phases `5.36`-`5.37` (`JobLog` SQLite `job_logs` + `GET /api/logs`, persistent `cache/thumbs/` `560px` cache, `.psd` Pillow composite prep + `psd_xmp`/`8BPS` EXIF + Vecteezy 7 formats, dynamic `resolve_app_version()`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + multi-source + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience | `[COMPLETE]` |
-| **Electron Shell (`electron/`)** | `electron/src/{main,preload}.ts` hardened (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `app://rjam/`, `taskkill /T /F`), `DEFAULT_MEDIA_EXTENSIONS` (`22` exts incl. `psd`), dynamic `getAppVersion()` + `RJ_APP_VERSION` child env injection, `redactBridgeLogText()` & deduplicated Python stdlib stdout forwarding | Hardened Electron shell supporting multi-select dialogs, `.psd`, dynamic SemVer, and secret-redacted bridge logs | `[COMPLETE]` |
+| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-11 + Sub-Phases `6.1`-`6.3`: fail-closed secret storage (`SafeStorageUnavailableError` -> HTTP `503 SAFE_STORAGE_UNAVAILABLE`), `GET /api/system/security-status`, `/health` `safe_storage_ok`, `settings.safe_storage_status` & decrypt-failure tracking | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience | `[COMPLETE]` |
+| **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ legacy dev migration & `app:getSafeStorageStatus`, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, unified DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
 | **Vanilla ESM UI (`frontend/`)** | Complete Sub-Phase `5.7`-`5.38` RJ Suite UI (Workspace in-place patching, Logs API hydration + WS dedup, canonical `560px` thumbnail reuse, Depositphotos unclipped `EDITORIAL` column, sidebar `#resVideoCsvNote`, centered toasts, zero `"SQLite"` user-facing copy, and Single/Bulk modal `dirtyFields` sparse payloads) | RJ Suite 4-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`) with 100% autosave & Addendum 5-10 refinements | `[COMPLETE]` |
 
 ---
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Phase 6 (`6.3`-`6.10`)**: Remaining pre-release audit hardening sub-phases (Electron upgrade & secret/shutdown hardening, UI bulk EXIF/sort/offline/race fixes, Workspace post-run retry-failed & destructive confirm, format/a11y/WS replay polish, backend scalability optimizations, FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
+- **Phase 6 (`6.4`-`6.10`)**: Remaining pre-release audit hardening sub-phases (UI bulk EXIF/sort/offline/race fixes, Workspace post-run retry-failed & destructive confirm, format/a11y/WS replay polish, backend scalability optimizations, FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
 
 ---
 
@@ -198,14 +198,20 @@
   - Split `FATAL_AI_ERROR_CODES` (`backend/app/core/errors.py`) into `JOB_FATAL_AI_ERROR_CODES` (`FATAL_AI_ERROR_CODES` alias) vs `ITEM_FATAL_AI_ERROR_CODES` (`MODEL_REFUSAL`, `IMAGE_NOT_FOUND`, `UNSUPPORTED_IMAGE_FORMAT`), wrapped `build_vision_messages()` inside `AiClientError` handling with `is_item_fatal` on `PipelineItemResult` (`backend/app/services/pipeline_service.py`), isolated item-fatal errors from auto-retry and batch-wide circuit breaking in `queue_service.py`, and added `active=True` mid-run rollup preservation (`backend/app/db/models.py`, `queue_service.py`) so single-worker jobs do not prematurely flash terminal statuses between items.
   - Moved `format_mismatch`, `read_only_or_locked`, and `corrupted_container` out of `_EXIF_STATUS_LABELS` into `_EXIF_ERROR_CATEGORY_LABELS`, propagated `exif_error_category` on `PipelineItemResult`, and wired `_humanize_exif_status(exif_status, error_category)`.
   - Added backend unit and integration regression tests (`tests/backend/unit/test_queue_and_pipeline.py`, `tests/backend/integration/test_phase4_api_and_ws.py`) and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `176` backend `pytest`, Ruff & Electron `tsc` clean).
-- **Sub-Phase 6.2 *(this commit)***:
+- **Sub-Phase 6.2 (`5e1ab66`)**:
   - Added `sanitize_manual_keywords()` in `backend/app/core/sanitizer.py` applying Unicode NFC + whitespace/punctuation normalization, case-insensitive deduplication preserving first-seen casing, and platform/50-tag caps without AI trademark/general blocklists or 2-word caps (with optional `strip_filetype_keywords=True` for Vecteezy).
   - Updated `backend/app/api/jobs.py` (`_mutate_item_fields`, `_re_embed_item_exif`, `bulk_reembed_exif_endpoint`), `backend/app/services/exif_service.py` (`ExifMetadata.preserve_manual_keywords`, `format_exif_keywords`), and `backend/app/services/csv_service.py` so manual edits (`PATCH /api/assets/{id}`, `POST /api/assets/bulk-patch`), single/bulk EXIF re-embed (`inject_keywords=""`, `keyword_count=50`, `preserve_manual_keywords=True`), and CSV exports preserve user-entered stock/Editorial keywords verbatim without global-settings drift.
   - Updated stale backend user-facing navigation strings across `backend/app/core/ai_client.py`, `backend/app/api/jobs.py`, `backend/app/services/queue_service.py`, `backend/app/api/folders.py`, `backend/app/services/exif_service.py`, and `backend/app/services/media_prep_service.py` to reference `Workspace -> AI Engine` and `Settings -> External CLI Dependencies`.
   - Added unit and API integration regression tests across `tests/backend/unit/{test_ai_prompt_and_sanitizer,test_exif_service,test_category_and_csv_service}.py` and `tests/backend/integration/test_phase5_studio_api.py`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `180` backend `pytest`, Ruff & Electron `tsc` clean).
+- **Sub-Phase 6.3 *(this commit)***:
+  - Upgraded `electron` in `electron/package.json` from EOL `^30.0.0` (`30.5.1`) to `^45.6.1` (`45.6.1`, resolving all 45 Electron `pnpm audit` advisories; only transitive build-time `electron-builder` advisories in `minimatch`/`cross-spawn`/`tar` remain for `6.8`+ review) and updated `pnpm-lock.yaml` / `pnpm-workspace.yaml`.
+  - Raised `BRIDGE_SHUTDOWN_TIMEOUT_MS` in `electron/src/main.ts` to `9_000` ms (`BRIDGE_CLEAN_EXIT_WAIT_MS = 500`) and added `waitForProcessExit()` before `taskkill /T /F` fallback.
+  - Unified `getSafeStorageMasterKeyPath()` onto shared `safe_storage.bin` with automatic migration from legacy `safe_storage-dev.bin` via `resolveSafeStorageKeyWithStatus()`, added in-memory master key log redaction, removed unused privileged IPC handlers (`safeStorage`, `encryptSecret`, `decryptSecret`, `readImageDataUrl`) from `electron/src/preload.ts` and `electron/src/main.ts`, and added read-only `app:getSafeStorageStatus`.
+  - Hardened `backend/app/core/security.py`, `backend/app/api/settings.py`, `backend/app/api/system.py`, `backend/app/api/health.py`, and `frontend/services/api_bridge.js`: secret saves now fail closed with `SafeStorageUnavailableError` (HTTP `503 SAFE_STORAGE_UNAVAILABLE`) unless `RJ_ALLOW_PLAINTEXT_SECRETS=1`, and non-sensitive `safe_storage` status (`available`, `key_reset`, `decrypt_failures`, `reason`) is exposed via `/health`, `GET /api/system/security-status`, and `GET /api/settings`.
+  - Updated `tests/frontend/preload_contract.test.mjs` and `tests/backend/unit/test_core_security_logger.py`, passed `.\scripts\check.ps1` (`[CHECK_OK]`: `56` frontend `node --test`, `181` backend `pytest`, Ruff & Electron `tsc`/build clean), and verified live Electron `45.6.1` CDP smoke (`0` console/runtime errors).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Proceed to **Sub-Phase 6.3** (`fix(electron): upgrade runtime, align shutdown, and harden secrets`) on `task/packaging-release`.
+- Proceed to **Sub-Phase 6.4** (`fix(ui): fix bulk EXIF, sort persistence, offline UX, and races`) on `task/packaging-release`.

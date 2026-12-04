@@ -27,17 +27,23 @@ from app.core.logger import (
     unregister_listener,
 )
 from app.core.security import (
+    SafeStorageUnavailableError,
     assert_safe_redirect,
     decrypt_secret_from_storage,
     encrypt_secret_for_storage,
+    get_bridge_token,
+    get_safe_storage_status,
     is_blocked_hostname,
     mask_secret_value,
     mask_settings_secrets,
     redact_secrets,
+    reset_safe_storage_runtime_state,
     unmask_preserved_secrets,
     validate_ai_base_url,
     validate_redirect_url,
 )
+from app.db.database import get_engine, init_db, reset_engine
+from app.db.models import AppSetting
 from app.main import app
 
 
@@ -404,3 +410,117 @@ def test_single_source_semver_sync_and_dynamic_config_resolution(
     assert resolve_app_version() == "9.9.9-test.1"
     monkeypatch.delenv("RJ_APP_VERSION", raising=False)
     reset_settings_cache()
+
+
+def test_secret_storage_fails_closed_without_safe_key_and_exposes_security_status(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from sqlmodel import Session
+
+    data_dir = tmp_path / "sec_data"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_BRIDGE_TOKEN", "sec-status-token-63")
+    monkeypatch.delenv("RJ_SAFE_STORAGE_KEY", raising=False)
+    monkeypatch.delenv("RJ_SAFE_STORAGE_KEY_RESET", raising=False)
+    monkeypatch.delenv("RJ_SAFE_STORAGE_REASON", raising=False)
+    monkeypatch.delenv("RJ_ALLOW_PLAINTEXT_SECRETS", raising=False)
+    reset_safe_storage_runtime_state()
+    reset_engine()
+    init_db()
+
+    try:
+        # Fail-closed when RJ_SAFE_STORAGE_KEY is missing, while allowing empty / opaque enc:v1 blobs
+        assert encrypt_secret_for_storage("") == ""
+        assert encrypt_secret_for_storage("enc:v1:externalBlob==") == "enc:v1:externalBlob=="
+        with pytest.raises(SafeStorageUnavailableError):
+            encrypt_secret_for_storage("sk-plaintext-must-be-rejected")
+
+        # Explicit opt-in override allows plaintext only when explicitly enabled
+        monkeypatch.setenv("RJ_ALLOW_PLAINTEXT_SECRETS", "1")
+        assert encrypt_secret_for_storage("sk-explicit-opt-in") == "sk-explicit-opt-in"
+        status_opt_in = get_safe_storage_status()
+        assert status_opt_in["available"] is False
+        assert status_opt_in["plaintext_fallback_allowed"] is True
+        monkeypatch.delenv("RJ_ALLOW_PLAINTEXT_SECRETS", raising=False)
+
+        with TestClient(app) as unauth_tc:
+            health_unauth = unauth_tc.get("/health")
+            assert health_unauth.status_code == 200
+            assert health_unauth.json()["safe_storage_ok"] is False
+            assert unauth_tc.get("/api/system/security-status").status_code == 401
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            # Saving plaintext API keys fails closed with HTTP 503 SAFE_STORAGE_UNAVAILABLE
+            fail_save = tc.put(
+                "/api/settings",
+                json={"api_keys_by_provider": {"OpenAI": ["sk-should-not-persist-plaintext"]}},
+            )
+            assert fail_save.status_code == 503
+            assert fail_save.headers.get("X-Error-Code") == "SAFE_STORAGE_UNAVAILABLE"
+
+            with Session(get_engine()) as session:
+                assert session.get(AppSetting, "api_keys_by_provider") is None
+
+            # Non-secret settings still save cleanly even when safeStorage is unavailable
+            non_secret_save = tc.put("/api/settings", json={"workers": 3})
+            assert non_secret_save.status_code == 200
+            assert non_secret_save.json()["settings"]["workers"] == 3
+
+            sec_unavailable = tc.get("/api/system/security-status")
+            assert sec_unavailable.status_code == 200
+            assert sec_unavailable.json()["safe_storage"]["available"] is False
+            assert sec_unavailable.json()["safe_storage"]["reason"] == "os_encryption_unavailable"
+
+            # Save secret with valid master key A
+            monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "master-key-alpha-63")
+            monkeypatch.setenv("RJ_SAFE_STORAGE_REASON", "ok")
+            ok_health = tc.get("/health")
+            assert ok_health.status_code == 200
+            assert ok_health.json()["safe_storage_ok"] is True
+
+            good_save = tc.put(
+                "/api/settings",
+                json={"api_keys_by_provider": {"OpenAI": ["sk-sealed-secret-123456"]}},
+            )
+            assert good_save.status_code == 200
+            assert good_save.json()["settings"]["safe_storage_status"]["available"] is True
+            assert good_save.json()["settings"]["safe_storage_status"]["decrypt_failures"] == 0
+
+            # Echoing read-only safe_storage_status back on PUT is ignored cleanly (not flagged dropped)
+            echo_put = tc.put(
+                "/api/settings",
+                json={"workers": 4, "safe_storage_status": {"available": False}},
+            )
+            assert echo_put.status_code == 200
+            assert "safe_storage_status" not in echo_put.json()["dropped_keys"]
+
+            # Simulate key reset/rotation to master key B -> decrypt failure count & key_reset propagate
+            monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "master-key-bravo-rotated-63")
+            monkeypatch.setenv("RJ_SAFE_STORAGE_KEY_RESET", "1")
+            monkeypatch.setenv("RJ_SAFE_STORAGE_REASON", "decrypt_mismatch")
+            after_reset = tc.get("/api/settings")
+            assert after_reset.status_code == 200
+            status_after = after_reset.json()["safe_storage_status"]
+            assert status_after["available"] is True
+            assert status_after["key_reset"] is True
+            assert status_after["reason"] == "decrypt_mismatch"
+            assert status_after["decrypt_failures"] == 1
+
+            sec_after = tc.get("/api/system/security-status").json()["safe_storage"]
+            assert sec_after["decrypt_failures"] == 1
+            assert sec_after["key_reset"] is True
+
+            # Verify stored SQLite value was sealed ciphertext, never plaintext
+            with Session(get_engine()) as session:
+                stored_row = session.get(AppSetting, "api_keys_by_provider")
+                assert stored_row is not None
+                stored_vals = json.loads(stored_row.value)["OpenAI"]
+                assert all(tok.startswith("enc:v1:") for tok in stored_vals)
+                assert "sk-sealed-secret-123456" not in stored_row.value
+    finally:
+        reset_safe_storage_runtime_state()
+        reset_engine()

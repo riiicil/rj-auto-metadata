@@ -41,7 +41,8 @@ export const getBridgeStartupTimeoutMs = (isPackagedOverride?: boolean): number 
 
 const bridgeHealthPollMs = 400;
 const bridgeHealthRequestTimeoutMs = 3_000;
-const bridgeShutdownTimeoutMs = 3_000;
+export const BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000;
+export const BRIDGE_CLEAN_EXIT_WAIT_MS = 500;
 
 export const EXPECTED_APP_NAME = 'RJ Auto Metadata';
 export const APP_USER_MODEL_ID = 'com.rjautometadata.desktop';
@@ -108,16 +109,6 @@ export const ALLOWED_OPEN_FILE_EXTENSIONS = new Set([
 
 const ALLOWED_TEXT_READ_EXTENSIONS = new Set(['.txt', '.json']);
 const MAX_READ_TEXT_BYTES = 512 * 1024;
-
-const ALLOWED_PREVIEW_IMAGE_MIME: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml'
-};
-const MAX_PREVIEW_IMAGE_BYTES = 10 * 1024 * 1024;
 
 const bridgeToken: string =
   (process.env.RJ_BRIDGE_TOKEN || '').trim() || crypto.randomBytes(32).toString('hex');
@@ -269,9 +260,36 @@ export function getElectronSessionDataDir(isPackagedOverride?: boolean): string 
   return path.join(getAppDataRoot(), packaged ? 'electron-session' : 'electron-session-dev');
 }
 
-export function getSafeStorageMasterKeyPath(isPackagedOverride?: boolean): string {
-  const packaged = isPackagedOverride ?? Boolean(app && app.isPackaged);
-  return path.join(getAppDataRoot(), packaged ? 'safe_storage.bin' : 'safe_storage-dev.bin');
+export function getSafeStorageMasterKeyPath(_isPackagedOverride?: boolean): string {
+  return path.join(getAppDataRoot(), 'safe_storage.bin');
+}
+
+export function getLegacyDevSafeStorageMasterKeyPath(): string {
+  return path.join(getAppDataRoot(), 'safe_storage-dev.bin');
+}
+
+export interface SafeStorageStatus {
+  available: boolean;
+  keyReset: boolean;
+  migratedFromDevKey: boolean;
+  reason: string;
+}
+
+export interface SafeStorageKeyResolution {
+  key: string;
+  status: SafeStorageStatus;
+}
+
+let activeSafeStorageKey = '';
+let lastSafeStorageStatus: SafeStorageStatus = {
+  available: false,
+  keyReset: false,
+  migratedFromDevKey: false,
+  reason: 'not_initialized'
+};
+
+export function getSafeStorageStatus(): SafeStorageStatus {
+  return { ...lastSafeStorageStatus };
 }
 
 export function getAppIconPath(): string | undefined {
@@ -291,89 +309,114 @@ export function getAppIconPath(): string | undefined {
   return undefined;
 }
 
-export function encryptSecretWithSafeStorage(
-  plainText: string,
-  safeStorageApi: Pick<typeof safeStorage, 'isEncryptionAvailable' | 'encryptString'> | undefined = safeStorage
-): string {
-  if (!plainText) {
-    return '';
-  }
-  if (
-    !safeStorageApi ||
-    typeof safeStorageApi.isEncryptionAvailable !== 'function' ||
-    !safeStorageApi.isEncryptionAvailable()
-  ) {
-    return plainText;
-  }
-  const encryptedBuf = safeStorageApi.encryptString(plainText);
-  return `enc:v1:${encryptedBuf.toString('base64')}`;
-}
-
-export function decryptSecretWithSafeStorage(
-  cipherText: string,
-  safeStorageApi: Pick<typeof safeStorage, 'isEncryptionAvailable' | 'decryptString'> | undefined = safeStorage
-): string {
-  if (!cipherText) {
-    return '';
-  }
-  if (!cipherText.startsWith('enc:v1:')) {
-    return cipherText;
-  }
-  if (
-    !safeStorageApi ||
-    typeof safeStorageApi.isEncryptionAvailable !== 'function' ||
-    !safeStorageApi.isEncryptionAvailable()
-  ) {
-    return '';
-  }
-  const b64 = cipherText.slice('enc:v1:'.length);
-  try {
-    const rawBuf = Buffer.from(b64, 'base64');
-    return safeStorageApi.decryptString(rawBuf);
-  } catch {
-    return '';
-  }
-}
-
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function getOrCreateSafeStorageKey(
+export function resolveSafeStorageKeyWithStatus(
   safeStorageApi:
     | Pick<typeof safeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString'>
     | undefined = safeStorage,
   keyFileOverride?: string
-): string {
+): SafeStorageKeyResolution {
   const envKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
   if (envKey) {
-    return envKey;
+    activeSafeStorageKey = envKey;
+    lastSafeStorageStatus = {
+      available: true,
+      keyReset: false,
+      migratedFromDevKey: false,
+      reason: 'env_override'
+    };
+    return { key: envKey, status: getSafeStorageStatus() };
   }
   if (
     !safeStorageApi ||
     typeof safeStorageApi.isEncryptionAvailable !== 'function' ||
     !safeStorageApi.isEncryptionAvailable()
   ) {
-    return '';
+    activeSafeStorageKey = '';
+    lastSafeStorageStatus = {
+      available: false,
+      keyReset: false,
+      migratedFromDevKey: false,
+      reason: 'os_encryption_unavailable'
+    };
+    const warnMsg = 'OS safeStorage encryption is unavailable; secret persistence is disabled.';
+    appendDailyDebugLog('electron:security', warnMsg);
+    console.warn(`[RJ Auto Metadata bridge] ${warnMsg}`);
+    return { key: '', status: getSafeStorageStatus() };
   }
 
   const keyFile = keyFileOverride || getSafeStorageMasterKeyPath();
+  let keyReset = false;
+
   if (fs.existsSync(keyFile)) {
     try {
       const encoded = fs.readFileSync(keyFile, 'utf8').trim();
       if (encoded) {
         const decrypted = safeStorageApi.decryptString(Buffer.from(encoded, 'base64')).trim();
         if (decrypted) {
-          return decrypted;
+          activeSafeStorageKey = decrypted;
+          lastSafeStorageStatus = {
+            available: true,
+            keyReset: false,
+            migratedFromDevKey: false,
+            reason: 'ok'
+          };
+          return { key: decrypted, status: getSafeStorageStatus() };
         }
       }
+      keyReset = true;
     } catch (error) {
-      console.log(`[RJ Auto Metadata bridge] Regenerating safeStorage key after decrypt mismatch: ${formatError(error)}`);
+      const msg = `Regenerating safeStorage key after decrypt mismatch: ${formatError(error)}`;
+      appendDailyDebugLog('electron:security', msg);
+      console.warn(`[RJ Auto Metadata bridge] ${msg}`);
       try {
         const backupFile = `${keyFile}.bak.${Date.now()}`;
         fs.copyFileSync(keyFile, backupFile);
       } catch {
         // Best-effort backup before key regeneration
+      }
+      keyReset = true;
+    }
+  } else if (!keyFileOverride) {
+    const legacyDevKeyFile = getLegacyDevSafeStorageMasterKeyPath();
+    if (fs.existsSync(legacyDevKeyFile)) {
+      try {
+        const encoded = fs.readFileSync(legacyDevKeyFile, 'utf8').trim();
+        if (encoded) {
+          const decrypted = safeStorageApi.decryptString(Buffer.from(encoded, 'base64')).trim();
+          if (decrypted) {
+            fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+            const sealed = safeStorageApi.encryptString(decrypted).toString('base64');
+            fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
+            appendDailyDebugLog(
+              'electron:security',
+              'Migrated legacy safe_storage-dev.bin master key to shared safe_storage.bin.'
+            );
+            activeSafeStorageKey = decrypted;
+            lastSafeStorageStatus = {
+              available: true,
+              keyReset: false,
+              migratedFromDevKey: true,
+              reason: 'migrated_legacy_dev_key'
+            };
+            return { key: decrypted, status: getSafeStorageStatus() };
+          }
+        }
+        keyReset = true;
+      } catch (error) {
+        const msg = `Legacy dev safeStorage key failed decrypt and was backed up: ${formatError(error)}`;
+        appendDailyDebugLog('electron:security', msg);
+        console.warn(`[RJ Auto Metadata bridge] ${msg}`);
+        try {
+          const backupFile = `${legacyDevKeyFile}.bak.${Date.now()}`;
+          fs.copyFileSync(legacyDevKeyFile, backupFile);
+        } catch {
+          // Best-effort backup before rotating key
+        }
+        keyReset = true;
       }
     }
   }
@@ -383,11 +426,36 @@ export function getOrCreateSafeStorageKey(
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     const sealed = safeStorageApi.encryptString(generated).toString('base64');
     fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
-    return generated;
+    activeSafeStorageKey = generated;
+    lastSafeStorageStatus = {
+      available: true,
+      keyReset,
+      migratedFromDevKey: false,
+      reason: keyReset ? 'decrypt_mismatch' : 'initialized'
+    };
+    return { key: generated, status: getSafeStorageStatus() };
   } catch (error) {
-    console.warn(`[RJ Auto Metadata bridge] safeStorage key setup skipped: ${formatError(error)}`);
-    return '';
+    const msg = `safeStorage key setup skipped: ${formatError(error)}`;
+    appendDailyDebugLog('electron:security', msg);
+    console.warn(`[RJ Auto Metadata bridge] ${msg}`);
+    activeSafeStorageKey = '';
+    lastSafeStorageStatus = {
+      available: false,
+      keyReset,
+      migratedFromDevKey: false,
+      reason: 'key_setup_failed'
+    };
+    return { key: '', status: getSafeStorageStatus() };
   }
+}
+
+export function getOrCreateSafeStorageKey(
+  safeStorageApi:
+    | Pick<typeof safeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString'>
+    | undefined = safeStorage,
+  keyFileOverride?: string
+): string {
+  return resolveSafeStorageKeyWithStatus(safeStorageApi, keyFileOverride).key;
 }
 
 export function buildContentSecurityPolicy(): string {
@@ -507,31 +575,6 @@ export function readAllowedTextFileSync(
       return null;
     }
     return fs.readFileSync(resolved, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-export function readImagePreviewDataUrl(filePath: string, allowedRoots?: string[]): string | null {
-  if (!filePath || typeof filePath !== 'string') {
-    return null;
-  }
-  const resolved = path.resolve(filePath.trim());
-  if (allowedRoots !== undefined && !isAllowedOpenPath(resolved, allowedRoots)) {
-    return null;
-  }
-  const ext = path.extname(resolved).toLowerCase();
-  const mime = ALLOWED_PREVIEW_IMAGE_MIME[ext];
-  if (!mime || !fs.existsSync(resolved)) {
-    return null;
-  }
-  try {
-    const stats = fs.statSync(resolved);
-    if (!stats.isFile() || stats.size <= 0 || stats.size > MAX_PREVIEW_IMAGE_BYTES) {
-      return null;
-    }
-    const raw = fs.readFileSync(resolved);
-    return `data:${mime};base64,${raw.toString('base64')}`;
   } catch {
     return null;
   }
@@ -710,6 +753,7 @@ export function redactBridgeLogText(text: string, extraSecrets: readonly string[
     bridgeToken,
     process.env.RJ_BRIDGE_TOKEN || '',
     process.env.RJ_SAFE_STORAGE_KEY || '',
+    activeSafeStorageKey,
     ...extraSecrets
   ];
   for (const rawSecret of secretLiterals) {
@@ -820,7 +864,7 @@ async function waitForBridgeHealth(proc?: ChildProcess | null): Promise<boolean>
 export async function requestGracefulBridgeShutdown(
   fetchImpl: typeof fetch = fetch,
   tokenOverride: string = bridgeToken,
-  timeoutMs: number = bridgeShutdownTimeoutMs
+  timeoutMs: number = BRIDGE_SHUTDOWN_TIMEOUT_MS
 ): Promise<boolean> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -838,12 +882,54 @@ export async function requestGracefulBridgeShutdown(
   }
 }
 
+export function waitForProcessExit(
+  proc: ChildProcess | null | undefined,
+  timeoutMs: number = BRIDGE_CLEAN_EXIT_WAIT_MS
+): Promise<boolean> {
+  if (!proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
+    return Promise.resolve(true);
+  }
+  if (timeoutMs <= 0) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const onDone = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      proc.removeListener('exit', onDone);
+      proc.removeListener('close', onDone);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      proc.removeListener('exit', onDone);
+      proc.removeListener('close', onDone);
+      resolve(proc.exitCode !== null || proc.signalCode !== null);
+    }, timeoutMs);
+    proc.once('exit', onDone);
+    proc.once('close', onDone);
+  });
+}
+
 export function stopManagedFastApiBridge(
   procOverride: ChildProcess | null = managedBridgeProcess,
   platformOverride: NodeJS.Platform = process.platform,
   spawnSyncImpl: typeof spawnSync = spawnSync
 ): void {
   if (!procOverride || procOverride.killed) {
+    return;
+  }
+  if (procOverride.exitCode !== null || procOverride.signalCode !== null) {
+    if (procOverride === managedBridgeProcess) {
+      managedBridgeProcess = null;
+    }
     return;
   }
 
@@ -881,6 +967,7 @@ export interface ShutdownBridgeOptions {
   fetchImpl?: typeof fetch;
   tokenOverride?: string;
   timeoutMs?: number;
+  cleanExitWaitMs?: number;
   platformOverride?: NodeJS.Platform;
   spawnSyncImpl?: typeof spawnSync;
 }
@@ -889,15 +976,29 @@ export async function shutdownAndStopManagedBridge(
   options: ShutdownBridgeOptions = {}
 ): Promise<void> {
   const proc = options.procOverride !== undefined ? options.procOverride : managedBridgeProcess;
-  if (!proc || proc.killed) {
+  if (!proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
+    if (proc && proc === managedBridgeProcess) {
+      managedBridgeProcess = null;
+    }
     return;
   }
 
   await requestGracefulBridgeShutdown(
     options.fetchImpl ?? fetch,
     options.tokenOverride ?? bridgeToken,
-    options.timeoutMs ?? bridgeShutdownTimeoutMs
+    options.timeoutMs ?? BRIDGE_SHUTDOWN_TIMEOUT_MS
   );
+
+  const exitedCleanly = await waitForProcessExit(
+    proc,
+    options.cleanExitWaitMs ?? BRIDGE_CLEAN_EXIT_WAIT_MS
+  );
+  if (exitedCleanly) {
+    if (proc === managedBridgeProcess) {
+      managedBridgeProcess = null;
+    }
+    return;
+  }
 
   stopManagedFastApiBridge(
     proc,
@@ -1022,6 +1123,19 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
   appendDailyDebugLog('electron:bridge', `Checking FastAPI health at ${getBridgeHealthUrl()}`);
 
   if (await checkBridgeHealth()) {
+    const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
+    const osSafeAvailable = Boolean(
+      safeStorage &&
+        typeof safeStorage.isEncryptionAvailable === 'function' &&
+        safeStorage.isEncryptionAvailable()
+    );
+    activeSafeStorageKey = envSafeKey;
+    lastSafeStorageStatus = {
+      available: Boolean(envSafeKey || osSafeAvailable),
+      keyReset: false,
+      migratedFromDevKey: false,
+      reason: envSafeKey ? 'env_override' : 'external_bridge'
+    };
     appendDailyDebugLog('electron:bridge', 'Reusing existing FastAPI dev bridge with matching token.');
     return;
   }
@@ -1039,7 +1153,7 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
   setActiveBridgePort(selectedPort);
 
   const venvScripts = path.join(repositoryRoot, '.venv', 'Scripts');
-  const safeStorageKey = getOrCreateSafeStorageKey();
+  const safeStorageResolution = resolveSafeStorageKeyWithStatus();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${venvScripts}${path.delimiter}${process.env.PATH || ''}`,
@@ -1052,7 +1166,10 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
     RJ_APP_DATA_DIR: getAppDataRoot(),
     RJ_TOOLS_DIR: getToolsDir(),
     RJ_LOGS_DIR: getLogsDir(),
-    ...(safeStorageKey ? { RJ_SAFE_STORAGE_KEY: safeStorageKey } : {})
+    RJ_SAFE_STORAGE_AVAILABLE: safeStorageResolution.status.available ? '1' : '0',
+    RJ_SAFE_STORAGE_KEY_RESET: safeStorageResolution.status.keyReset ? '1' : '0',
+    RJ_SAFE_STORAGE_REASON: safeStorageResolution.status.reason,
+    ...(safeStorageResolution.key ? { RJ_SAFE_STORAGE_KEY: safeStorageResolution.key } : {})
   };
 
   const bridgeProcess = spawn(pythonExecutable, [backendEntryPath], {
@@ -1084,6 +1201,19 @@ async function startFastApiBridgeForProduction(): Promise<void> {
   }
 
   if (await checkBridgeHealth()) {
+    const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
+    const osSafeAvailable = Boolean(
+      safeStorage &&
+        typeof safeStorage.isEncryptionAvailable === 'function' &&
+        safeStorage.isEncryptionAvailable()
+    );
+    activeSafeStorageKey = envSafeKey;
+    lastSafeStorageStatus = {
+      available: Boolean(envSafeKey || osSafeAvailable),
+      keyReset: false,
+      migratedFromDevKey: false,
+      reason: envSafeKey ? 'env_override' : 'external_bridge'
+    };
     return;
   }
 
@@ -1099,7 +1229,7 @@ async function startFastApiBridgeForProduction(): Promise<void> {
     return;
   }
 
-  const safeStorageKey = getOrCreateSafeStorageKey();
+  const safeStorageResolution = resolveSafeStorageKeyWithStatus();
   const bridgeProcess = spawn(productionBackendPath, [], {
     cwd: path.dirname(productionBackendPath),
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1115,7 +1245,10 @@ async function startFastApiBridgeForProduction(): Promise<void> {
       RJ_APP_DATA_DIR: getAppDataRoot(),
       RJ_TOOLS_DIR: getToolsDir(),
       RJ_LOGS_DIR: getLogsDir(),
-      ...(safeStorageKey ? { RJ_SAFE_STORAGE_KEY: safeStorageKey } : {})
+      RJ_SAFE_STORAGE_AVAILABLE: safeStorageResolution.status.available ? '1' : '0',
+      RJ_SAFE_STORAGE_KEY_RESET: safeStorageResolution.status.keyReset ? '1' : '0',
+      RJ_SAFE_STORAGE_REASON: safeStorageResolution.status.reason,
+      ...(safeStorageResolution.key ? { RJ_SAFE_STORAGE_KEY: safeStorageResolution.key } : {})
     }
   });
 
@@ -1186,22 +1319,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('get-bridge-token', () => bridgeToken);
   ipcMain.handle('app:getVersion', () => getAppVersion());
   ipcMain.handle('app:getPlatform', () => process.platform);
-
-  ipcMain.handle('safe-storage:is-available', () => {
-    return Boolean(
-      safeStorage &&
-        typeof safeStorage.isEncryptionAvailable === 'function' &&
-        safeStorage.isEncryptionAvailable()
-    );
-  });
-
-  ipcMain.handle('safe-storage:encrypt', (_event, plainText: string) => {
-    return encryptSecretWithSafeStorage(String(plainText || ''));
-  });
-
-  ipcMain.handle('safe-storage:decrypt', (_event, cipherText: string) => {
-    return decryptSecretWithSafeStorage(String(cipherText || ''));
-  });
+  ipcMain.handle('app:getSafeStorageStatus', () => getSafeStorageStatus());
 
   ipcMain.handle('select-folder', async (event) => {
     const win = getWindowFromIpcEvent(event);
@@ -1338,15 +1456,6 @@ function registerIpcHandlers(): void {
     }
     await shell.openExternal(url.trim());
     return true;
-  });
-
-  ipcMain.handle('read-image-data-url', async (_event, targetPath: string) => {
-    if (!(await isAllowedMediaPathWithRefresh(targetPath))) {
-      console.warn(`[RJ Auto Metadata security] Blocked read-image-data-url outside allowed directories: ${String(targetPath)}`);
-      return null;
-    }
-    const roots = await resolveAllowedOpenRoots(false);
-    return readImagePreviewDataUrl(targetPath, roots);
   });
 }
 

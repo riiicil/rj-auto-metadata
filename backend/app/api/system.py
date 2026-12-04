@@ -9,6 +9,7 @@ from sqlmodel import Session
 
 from app.api.folders import validate_folders_preflight
 from app.api.settings import load_merged_settings
+from app.core.security import get_safe_storage_status
 from app.db.database import get_session
 from app.schemas.schemas import ValidateFoldersRequest, ValidateFoldersResponse
 from app.services.dependency_service import (
@@ -42,6 +43,12 @@ def validate_system_folders_endpoint(
 def get_system_dependencies() -> dict[str, Any]:
     """Check runtime availability of ExifTool, Ghostscript, and FFmpeg (PATH then AppData)."""
     return get_dependencies_status()
+
+
+@router.get("/security-status")
+def get_system_security_status() -> dict[str, Any]:
+    """Return non-sensitive OS safeStorage encryption, key-reset, and decrypt-failure status."""
+    return {"safe_storage": get_safe_storage_status()}
 
 
 @router.get("/downloads/status")

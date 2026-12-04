@@ -3,5 +3,7 @@ packages:
 allowBuilds:
   electron: true
   electron-winstaller: false
+minimumReleaseAgeExclude:
+  - electron@45.6.1
 onlyBuiltDependencies:
   - "electron"

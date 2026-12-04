@@ -27,9 +27,11 @@ from app.core.provider_presets import (
 )
 from app.core.security import (
     SECRET_FIELD_KEYS,
+    SafeStorageUnavailableError,
     compute_api_key_lengths_by_provider,
-    decrypt_settings_secrets,
+    decrypt_settings_secrets_with_status,
     encrypt_settings_secrets,
+    get_safe_storage_status,
     mask_settings_secrets,
     unmask_preserved_secrets,
     validate_ai_base_url,
@@ -50,7 +52,7 @@ from app.schemas.schemas import (
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 _VALID_SETTING_KEYS = frozenset(AppSettingsSchema.model_fields.keys())
-_READ_ONLY_COMPUTED_SETTING_KEYS = frozenset({"api_key_lengths_by_provider"})
+_READ_ONLY_COMPUTED_SETTING_KEYS = frozenset({"api_key_lengths_by_provider", "safe_storage_status"})
 _LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "delay": (0, 3600),
     "workers": (1, 100),
@@ -141,9 +143,10 @@ def _load_stored_settings_raw(db: Session) -> dict[str, Any]:
 
 
 def _serialize_masked_settings(decrypted_settings: dict[str, Any]) -> dict[str, Any]:
-    """Return masked settings paired with non-sensitive per-key length metadata."""
+    """Return masked settings paired with non-sensitive per-key length and safeStorage metadata."""
     masked = mask_settings_secrets(decrypted_settings)
     masked["api_key_lengths_by_provider"] = compute_api_key_lengths_by_provider(decrypted_settings)
+    masked["safe_storage_status"] = get_safe_storage_status()
     return masked
 
 
@@ -151,7 +154,8 @@ def load_merged_settings(db: Session, *, decrypt: bool = True) -> dict[str, Any]
     """Load effective settings, decrypting secrets sealed with RJ_SAFE_STORAGE_KEY if requested."""
     raw = _load_stored_settings_raw(db)
     if decrypt:
-        return decrypt_settings_secrets(raw)
+        decrypted, _ = decrypt_settings_secrets_with_status(raw)
+        return decrypted
     return raw
 
 
@@ -255,7 +259,14 @@ def _persist_validated_settings(
         raise HTTPException(status_code=422, detail=json.loads(exc.json())) from exc
 
     saved_payload = {k: validated[k] for k in prepared}
-    encrypted_updates = encrypt_settings_secrets(saved_payload)
+    try:
+        encrypted_updates = encrypt_settings_secrets(saved_payload)
+    except SafeStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"X-Error-Code": "SAFE_STORAGE_UNAVAILABLE"},
+        ) from exc
     now = utc_now()
 
     for key, val in encrypted_updates.items():

@@ -7,18 +7,18 @@ contextBridge.exposeInMainWorld('rjMeta', {
   getBridgeToken: () => ipcRenderer.invoke('get-bridge-token') as Promise<string>,
   getVersion: () => ipcRenderer.invoke('app:getVersion') as Promise<string>,
   getPlatform: () => ipcRenderer.invoke('app:getPlatform') as Promise<string>,
+  getSafeStorageStatus: () =>
+    ipcRenderer.invoke('app:getSafeStorageStatus') as Promise<{
+      available: boolean;
+      keyReset: boolean;
+      migratedFromDevKey: boolean;
+      reason: string;
+    }>,
   windowControls: {
     minimize: () => ipcRenderer.invoke('rjam-window:minimize') as Promise<void>,
     maximizeOrRestore: () => ipcRenderer.invoke('rjam-window:maximize-or-restore') as Promise<boolean>,
     close: () => ipcRenderer.invoke('rjam-window:close') as Promise<void>
   },
-  safeStorage: {
-    isAvailable: () => ipcRenderer.invoke('safe-storage:is-available') as Promise<boolean>,
-    encrypt: (plainText: string) => ipcRenderer.invoke('safe-storage:encrypt', plainText) as Promise<string>,
-    decrypt: (cipherText: string) => ipcRenderer.invoke('safe-storage:decrypt', cipherText) as Promise<string>
-  },
-  encryptSecret: (plainText: string) => ipcRenderer.invoke('safe-storage:encrypt', plainText) as Promise<string>,
-  decryptSecret: (cipherText: string) => ipcRenderer.invoke('safe-storage:decrypt', cipherText) as Promise<string>,
   selectFolder: () => ipcRenderer.invoke('select-folder') as Promise<string | null>,
   selectFolders: () => ipcRenderer.invoke('select-folders') as Promise<string[]>,
   selectFile: (allowedExtensions?: string[]) =>
@@ -36,7 +36,5 @@ contextBridge.exposeInMainWorld('rjMeta', {
   openPath: (targetPath: string) => ipcRenderer.invoke('open-path', targetPath) as Promise<boolean>,
   showItemInFolder: (targetPath: string) =>
     ipcRenderer.invoke('show-item-in-folder', targetPath) as Promise<boolean>,
-  openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url) as Promise<boolean>,
-  readImageDataUrl: (targetPath: string) =>
-    ipcRenderer.invoke('read-image-data-url', targetPath) as Promise<string | null>
+  openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url) as Promise<boolean>
 });
