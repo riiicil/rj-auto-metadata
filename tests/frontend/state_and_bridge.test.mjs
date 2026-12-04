@@ -6,7 +6,12 @@ import { BridgeWsClient } from '../../frontend/services/ws_client.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { AppStore, UI_SESSION_STORAGE_KEY } from '../../frontend/state.js';
-import { refreshBootstrapData } from '../../frontend/app.js';
+import {
+  bootstrapApp,
+  evaluateSafeStorageWarning,
+  mergeSafeStorageStatus,
+  refreshBootstrapData
+} from '../../frontend/app.js';
 import { paginateItems } from '../../frontend/components/pagination.js';
 import { AppRouter, normalizeRoute, routeToHash } from '../../frontend/router.js';
 
@@ -90,6 +95,13 @@ test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoin
   assert.equal(blob.type, 'image/jpeg');
   assert.equal(calls[6].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
   assert.equal(calls[6].init.headers['X-Bridge-Token'], 'secret-bridge-token');
+
+  assert.equal(typeof bridge.importLegacySettings, 'undefined');
+  assert.equal(typeof bridge.retryFailed, 'function');
+  await bridge.retryFailed(12, { include_cancelled: true, auto_start: true });
+  assert.equal(calls[7].url, 'http://127.0.0.1:8777/api/jobs/12/retry-failed');
+  assert.equal(calls[7].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[7].init.body), { include_cancelled: true, auto_start: true });
 
   await assert.rejects(
     () => bridge.exportJobCsvs(10, { output_dir: 'C:\\Out', platforms: ['adobe_stock'] }),
@@ -499,7 +511,7 @@ test('AppStore persists UI session prefs and refreshBootstrapData restores lastD
   store1.patchResults({
     viewMode: 'list',
     pageSize: 25,
-    sortBy: 'title',
+    sortBy: 'title_len',
     sortDir: 'desc',
     activeTab: 'csv',
     csvPlatform: 'shutterstock'
@@ -521,7 +533,7 @@ test('AppStore persists UI session prefs and refreshBootstrapData restores lastD
   assert.deepEqual(store2.getState().workspace.sourcePaths, ['C:\\Media\\alive.jpg', 'C:\\Media\\missing.jpg']);
   assert.equal(store2.getState().results.viewMode, 'list');
   assert.equal(store2.getState().results.pageSize, 25);
-  assert.equal(store2.getState().results.sortBy, 'title');
+  assert.equal(store2.getState().results.sortBy, 'title_len');
   assert.equal(store2.getState().results.sortDir, 'desc');
   assert.equal(store2.getState().results.activeTab, 'csv');
   assert.equal(store2.getState().results.csvPlatform, 'shutterstock');
@@ -808,4 +820,396 @@ test('Addendum 11: synced Results/Logs selectedJobId, removeJobLogs, finished po
   } finally {
     globalThis.window = prevWin;
   }
+});
+
+test('Sub-Phase 6.4: all 5 Results sort keys persist across reload and WS item_update null clears stale errors', () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v))
+  };
+
+  for (const validSort of ['order', 'filename', 'title_len', 'kw_count', 'size']) {
+    const s1 = new AppStore({ storage: mockStorage });
+    s1.patchResults({ sortBy: validSort });
+    assert.equal(s1.getState().results.sortBy, validSort);
+
+    const s2 = new AppStore({ storage: mockStorage });
+    assert.equal(s2.getState().results.sortBy, validSort);
+  }
+
+  // Unsupported/legacy sort key normalizes to 'order'
+  const sInvalid = new AppStore({ storage: mockStorage });
+  sInvalid.patchResults({ sortBy: 'title' });
+  assert.equal(sInvalid.getState().results.sortBy, 'order');
+
+  // WS item_update null clearing vs omitted property preservation
+  const wsStore = new AppStore({ storage: null });
+  wsStore.setActiveJob(
+    { id: 9, job_uid: 'uid-9', status: 'running' },
+    [
+      {
+        id: 91,
+        job_id: 9,
+        filename: 'broken.jpg',
+        status: 'failed',
+        error_code: 'EXIF_FAILED',
+        error_message: 'ExifTool timeout'
+      }
+    ]
+  );
+  wsStore.patchResults({
+    selectedJobId: 9,
+    items: [
+      {
+        id: 91,
+        job_id: 9,
+        filename: 'broken.jpg',
+        status: 'failed',
+        error_code: 'EXIF_FAILED',
+        error_message: 'ExifTool timeout'
+      }
+    ]
+  });
+
+  // Omitting error_code/error_message preserves existing errors
+  wsStore.applyWsEvent({
+    type: 'item_update',
+    job_id: 9,
+    item_id: 91,
+    status: 'running',
+    pipeline_step: 'embed_exif'
+  });
+  assert.equal(wsStore.getState().activeItems[0].error_code, 'EXIF_FAILED');
+  assert.equal(wsStore.getState().activeItems[0].error_message, 'ExifTool timeout');
+  assert.equal(wsStore.getState().results.items[0].error_code, 'EXIF_FAILED');
+  assert.equal(wsStore.getState().results.items[0].error_message, 'ExifTool timeout');
+
+  // Explicit null clears stale error fields across activeItems and results.items
+  wsStore.applyWsEvent({
+    type: 'item_update',
+    job_id: 9,
+    item_id: 91,
+    status: 'completed',
+    exif_status: 'exif_ok',
+    error_code: null,
+    error_message: null
+  });
+  assert.equal(wsStore.getState().activeItems[0].error_code, '');
+  assert.equal(wsStore.getState().activeItems[0].error_message, '');
+  assert.equal(wsStore.getState().results.items[0].error_code, '');
+  assert.equal(wsStore.getState().results.items[0].error_message, '');
+});
+
+test('Sub-Phase 6.4: bootstrapApp renders offline recovery banner with Retry Connection and safeStorage warning banners', async () => {
+  let healthReady = false;
+  let safeStatusFromElectron = { available: true, keyReset: false, reason: 'ok' };
+  const dom = installDomGlobals({
+    rjMeta: {
+      getVersion: async () => '4.0.0-dev.0',
+      getPlatform: async () => 'win32',
+      getSafeStorageStatus: async () => safeStatusFromElectron
+    }
+  });
+  const doc = dom.document;
+  const store = new AppStore({ storage: null });
+  let boot = null;
+  try {
+    const fakeWs = {
+      status: 'disconnected',
+      on() {},
+      connect: async () => {
+        fakeWs.status = 'connected';
+      },
+      disconnect() {
+        fakeWs.status = 'disconnected';
+      },
+      getStatus: () => fakeWs.status
+    };
+    const fakeApi = {
+      buildWsUrl: async () => 'ws://127.0.0.1:8777/ws/jobs?token=test',
+      health: async () => {
+        if (!healthReady) {
+          throw new Error('ECONNREFUSED');
+        }
+        return { status: 'ok', version: '4.0.0-dev.0', safe_storage_ok: true };
+      },
+      getSettings: async () => ({
+        output_dir: 'C:\\Out',
+        csv_export_platforms: ['adobe_stock'],
+        safe_storage_status: {
+          available: true,
+          key_reset: false,
+          decrypt_failures: 2,
+          plaintext_fallback_allowed: false,
+          reason: 'ok'
+        }
+      }),
+      getProviders: async () => ({ providers: [{ name: 'Gemini', has_key: false }] }),
+      getDependencies: async () => ({}),
+      getDownloadStatus: async () => ({}),
+      listJobs: async () => ({ jobs: [] })
+    };
+
+    safeStatusFromElectron = { available: false, keyReset: false, reason: 'os_encryption_unavailable' };
+    boot = await bootstrapApp({
+      api: fakeApi,
+      store,
+      wsClient: fakeWs,
+      healthCheckOptions: { maxAttempts: 1, intervalMs: 0 },
+      retryHealthOptions: { maxAttempts: 1, intervalMs: 0 }
+    });
+
+    assert.equal(store.getState().bridgeStatus, 'offline');
+    const bannersHost = doc.getElementById('appSystemBanners');
+    assert.equal(bannersHost.hidden, false);
+    const offlineBanner = doc.getElementById('bridgeOfflineBanner');
+    assert.ok(offlineBanner);
+    assert.ok(offlineBanner.textContent.includes('app_debug.log'));
+    const safeBanner1 = doc.getElementById('safeStorageWarningBanner');
+    assert.ok(safeBanner1);
+    assert.ok(safeBanner1.textContent.includes('OS safeStorage encryption is unavailable'));
+
+    // Retry Connection while backend wakes up recovers cleanly
+    healthReady = true;
+    doc.getElementById('bridgeRetryConnectBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(store.getState().bridgeStatus, 'connected');
+    assert.equal(doc.getElementById('bridgeOfflineBanner'), null);
+
+    // Backend reported decrypt_failures=2 -> warning banner stays visible and can be dismissed
+    const safeBanner2 = doc.getElementById('safeStorageWarningBanner');
+    assert.ok(safeBanner2);
+    assert.ok(safeBanner2.textContent.includes('2 stored API key(s) could not be decrypted'));
+    doc.getElementById('safeStorageWarningDismissBtn').click();
+    assert.equal(doc.getElementById('safeStorageWarningBanner'), null);
+    assert.equal(bannersHost.hidden, true);
+
+    // key_reset warning evaluates cleanly
+    const resetWarn = evaluateSafeStorageWarning(
+      mergeSafeStorageStatus({ available: true, key_reset: true, decrypt_failures: 0 }, null)
+    );
+    assert.equal(resetWarn?.tone, 'warning');
+    assert.ok(resetWarn?.message.includes('Workspace -> AI Engine'));
+  } finally {
+    boot?.destroy?.();
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.6: WS connected replays matching active-job events, blocks Ctrl+1..5 behind open modals, and resyncs active job on reconnect', async () => {
+  // 1. AppStore connected event replay for matching activeJob vs null/unrelated isolation
+  const replayStore = new AppStore({ storage: null });
+  replayStore.setActiveJob(
+    { id: 15, job_uid: 'uid-15', status: 'running', total_items: 2, completed_items: 0 },
+    [{ id: 151, job_id: 15, filename: 'a.jpg', status: 'running', pipeline_step: 'prepare_media' }]
+  );
+  replayStore.applyWsEvent({
+    type: 'connected',
+    recent_events: [
+      { type: 'job_started', job_id: 99, job_uid: 'uid-99', total_items: 5 },
+      { type: 'item_update', job_id: 99, item_id: 991, status: 'completed', title: 'Ignore Me' },
+      { type: 'log', timestamp: '2026-12-04 12:00:00.000', level: 'INFO', job_id: 'uid-15', db_job_id: 15, message: 'Replayed log' },
+      { type: 'item_update', job_id: 15, item_id: 151, status: 'completed', exif_status: 'exif_ok', title: 'Replayed Title' },
+      { type: 'job_progress', job_id: 15, status: 'running', total_items: 2, completed_items: 1 },
+      { type: 'circuit_breaker', job_id: 15, fatal: false, error_code: 'RATE_LIMIT', reason: 'Transient' },
+      { type: 'csv_export', job_id: 15, ok: true },
+      { type: 'job_finished', job_id: 15, status: 'partial_failed', total_items: 2, completed_items: 1, failed_items: 1 }
+    ]
+  });
+
+  assert.equal(replayStore.getState().activeItems.length, 1);
+  assert.equal(replayStore.getState().activeItems[0].title, 'Replayed Title');
+  assert.equal(replayStore.getState().activeItems[0].status, 'completed');
+  assert.equal(replayStore.getState().activeJob.status, 'partial_failed');
+  assert.equal(replayStore.getState().activeJob.completed_items, 1);
+  assert.equal(replayStore.getState().circuitBreaker?.error_code, 'RATE_LIMIT');
+  assert.equal(replayStore.getState().lastCsvExport?.job_id, 15);
+  assert.equal(replayStore.getState().lastJobFinished?.job_id, 15);
+  assert.equal(replayStore.getState().logs.length, 1);
+
+  // Cleared workspace (activeJob === null) ignores buffered non-log events
+  replayStore.clearWorkspaceQueue();
+  replayStore.applyWsEvent({
+    type: 'connected',
+    recent_events: [
+      { type: 'job_started', job_id: 15, total_items: 2 },
+      { type: 'item_update', job_id: 15, item_id: 152, status: 'completed', title: 'Ghost' },
+      { type: 'job_finished', job_id: 15, status: 'completed', completed_items: 2 }
+    ]
+  });
+  assert.equal(replayStore.getState().activeJob, null);
+  assert.equal(replayStore.getState().activeItems.length, 0);
+  assert.equal(replayStore.getState().lastJobFinished, null);
+
+  // 2. bootstrapApp blocks Ctrl+1..5 while modal is visible and resyncs active job on WS reconnect
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  const win = dom.window;
+  const store = new AppStore({ storage: null });
+  let boot = null;
+  try {
+    const wsHandlers = new Map();
+    const fakeWs = {
+      status: 'disconnected',
+      on(eventName, fn) {
+        if (!wsHandlers.has(eventName)) {
+          wsHandlers.set(eventName, new Set());
+        }
+        wsHandlers.get(eventName).add(fn);
+      },
+      emit(eventName, payload) {
+        if (eventName === 'status') {
+          fakeWs.status = payload;
+        }
+        for (const fn of wsHandlers.get(eventName) || []) {
+          fn(payload);
+        }
+      },
+      connect: async () => {
+        fakeWs.emit('status', 'connected');
+      },
+      disconnect() {
+        fakeWs.status = 'disconnected';
+      },
+      getStatus: () => fakeWs.status
+    };
+
+    const getJobCalls = [];
+    const listItemCalls = [];
+    const fakeApi = {
+      buildWsUrl: async () => 'ws://127.0.0.1:8777/ws/jobs?token=test',
+      health: async () => ({ status: 'ok', version: '4.0.0-dev.0', safe_storage_ok: true }),
+      getSettings: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['adobe_stock'] }),
+      getProviders: async () => ({ providers: [{ name: 'Gemini', has_key: false }] }),
+      getDependencies: async () => ({}),
+      getDownloadStatus: async () => ({}),
+      listJobs: async () => ({
+        jobs: [{ id: 88, job_uid: 'uid-88', status: 'running', total_items: 1, completed_items: 0 }]
+      }),
+      getJob: async (id) => {
+        getJobCalls.push(id);
+        return { id, job_uid: 'uid-88', status: 'completed', total_items: 1, completed_items: 1 };
+      },
+      listJobItems: async (id) => {
+        listItemCalls.push(id);
+        return { items: [{ id: 881, job_id: id, filename: 'synced.jpg', status: 'completed', title: 'Synced After Reconnect' }] };
+      },
+      getJobExports: async () => ({ files: [] })
+    };
+
+    boot = await bootstrapApp({
+      api: fakeApi,
+      store,
+      wsClient: fakeWs,
+      healthCheckOptions: { maxAttempts: 1, intervalMs: 0 }
+    });
+
+    // Initial connect must not redundantly call getJob beyond bootstrap
+    assert.equal(getJobCalls.length, 0);
+    assert.equal(store.getState().route, 'workspace');
+
+    // Open modal -> Ctrl+2 / Ctrl+4 must NOT navigate away
+    const modalRoot = doc.getElementById('modalRoot');
+    modalRoot.hidden = false;
+    win.dispatchEvent({ type: 'keydown', key: '2', ctrlKey: true, altKey: false, shiftKey: false, preventDefault: () => {} });
+    assert.equal(store.getState().route, 'workspace');
+
+    // Close modal -> Ctrl+2 navigates normally
+    modalRoot.hidden = true;
+    win.dispatchEvent({ type: 'keydown', key: '2', ctrlKey: true, altKey: false, shiftKey: false, preventDefault: () => {} });
+    assert.equal(store.getState().route, 'results');
+
+    // Simulate WS drop + reconnect while activeJob (88) is still marked running -> triggers resync
+    const listCallsBeforeReconnect = listItemCalls.length;
+    fakeWs.emit('status', 'reconnecting');
+    fakeWs.emit('status', 'connected');
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.deepEqual(getJobCalls, [88]);
+    assert.equal(listItemCalls.length, listCallsBeforeReconnect + 1);
+    assert.equal(store.getState().activeJob.status, 'completed');
+    assert.equal(store.getState().activeItems[0].title, 'Synced After Reconnect');
+  } finally {
+    boot?.destroy?.();
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.7: ApiBridge reset endpoints, SettingsAutosave.cancel, and AppStore reset helpers', async () => {
+  const calls = [];
+  const bridge = new ApiBridge({
+    tokenOverride: 'tok-67',
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, method: opts.method });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : '') },
+        json: async () => ({ status: 'ok', settings: { provider: 'Gemini', skip_move_originals_confirm: false } })
+      };
+    }
+  });
+
+  await bridge.resetSettings();
+  await bridge.factoryReset();
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${new URL(c.url).pathname}`),
+    ['POST /api/settings/reset', 'POST /api/system/factory-reset']
+  );
+
+  // SettingsAutosave.cancel aborts pending debounced saves without calling saveSettings
+  let saveCalls = 0;
+  const memMap = new Map();
+  const mockStorage = {
+    getItem: (k) => memMap.get(k) ?? null,
+    setItem: (k, v) => memMap.set(k, String(v)),
+    removeItem: (k) => memMap.delete(k)
+  };
+  const store = new AppStore({ storage: mockStorage });
+  const autosave = new SettingsAutosave({
+    api: {
+      saveSettings: async () => {
+        saveCalls += 1;
+        return { settings: store.getState().settings };
+      }
+    },
+    store,
+    delayMs: 30
+  });
+  void autosave.queuePatch({ vision_max_edge_px: 1536 });
+  assert.equal(autosave.hasPending(), true);
+  await autosave.cancel();
+  assert.equal(autosave.hasPending(), false);
+  assert.equal(store.getState().autosaveStatus, 'idle');
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(saveCalls, 0);
+
+  // AppStore.resetUiPreferences removes storage & restores UI prefs while preserving jobs
+  store.patch({ jobs: [{ id: 1, status: 'completed' }], appVersion: '4.0.0-dev.0', bridgeStatus: 'connected' });
+  store.patchWorkspace({ viewMode: 'grid', pageSize: 100 });
+  store.patchResults({ sortBy: 'size', activeTab: 'csv' });
+  assert.ok(mockStorage.getItem(UI_SESSION_STORAGE_KEY));
+
+  store.resetUiPreferences();
+  assert.equal(mockStorage.getItem(UI_SESSION_STORAGE_KEY), null);
+  assert.equal(store.getState().workspace.viewMode, 'list');
+  assert.equal(store.getState().workspace.pageSize, 50);
+  assert.equal(store.getState().results.sortBy, 'order');
+  assert.equal(store.getState().results.activeTab, 'gallery');
+  assert.equal(store.getState().jobs.length, 1);
+
+  // AppStore.resetAllState clears jobs, activeJob, activeItems, logs, storage & resets settings
+  store.setActiveJob({ id: 1, status: 'completed' }, [{ id: 10, filename: 'a.jpg' }]);
+  store.mergeLogs([{ id: 1, message: 'log entry', level: 'INFO', timestamp: '2026-12-04 12:00:00' }]);
+  store.resetAllState({ provider: 'Gemini', vision_max_edge_px: 1024, skip_move_originals_confirm: false });
+  assert.equal(mockStorage.getItem(UI_SESSION_STORAGE_KEY), null);
+  assert.deepEqual(store.getState().jobs, []);
+  assert.equal(store.getState().activeJob, null);
+  assert.deepEqual(store.getState().activeItems, []);
+  assert.deepEqual(store.getState().logs, []);
+  assert.equal(store.getState().bridgeStatus, 'connected');
+  assert.equal(store.getState().appVersion, '4.0.0-dev.0');
+  assert.equal(store.getState().settings.skip_move_originals_confirm, false);
 });

@@ -154,6 +154,8 @@ export function mountResultsPage(container, ctx) {
   const { store, api, autosave, thumbnailLoader } = ctx;
   const cleanupFns = [];
 
+  let disposed = false;
+  let loadSeq = 0;
   let lastLoadedJobId = null;
   let lastJobItemsKey = '';
   let lastGridRenderKey = '';
@@ -309,6 +311,8 @@ export function mountResultsPage(container, ctx) {
         </div>
       </div>
 
+      <div class="rc-inline-note rc-inline-note--warning res-truncation-notice" id="resTruncationNotice" hidden></div>
+
       <div class="page-scroll" id="resGalleryViewHost" style="padding:0;"></div>
 
       <div class="results-csv-layout" id="resCsvViewHost" hidden>
@@ -423,11 +427,17 @@ export function mountResultsPage(container, ctx) {
 
   async function refreshExportsOnly(jobId) {
     if (!jobId) {
-      store.patchResults({ exports: [] });
+      if (!disposed) {
+        store.patchResults({ exports: [] });
+      }
       return;
     }
+    const reqSeq = loadSeq;
     try {
       const expRes = await api.getJobExports(jobId);
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       if (store.getState().results.selectedJobId === jobId || getSelectedJob(store.getState())?.id === jobId) {
         store.patchResults({ exports: expRes?.files || [] });
       }
@@ -451,11 +461,15 @@ export function mountResultsPage(container, ctx) {
     if (!jobId) {
       return;
     }
+    const reqSeq = loadSeq;
     try {
       const [itemsRes, expRes] = await Promise.all([
         api.listJobItems(jobId, { limit: 5000, offset: 0 }),
         api.getJobExports(jobId).catch(() => ({ files: [] }))
       ]);
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       if (store.getState().results.selectedJobId !== jobId && getSelectedJob(store.getState())?.id !== jobId) {
         return;
       }
@@ -473,16 +487,19 @@ export function mountResultsPage(container, ctx) {
   }
 
   async function loadJobData(jobId) {
+    const reqSeq = ++loadSeq;
     if (!jobId) {
       lastAnchorIndex = -1;
-      store.patchResults({
-        items: [],
-        total: 0,
-        exports: [],
-        selectedItemIds: [],
-        checkedItemIds: [],
-        page: 1
-      });
+      if (!disposed) {
+        store.patchResults({
+          items: [],
+          total: 0,
+          exports: [],
+          selectedItemIds: [],
+          checkedItemIds: [],
+          page: 1
+        });
+      }
       return;
     }
     try {
@@ -490,6 +507,9 @@ export function mountResultsPage(container, ctx) {
         api.listJobItems(jobId, { limit: 5000, offset: 0 }),
         api.getJobExports(jobId).catch(() => ({ files: [], output_dir: '' }))
       ]);
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       const items = itemsRes?.items || [];
       lastAnchorIndex = -1;
       store.patchResults({
@@ -504,6 +524,9 @@ export function mountResultsPage(container, ctx) {
       lastGridRenderKey = '';
       lastCsvTableKey = '';
     } catch (err) {
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       showToast(err?.detail || err?.message || 'Failed to load job results', 'error');
     }
   }
@@ -835,9 +858,17 @@ export function mountResultsPage(container, ctx) {
           exportedCount,
           outputDir: resolvedOutDir,
           failedPlatforms: Array.isArray(res?.failed_platforms) ? res.failed_platforms : [],
-          onOpenOutputFolder: () => {
-            if (resolvedOutDir) {
-              void globalThis.window?.rjMeta?.openPath?.(resolvedOutDir);
+          onOpenOutputFolder: async () => {
+            if (!resolvedOutDir || typeof globalThis.window?.rjMeta?.openPath !== 'function') {
+              return;
+            }
+            try {
+              const opened = await globalThis.window.rjMeta.openPath(resolvedOutDir);
+              if (opened === false) {
+                showToast('Unable to open export folder on disk', 'warning');
+              }
+            } catch {
+              showToast('Unable to open export folder on disk', 'warning');
             }
           }
         });
@@ -1253,6 +1284,7 @@ export function mountResultsPage(container, ctx) {
       .map((item, pagePos) => {
         const globalIdx = pageInfo.startIndex + pagePos;
         const kwText = Array.isArray(item.keywords) ? item.keywords.join(', ') : item.keywords_text || '';
+        const itemLabelName = item.filename || 'item';
         const meta = resolveItemPlatformMeta(item, state.settings);
         const rowCls = [
           selectedSet.has(item.id) ? 'is-selected' : '',
@@ -1272,8 +1304,8 @@ export function mountResultsPage(container, ctx) {
             <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
               ${checkCell}
               ${buildFilenameCell(item)}
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(ssDescription)}" ${disabledAttr} /></td>
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" aria-label="${escapeHtml(`Description for ${itemLabelName}`)}" value="${escapeHtml(ssDescription)}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" aria-label="${escapeHtml(`Keywords for ${itemLabelName}`)}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="shutterstock_category" data-item-id="${item.id}"></div></td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_editorial', meta.shutterstock_editorial)}</td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'shutterstock_mature', meta.shutterstock_mature)}</td>
@@ -1288,8 +1320,8 @@ export function mountResultsPage(container, ctx) {
             <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
               ${checkCell}
               ${buildFilenameCell(item)}
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" aria-label="${escapeHtml(`Description for ${itemLabelName}`)}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" aria-label="${escapeHtml(`Keywords for ${itemLabelName}`)}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="country_123rf" data-item-id="${item.id}"></div></td>
               ${buildActionCell(item.id)}
             </tr>
@@ -1301,9 +1333,9 @@ export function mountResultsPage(container, ctx) {
             <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
               ${checkCell}
               ${buildFilenameCell(item)}
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" aria-label="${escapeHtml(`Title for ${itemLabelName}`)}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" aria-label="${escapeHtml(`Description for ${itemLabelName}`)}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" aria-label="${escapeHtml(`Keywords for ${itemLabelName}`)}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-center csv-toggle-cell">${buildCycleBtn(item.id, 'vecteezy_license', meta.vecteezy_license, VECTEEZY_LICENSES)}</td>
               ${buildActionCell(item.id)}
             </tr>
@@ -1315,8 +1347,8 @@ export function mountResultsPage(container, ctx) {
             <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
               ${checkCell}
               ${buildFilenameCell(item)}
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="description" data-item-id="${item.id}" aria-label="${escapeHtml(`Description for ${itemLabelName}`)}" value="${escapeHtml(item.description || '')}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" aria-label="${escapeHtml(`Keywords for ${itemLabelName}`)}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'depositphotos_nudity', meta.depositphotos_nudity)}</td>
               <td class="csv-col-center csv-toggle-cell">${buildToggleBtn(item.id, 'depositphotos_editorial', meta.depositphotos_editorial)}</td>
               ${buildActionCell(item.id)}
@@ -1329,8 +1361,8 @@ export function mountResultsPage(container, ctx) {
             <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
               ${checkCell}
               ${buildFilenameCell(item)}
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
-              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" aria-label="${escapeHtml(`Title for ${itemLabelName}`)}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
+              <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" aria-label="${escapeHtml(`Keywords for ${itemLabelName}`)}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
               <td class="csv-col-center csv-toggle-cell">${buildCycleBtn(item.id, 'miricanvas_tier', meta.miricanvas_tier, ['Premium', 'Standard'])}</td>
               <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="miricanvas_content_type" data-item-id="${item.id}"></div></td>
               ${buildActionCell(item.id)}
@@ -1342,10 +1374,10 @@ export function mountResultsPage(container, ctx) {
           <tr data-csv-row-id="${item.id}" data-csv-idx="${globalIdx}" class="${rowCls}">
             ${checkCell}
             ${buildFilenameCell(item)}
-            <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
-            <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
+            <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="title" data-item-id="${item.id}" aria-label="${escapeHtml(`Title for ${itemLabelName}`)}" value="${escapeHtml(item.title || '')}" ${disabledAttr} /></td>
+            <td class="csv-col-left"><input type="text" class="csv-cell-input" data-csv-field="keywords" data-item-id="${item.id}" aria-label="${escapeHtml(`Keywords for ${itemLabelName}`)}" value="${escapeHtml(kwText)}" ${disabledAttr} /></td>
             <td class="csv-col-left csv-select-cell"><div class="csv-inline-select-host" data-csv-select="adobe_category_id" data-item-id="${item.id}"></div></td>
-            <td class="csv-col-center"><input type="text" class="csv-cell-input" data-csv-meta-key="adobe_releases" data-item-id="${item.id}" value="${escapeHtml(meta.adobe_releases)}" placeholder="Optional" ${disabledAttr} /></td>
+            <td class="csv-col-center"><input type="text" class="csv-cell-input" data-csv-meta-key="adobe_releases" data-item-id="${item.id}" aria-label="${escapeHtml(`Releases for ${itemLabelName}`)}" value="${escapeHtml(meta.adobe_releases)}" placeholder="Optional" ${disabledAttr} /></td>
             ${buildActionCell(item.id)}
           </tr>
         `;
@@ -1696,6 +1728,17 @@ export function mountResultsPage(container, ctx) {
         dirtyCount > 0
           ? `<span class="badge badge--amber tabular-nums">${dirtyCount} Needs Re-export</span>`
           : '';
+    }
+
+    const truncationEl = container.querySelector('#resTruncationNotice');
+    if (truncationEl) {
+      const loadedCount = (state.results?.items || []).length;
+      const totalCount = Number(state.results?.total ?? loadedCount);
+      const truncated = Boolean(job) && totalCount > loadedCount;
+      truncationEl.hidden = !truncated;
+      truncationEl.innerHTML = truncated
+        ? `${renderIcon('alertTriangle')}<span>Showing first ${loadedCount.toLocaleString('en-US')} of ${totalCount.toLocaleString('en-US')} items in this job. Use search or filters to narrow results; CSV export includes all completed items.</span>`
+        : '';
     }
 
     const summaryEl = container.querySelector('#resFooterSummary');
@@ -2123,11 +2166,19 @@ export function mountResultsPage(container, ctx) {
     });
   });
 
-  container.querySelector('#resOpenOutBtn')?.addEventListener('click', () => {
+  container.querySelector('#resOpenOutBtn')?.addEventListener('click', async () => {
     const state = store.getState();
     const dir = getBaseOutputDir(state, getSelectedJob(state));
-    if (dir && window.rjMeta?.openPath) {
-      void window.rjMeta.openPath(dir);
+    if (!dir || typeof globalThis.window?.rjMeta?.openPath !== 'function') {
+      return;
+    }
+    try {
+      const opened = await globalThis.window.rjMeta.openPath(dir);
+      if (opened === false) {
+        showToast('Unable to open output folder on disk', 'warning');
+      }
+    } catch {
+      showToast('Unable to open output folder on disk', 'warning');
     }
   });
 
@@ -2248,6 +2299,9 @@ export function mountResultsPage(container, ctx) {
   cleanupFns.push(unsub);
 
   void api.listJobs({ limit: 50, offset: 0 }).then((res) => {
+    if (disposed) {
+      return;
+    }
     if (Array.isArray(res?.jobs)) {
       const current = store.getState();
       const nextJobId =
@@ -2262,6 +2316,8 @@ export function mountResultsPage(container, ctx) {
   renderAll(store.getState());
 
   return () => {
+    disposed = true;
+    loadSeq += 1;
     cleanupFns.forEach((fn) => fn());
   };
 }

@@ -129,7 +129,6 @@ if (-not $SkipBackendBundle) {
         --collect-submodules app `
         --collect-all resvg_py `
         --collect-data certifi `
-        --collect-data tzdata `
         --copy-metadata rj-auto-metadata-backend `
         --hidden-import app.main `
         --hidden-import uvicorn.logging `
@@ -220,7 +219,7 @@ if (-not $SkipElectronPackage) {
 
     try {
         Copy-Item -Path $SetupExe -Destination (Join-Path $ZipStage 'setup.exe') -Force
-        foreach ($extraFile in @('README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_LICENSES.md')) {
+        foreach ($extraFile in @('README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_LICENSES.md', 'SC.url', 'SUPPORT ME.url')) {
             $srcPath = Join-Path $RepoRoot $extraFile
             if (-not (Test-Path $srcPath)) {
                 Write-Error "Required release archive file missing: $srcPath"

@@ -1,6 +1,6 @@
 {
   "name": "@rj-auto-metadata/electron",
-  "version": "4.0.0-dev.0",
+  "version": "4.0.0",
   "description": "Hardened Electron desktop shell for RJ Auto Metadata.",
   "author": "Riiicil",
   "license": "MIT",
@@ -11,11 +11,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json && electron dist/main.js",
-    "pack": "tsc -p tsconfig.json && npx --yes electron-builder --win"
+    "pack": "tsc -p tsconfig.json && pnpm exec electron-builder --win"
   },
   "devDependencies": {
     "@types/node": "^20.11.30",
-    "electron": "^30.0.0",
+    "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "typescript": "^5.8.3"
   },
@@ -52,6 +52,14 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "../THIRD_PARTY_LICENSES.md",
+        "to": "THIRD_PARTY_LICENSES.md"
       }
     ],
     "win": {

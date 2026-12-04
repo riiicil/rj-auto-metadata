@@ -13,7 +13,7 @@ import {
   mountSwitch
 } from '../components/custom_controls.js';
 import { openWorkspacePreviewModal } from '../components/workspace_preview_modal.js';
-import { openJobFinishedModal } from '../components/dialog_modal.js';
+import { openConfirmDialog, openJobFinishedModal } from '../components/dialog_modal.js';
 import { mountRotatingDonationButton } from '../components/donation.js';
 import { showToast } from '../components/toast.js';
 import { playCompletionSound } from '../services/sound.js';
@@ -134,7 +134,11 @@ export function mountWorkspacePage(container, ctx) {
   let keysMasked = true;
   let revealedProvider = '';
   let revealedDirty = false;
+  let disposed = false;
   let revealSeq = 0;
+  let providerSeq = 0;
+  let verifySeq = 0;
+  let fetchModelsSeq = 0;
   const maskedKeySlotsByProvider = {};
   const keyLengthsByProvider = {};
   let showAllModels = false;
@@ -148,6 +152,8 @@ export function mountWorkspacePage(container, ctx) {
   let lastJobSnapshotKey = '';
   let lastQueueStructureKey = '';
   let lastFooterRenderKey = '';
+  let startingBatch = false;
+  let retryingFailed = false;
   let stopDonationTicker = null;
   let thumbObserver = null;
   cleanupFns.push(() => {
@@ -225,7 +231,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="studio-stage-body" id="wsStageBody">
-            <div id="wsPreflightBannerHost"></div>
+            <div class="ws-preflight-banners" id="wsPreflightBannerHost" hidden></div>
             <div id="wsQueueHost" style="flex:1;display:flex;flex-direction:column;"></div>
           </div>
           <div id="wsPaginationHost" hidden></div>
@@ -234,7 +240,7 @@ export function mountWorkspacePage(container, ctx) {
         <aside class="workspace-inspector" id="wsInspector">
           <div class="hud-sidebar-scroll">
           <div class="hud-section-box ${openSections.output ? 'is-open' : ''}" data-section="output">
-            <button type="button" class="hud-section-header" data-toggle-section="output">
+            <button type="button" class="hud-section-header" data-toggle-section="output" aria-expanded="${openSections.output ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('folderOpen')}
                 <span class="eyebrow-label">Output Setting</span>
@@ -257,7 +263,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.ai ? 'is-open' : ''}" data-section="ai">
-            <button type="button" class="hud-section-header" data-toggle-section="ai">
+            <button type="button" class="hud-section-header" data-toggle-section="ai" aria-expanded="${openSections.ai ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('cpu')}
                 <span class="eyebrow-label">AI Engine</span>
@@ -330,7 +336,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.prompt ? 'is-open' : ''}" data-section="prompt">
-            <button type="button" class="hud-section-header" data-toggle-section="prompt">
+            <button type="button" class="hud-section-header" data-toggle-section="prompt" aria-expanded="${openSections.prompt ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('sparkles')}
                 <span class="eyebrow-label">Prompt & Length Bounds</span>
@@ -376,7 +382,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.pipeline ? 'is-open' : ''}" data-section="pipeline">
-            <button type="button" class="hud-section-header" data-toggle-section="pipeline">
+            <button type="button" class="hud-section-header" data-toggle-section="pipeline" aria-expanded="${openSections.pipeline ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('sliders')}
                 <span class="eyebrow-label">Pipeline & Concurrency</span>
@@ -422,7 +428,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.csv ? 'is-open' : ''}" data-section="csv">
-            <button type="button" class="hud-section-header" data-toggle-section="csv">
+            <button type="button" class="hud-section-header" data-toggle-section="csv" aria-expanded="${openSections.csv ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('table')}
                 <span class="eyebrow-label">CSV Settings</span>
@@ -462,6 +468,7 @@ export function mountWorkspacePage(container, ctx) {
   const customUrlInput = container.querySelector('#wsCustomUrlInput');
   const apiKeysInput = container.querySelector('#wsApiKeysInput');
   const toggleKeysMaskBtn = container.querySelector('#wsToggleKeysMaskBtn');
+  const verifyKeysBtn = container.querySelector('#wsVerifyKeysBtn');
   const modelFilterToggleBtn = container.querySelector('#wsModelFilterToggleBtn');
   const fetchModelsBtn = container.querySelector('#wsFetchModelsBtn');
   const modelStatsHint = container.querySelector('#wsModelStatsHint');
@@ -665,7 +672,7 @@ export function mountWorkspacePage(container, ctx) {
             await autosave.flush();
           }
           const res = await api.revealProviderKeys(targetProvider);
-          if (seq !== revealSeq || activeProvider !== targetProvider) {
+          if (disposed || seq !== revealSeq || activeProvider !== targetProvider) {
             return;
           }
           const revealedKeys = Array.isArray(res?.api_keys)
@@ -685,13 +692,13 @@ export function mountWorkspacePage(container, ctx) {
           updateApiKeysLabel(revealedKeys);
           applyKeyMaskStyle();
         } catch (err) {
-          if (seq === revealSeq && activeProvider === targetProvider) {
+          if (!disposed && seq === revealSeq && activeProvider === targetProvider) {
             keysMasked = true;
             applyKeyMaskStyle();
             showToast(err?.detail || err?.message || 'Failed to reveal API keys', 'error');
           }
         } finally {
-          if (toggleKeysMaskBtn) {
+          if (toggleKeysMaskBtn && !disposed && seq === revealSeq) {
             toggleKeysMaskBtn.disabled = false;
           }
         }
@@ -710,7 +717,7 @@ export function mountWorkspacePage(container, ctx) {
     if (revealedProvider === targetProvider) {
       if (revealedDirty && autosave?.hasPending?.()) {
         await autosave.flush();
-        if (seq !== revealSeq || activeProvider !== targetProvider) {
+        if (disposed || seq !== revealSeq || activeProvider !== targetProvider) {
           return;
         }
       }
@@ -747,6 +754,7 @@ export function mountWorkspacePage(container, ctx) {
       openSections = { ...openSections, [key]: !openSections[key] };
       const box = container.querySelector(`.hud-section-box[data-section="${key}"]`);
       box?.classList.toggle('is-open', openSections[key]);
+      btn.setAttribute('aria-expanded', openSections[key] ? 'true' : 'false');
       store.patchWorkspace({ openSections });
     });
   });
@@ -825,6 +833,16 @@ export function mountWorkspacePage(container, ctx) {
       };
 
       revealSeq += 1;
+      providerSeq += 1;
+      verifySeq += 1;
+      fetchModelsSeq += 1;
+      if (verifyKeysBtn) {
+        verifyKeysBtn.disabled = false;
+      }
+      if (fetchModelsBtn) {
+        fetchModelsBtn.classList.remove('is-spinning');
+        fetchModelsBtn.disabled = false;
+      }
       keysMasked = true;
       revealedProvider = '';
       revealedDirty = false;
@@ -1048,11 +1066,63 @@ export function mountWorkspacePage(container, ctx) {
       label: 'Move / Delete Source Originals',
       checked: Boolean(draft.move_processed_originals),
       onChange: (val) => {
-        draft.move_processed_originals = val;
-        if (moveWarnEl) {
-          moveWarnEl.hidden = !val;
+        if (!val) {
+          draft.move_processed_originals = false;
+          if (moveWarnEl) {
+            moveWarnEl.hidden = true;
+          }
+          void persistSettingPatch({ move_processed_originals: false });
+          return;
         }
-        void persistSettingPatch({ move_processed_originals: val });
+        const skipConfirm = Boolean(
+          draft.skip_move_originals_confirm ?? store.getState().settings?.skip_move_originals_confirm
+        );
+        if (skipConfirm) {
+          switches.move_processed_originals.setChecked(true, true);
+          draft.move_processed_originals = true;
+          if (moveWarnEl) {
+            moveWarnEl.hidden = false;
+          }
+          void persistSettingPatch({ move_processed_originals: true });
+          return;
+        }
+        switches.move_processed_originals.setChecked(false, true);
+        const handle = openConfirmDialog({
+          title: 'Enable Destructive Source Cleanup?',
+          message:
+            'Original source media files will be permanently deleted after copy, EXIF embedding, database saving, and verified CSV export succeed.',
+          detailsHtml: `
+            <div class="rc-inline-note rc-inline-note--warning">
+              ${renderIcon('alertTriangle')}
+              <span>This setting persists across sessions and removes only files verified in at least one exported CSV.</span>
+            </div>
+          `,
+          dontShowAgainLabel: "Don't show this dialog again",
+          tone: 'danger',
+          iconName: 'alertTriangle',
+          confirmLabel: 'Enable Deletion',
+          confirmVariant: 'danger',
+          cancelLabel: 'Keep Originals',
+          onConfirm: (dontShowAgain) => {
+            if (disposed) {
+              return;
+            }
+            switches.move_processed_originals.setChecked(true, true);
+            draft.move_processed_originals = true;
+            if (moveWarnEl) {
+              moveWarnEl.hidden = false;
+            }
+            const patchPayload = { move_processed_originals: true };
+            if (dontShowAgain) {
+              draft.skip_move_originals_confirm = true;
+              patchPayload.skip_move_originals_confirm = true;
+            }
+            void persistSettingPatch(patchPayload);
+          }
+        });
+        if (!handle) {
+          draft.move_processed_originals = false;
+        }
       }
     }),
     auto_detect_mature_nudity: mountSwitch(switchesHost, {
@@ -1330,7 +1400,21 @@ export function mountWorkspacePage(container, ctx) {
   function hydrateInspectorFromSettings(nextSettings) {
     draft = cloneSettings(nextSettings);
     syncKnownKeyLengthsFromSettings(draft);
-    activeProvider = draft.provider || 'Gemini';
+    const nextProvider = draft.provider || 'Gemini';
+    if (nextProvider !== activeProvider) {
+      providerSeq += 1;
+      verifySeq += 1;
+      fetchModelsSeq += 1;
+      revealSeq += 1;
+      if (verifyKeysBtn) {
+        verifyKeysBtn.disabled = false;
+      }
+      if (fetchModelsBtn) {
+        fetchModelsBtn.classList.remove('is-spinning');
+        fetchModelsBtn.disabled = false;
+      }
+    }
+    activeProvider = nextProvider;
     providerSelect.setItems(buildProviderOptions(), true);
     providerSelect.setValue(activeProvider, true);
     hydrateProviderUi(activeProvider);
@@ -1610,6 +1694,22 @@ export function mountWorkspacePage(container, ctx) {
 
   let lastPreflightHtml = null;
 
+  const PREFLIGHT_TOOL_RULES = [
+    { key: 'exiftool', name: 'ExifTool', purpose: 'EXIF embedding', regex: /exiftool/i },
+    { key: 'ghostscript', name: 'Ghostscript', purpose: '.eps/.ai vectors', regex: /ghostscript/i },
+    { key: 'ffmpeg', name: 'FFmpeg', purpose: 'video frames', regex: /ffmpeg/i }
+  ];
+
+  function joinReadableList(items) {
+    if (items.length <= 1) {
+      return items[0] || '';
+    }
+    if (items.length === 2) {
+      return `${items[0]} and ${items[1]}`;
+    }
+    return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+  }
+
   function renderPreflightBanners(state) {
     const preflightHost = container.querySelector('#wsPreflightBannerHost');
     const inspection = state.workspace?.inspection;
@@ -1622,20 +1722,57 @@ export function mountWorkspacePage(container, ctx) {
 
     const banners = [];
     if (stageErrorMsg) {
-      banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(stageErrorMsg)}</span></div>`);
+      banners.push(
+        `<div class="banner banner--danger">${renderIcon('xCircle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(stageErrorMsg)}</span></div></div>`
+      );
     }
     if (inspection) {
       for (const err of inspection.errors || []) {
-        banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(err)}</span></div>`);
-      }
-      for (const warn of inspection.warnings || []) {
-        const isToolWarn = /exiftool|ghostscript|ffmpeg|settings/i.test(warn);
         banners.push(
-          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<span style="flex:1;">${escapeHtml(warn)}</span>${
-            isToolWarn
-              ? '<button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button>'
-              : ''
-          }</div>`
+          `<div class="banner banner--danger">${renderIcon('xCircle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(err)}</span></div></div>`
+        );
+      }
+
+      const missingToolsMap = new Map();
+      const otherToolWarnings = [];
+      const generalWarnings = [];
+      for (const warn of inspection.warnings || []) {
+        const matchedRule = PREFLIGHT_TOOL_RULES.find((rule) => rule.regex.test(warn));
+        if (matchedRule) {
+          if (!missingToolsMap.has(matchedRule.key)) {
+            missingToolsMap.set(matchedRule.key, matchedRule);
+          }
+        } else if (/settings/i.test(warn)) {
+          otherToolWarnings.push(warn);
+        } else {
+          generalWarnings.push(warn);
+        }
+      }
+
+      const missingTools = [...missingToolsMap.values()];
+      if (missingTools.length > 0) {
+        const title =
+          missingTools.length === 1
+            ? `Missing external tool: ${missingTools[0].name}`
+            : `Missing external tools: ${missingTools.map((t) => t.name).join(', ')}`;
+        const purposesText = joinReadableList(missingTools.map((t) => t.purpose));
+        const exifHint =
+          missingTools.length === 1 && missingTools[0].key === 'exiftool'
+            ? ' or disable embedding'
+            : '';
+        const desc = `Required for ${purposesText}. Install in Settings -> External CLI Dependencies${exifHint}.`;
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<div class="ws-banner-body"><div class="ws-banner-title">${escapeHtml(title)}</div><div class="ws-banner-desc">${escapeHtml(desc)}</div></div><button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button></div>`
+        );
+      }
+      for (const warn of otherToolWarnings) {
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(warn)}</span></div><button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button></div>`
+        );
+      }
+      for (const warn of generalWarnings) {
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(warn)}</span></div></div>`
         );
       }
     }
@@ -1646,7 +1783,7 @@ export function mountWorkspacePage(container, ctx) {
         .replace(/^(?:Fatal Stop|Fatal error|Circuit Breaker)(?:\s*\([^)]*\))?:\s*/i, '')
         .trim();
       banners.push(
-        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span><strong>${label}${statusTag}:</strong> ${escapeHtml(cleanedReason || cb.reason || '')}</span></div>`
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title"><strong>${label}${statusTag}:</strong> ${escapeHtml(cleanedReason || cb.reason || '')}</span></div></div>`
       );
     } else if (job?.error_message && (job.status === 'failed' || job.status === 'aborted')) {
       const rawErr = String(job.error_message || '');
@@ -1655,10 +1792,11 @@ export function mountWorkspacePage(container, ctx) {
         ? `<strong>${escapeHtml(prefixMatch[1])}:</strong> ${escapeHtml(prefixMatch[2])}`
         : escapeHtml(rawErr);
       banners.push(
-        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span>${formattedErr}</span></div>`
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title">${formattedErr}</span></div></div>`
       );
     }
 
+    preflightHost.hidden = banners.length === 0;
     const nextHtml = banners.join('');
     if (nextHtml === lastPreflightHtml) {
       return;
@@ -2189,6 +2327,30 @@ export function mountWorkspacePage(container, ctx) {
     const editorialDateVal = (editorialDateEl ? editorialDateEl.value : draft.editorial_date || '').trim();
     const missingEditorialMeta = editorialEnabled && (!editorialLocationVal || !editorialDateVal);
     const isPostRun = job && isTerminalJobStatus(jobStatus);
+    const { failedCount, cancelledCount, retryableCount } = isPostRun
+      ? getPostRunRetryCounts(job, state.activeItems || [])
+      : { failedCount: 0, cancelledCount: 0, retryableCount: 0 };
+    const canRetryFailed =
+      retryableCount > 0 &&
+      !retryingFailed &&
+      modelSelected &&
+      !missingAutoCsvPlatforms &&
+      !missingEditorialMeta &&
+      state.bridgeStatus === 'connected';
+    const retryLabel = retryingFailed
+      ? 'Retrying...'
+      : failedCount > 0
+        ? `Retry Failed (${retryableCount})`
+        : `Retry Cancelled (${cancelledCount})`;
+    const retryTooltip = missingAutoCsvPlatforms
+      ? 'Select at least one CSV export platform or turn off Auto-Export CSV on Finish'
+      : missingEditorialMeta
+        ? 'Enter City, State / Country and Editorial Date or turn off Editorial Content'
+        : !modelSelected
+          ? 'Select a vision model first'
+          : state.bridgeStatus !== 'connected'
+            ? 'Local backend offline'
+            : 'Retry failed or cancelled items without re-running completed assets';
     const canStart =
       stagedFiles.length > 0 &&
       Boolean(outPath) &&
@@ -2214,7 +2376,7 @@ export function mountWorkspacePage(container, ctx) {
       : isRunning
         ? `running:${job?.id}`
         : isPostRun
-          ? `postrun:${job?.id}`
+          ? `postrun:${job?.id}:${failedCount}:${cancelledCount}:${canRetryFailed ? '1' : '0'}:${retryingFailed ? '1' : '0'}:${retryTooltip}`
           : `idle:${canStart ? '1' : '0'}:${missingAutoCsvPlatforms ? 'noplat' : 'ok'}:${missingEditorialMeta ? 'noedit' : 'ok'}:${startTooltip}`;
     if (footerPhaseKey === lastFooterRenderKey) {
       return;
@@ -2263,6 +2425,13 @@ export function mountWorkspacePage(container, ctx) {
         <button type="button" class="btn btn--sm" id="wsResetBtn">
           ${renderIcon('rotateCcw')}<span>Reset</span>
         </button>
+        ${
+          retryableCount > 0
+            ? `<button type="button" class="btn btn--teal btn--sm" id="wsRetryFailedBtn" title="${escapeHtml(retryTooltip)}" ${canRetryFailed ? '' : 'disabled'}>
+                ${renderIcon('refresh')}<span>${escapeHtml(retryLabel)}</span>
+              </button>`
+            : ''
+        }
       `;
       actionsHost.querySelector('#wsClearBtn')?.addEventListener('click', () => {
         stageErrorMsg = '';
@@ -2273,6 +2442,9 @@ export function mountWorkspacePage(container, ctx) {
         stageErrorMsg = '';
         lastAnchorIdx = -1;
         store.resetWorkspaceQueueToReady();
+      });
+      actionsHost.querySelector('#wsRetryFailedBtn')?.addEventListener('click', () => {
+        void handleRetryFailed();
       });
       return;
     }
@@ -2373,60 +2545,67 @@ export function mountWorkspacePage(container, ctx) {
     }
   }
 
-  async function handleStartBatch() {
-    stageErrorMsg = '';
-    const state = store.getState();
-    const stagedFiles = state.workspace?.stagedFiles || [];
-    if (stagedFiles.length === 0) {
-      stageErrorMsg = 'Add at least one image, vector, or video file before starting.';
-      renderPreflightBanners(state);
-      return;
+  function confirmDestructiveRun({
+    actionLabel = 'Start & Delete Originals',
+    itemCount = 0
+  } = {}) {
+    const skipConfirm = Boolean(
+      draft.skip_move_originals_confirm ?? store.getState().settings?.skip_move_originals_confirm
+    );
+    if (skipConfirm) {
+      return Promise.resolve(true);
     }
-    const outputDir = (outputDirEl?.value || state.settings?.output_dir || '').trim();
-    if (!outputDir) {
-      stageErrorMsg = 'Select an output destination folder in the Output Setting section.';
-      renderPreflightBanners(state);
-      return;
-    }
-    const autoCsvEnabled = Boolean(draft.auto_export_csv ?? state.settings?.auto_export_csv ?? true);
-    const activeCsvPlatforms = Array.isArray(draft.csv_export_platforms)
-      ? draft.csv_export_platforms
-      : (state.settings?.csv_export_platforms || []);
-    if (autoCsvEnabled && activeCsvPlatforms.length === 0) {
-      stageErrorMsg = 'Select at least one export platform or turn off Auto-Export CSV on Finish.';
-      renderPreflightBanners(state);
-      return;
-    }
+    const countLabel =
+      itemCount > 0 ? `${itemCount} file(s)` : 'verified exported files in this batch';
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (accepted) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(accepted);
+      };
+      const handle = openConfirmDialog({
+        title: 'Confirm Destructive Source Deletion',
+        message: `Move / Delete Source Originals is enabled. Original source media for ${countLabel} will be permanently deleted after copy, EXIF embedding, database saving, and verified CSV export succeed.`,
+        detailsHtml: `
+          <div class="rc-inline-note rc-inline-note--warning">
+            ${renderIcon('alertTriangle')}
+            <span>You can turn this off under Pipeline &amp; Concurrency. Source deletion is skipped if Force Stop is triggered.</span>
+          </div>
+        `,
+        dontShowAgainLabel: "Don't show this dialog again",
+        tone: 'danger',
+        iconName: 'alertTriangle',
+        confirmLabel: actionLabel,
+        confirmVariant: 'danger',
+        cancelLabel: 'Cancel',
+        onConfirm: (dontShowAgain) => {
+          if (dontShowAgain && !disposed) {
+            draft.skip_move_originals_confirm = true;
+            void persistSettingPatch({ skip_move_originals_confirm: true });
+          }
+          finish(true);
+        },
+        onCancel: () => finish(false)
+      });
+      if (!handle) {
+        finish(false);
+      }
+    });
+  }
+
+  function buildBatchSettingsOverride(outputDir) {
     const editorialEnabled = switches.editorial_content.getChecked();
     const editorialLocationVal = editorialLocationEl?.value?.trim() || '';
     const editorialDateVal = editorialDateEl?.value?.trim() || '';
-    if (editorialEnabled && (!editorialLocationVal || !editorialDateVal)) {
-      stageErrorMsg = 'Editorial Content requires both City, State / Country and Editorial Date.';
-      renderPreflightBanners(state);
-      return;
-    }
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
-    if (isCustom) {
-      const check = validateCustomBaseUrlClient(customUrlInput?.value || draft.custom_base_url);
-      if (!check.valid) {
-        setAiBanner({ tone: 'danger', message: check.error });
-        showToast(check.error, 'error');
-        return;
-      }
-    }
-
-    flushActiveProviderIntoDraft();
-    await autosave?.flush?.();
-
-    const filePaths = stagedFiles.map((f) => f.source_path || f.path).filter(Boolean);
-    const sourcePaths = filePaths.length > 0 ? filePaths : state.workspace?.sourcePaths || [];
     const selectedPriority = priorityControl.getValue() || 'Detailed';
     const titleMinWords = steppers.title_min_words.getValue();
     const titleMaxChars = steppers.title_max_chars.getValue();
     const descMinWords = steppers.desc_min_words.getValue();
     const descMaxChars = steppers.desc_max_chars.getValue();
-    const override = {
+    return {
       provider: activeProvider,
       model: draft.model || draft.selected_model_by_provider?.[activeProvider] || '',
       custom_base_url: draft.custom_base_url || '',
@@ -2464,8 +2643,99 @@ export function mountWorkspacePage(container, ctx) {
           }
         : {})
     };
+  }
 
+  function getPostRunRetryCounts(job, activeItems = []) {
+    const failedFromItems = activeItems.filter(
+      (it) => String(it?.status || '').toLowerCase() === 'failed'
+    ).length;
+    const cancelledFromItems = activeItems.filter(
+      (it) => String(it?.status || '').toLowerCase() === 'cancelled'
+    ).length;
+    const failedCount = Math.max(Number(job?.failed_items ?? 0) || 0, failedFromItems);
+    const cancelledCount = Math.max(Number(job?.cancelled_items ?? 0) || 0, cancelledFromItems);
+    return {
+      failedCount,
+      cancelledCount,
+      retryableCount: failedCount + cancelledCount
+    };
+  }
+
+  function validateInspectorRunPreflight(state) {
+    const autoCsvEnabled = Boolean(draft.auto_export_csv ?? state.settings?.auto_export_csv ?? true);
+    const activeCsvPlatforms = Array.isArray(draft.csv_export_platforms)
+      ? draft.csv_export_platforms
+      : (state.settings?.csv_export_platforms || []);
+    if (autoCsvEnabled && activeCsvPlatforms.length === 0) {
+      stageErrorMsg = 'Select at least one export platform or turn off Auto-Export CSV on Finish.';
+      renderPreflightBanners(state);
+      return false;
+    }
+    const editorialEnabled = switches.editorial_content.getChecked();
+    const editorialLocationVal = editorialLocationEl?.value?.trim() || '';
+    const editorialDateVal = editorialDateEl?.value?.trim() || '';
+    if (editorialEnabled && (!editorialLocationVal || !editorialDateVal)) {
+      stageErrorMsg = 'Editorial Content requires both City, State / Country and Editorial Date.';
+      renderPreflightBanners(state);
+      return false;
+    }
+    const meta = findProviderMeta(activeProvider);
+    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
+    if (isCustom) {
+      const check = validateCustomBaseUrlClient(customUrlInput?.value || draft.custom_base_url);
+      if (!check.valid) {
+        setAiBanner({ tone: 'danger', message: check.error });
+        showToast(check.error, 'error');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function handleStartBatch() {
+    if (disposed || startingBatch) {
+      return;
+    }
+    stageErrorMsg = '';
+    const state = store.getState();
+    const stagedFiles = state.workspace?.stagedFiles || [];
+    if (stagedFiles.length === 0) {
+      stageErrorMsg = 'Add at least one image, vector, or video file before starting.';
+      renderPreflightBanners(state);
+      return;
+    }
+    const outputDir = (outputDirEl?.value || state.settings?.output_dir || '').trim();
+    if (!outputDir) {
+      stageErrorMsg = 'Select an output destination folder in the Output Setting section.';
+      renderPreflightBanners(state);
+      return;
+    }
+    if (!validateInspectorRunPreflight(state)) {
+      return;
+    }
+
+    startingBatch = true;
     try {
+      if (switches.move_processed_originals.getChecked()) {
+        const confirmed = await confirmDestructiveRun({
+          actionLabel: 'Start & Delete Originals',
+          itemCount: stagedFiles.length
+        });
+        if (!confirmed || disposed) {
+          return;
+        }
+      }
+
+      flushActiveProviderIntoDraft();
+      await autosave?.flush?.();
+      if (disposed) {
+        return;
+      }
+
+      const filePaths = stagedFiles.map((f) => f.source_path || f.path).filter(Boolean);
+      const sourcePaths = filePaths.length > 0 ? filePaths : state.workspace?.sourcePaths || [];
+      const override = buildBatchSettingsOverride(outputDir);
+
       const created = await api.createJob({
         source_paths: sourcePaths,
         output_dir: outputDir,
@@ -2473,6 +2743,9 @@ export function mountWorkspacePage(container, ctx) {
         auto_start: true,
         settings_override: override
       });
+      if (disposed) {
+        return;
+      }
       store.patch({ circuitBreaker: null, lastCsvExport: null });
       store.setActiveJob(created.job, created.items || []);
       if (created.job?.id) {
@@ -2484,9 +2757,119 @@ export function mountWorkspacePage(container, ctx) {
       }
       showToast(`Started batch #${created.job?.id ?? ''}`, 'success');
     } catch (err) {
+      if (disposed) {
+        return;
+      }
       stageErrorMsg = err?.detail || err?.message || 'Unable to start batch job';
       renderPreflightBanners(store.getState());
       showToast(stageErrorMsg, 'error');
+    } finally {
+      startingBatch = false;
+    }
+  }
+
+  async function handleRetryFailed() {
+    if (disposed || retryingFailed) {
+      return;
+    }
+    stageErrorMsg = '';
+    const state = store.getState();
+    const job = state.activeJob;
+    if (!job?.id) {
+      return;
+    }
+    const { cancelledCount, retryableCount } = getPostRunRetryCounts(job, state.activeItems || []);
+    if (retryableCount <= 0) {
+      return;
+    }
+    const modelSelected = Boolean(
+      (draft.model || draft.selected_model_by_provider?.[activeProvider] || '').trim()
+    );
+    if (!modelSelected) {
+      stageErrorMsg = 'Select a vision model in AI Engine before retrying.';
+      renderPreflightBanners(state);
+      return;
+    }
+    if (!validateInspectorRunPreflight(state)) {
+      return;
+    }
+
+    retryingFailed = true;
+    renderFooter(store.getState());
+    try {
+      if (switches.move_processed_originals.getChecked()) {
+        const confirmed = await confirmDestructiveRun({
+          actionLabel: 'Retry & Delete Originals',
+          itemCount: retryableCount
+        });
+        if (!confirmed || disposed) {
+          return;
+        }
+      }
+
+      flushActiveProviderIntoDraft();
+      await autosave?.flush?.();
+      if (disposed) {
+        return;
+      }
+
+      const outputDir = (
+        outputDirEl?.value ||
+        state.settings?.output_dir ||
+        job?.output_dir ||
+        ''
+      ).trim();
+      const override = buildBatchSettingsOverride(outputDir);
+      const includeCancelled = cancelledCount > 0;
+      const updatedJob = await api.retryFailed(job.id, {
+        include_cancelled: includeCancelled,
+        auto_start: true,
+        settings_override: override
+      });
+      if (disposed) {
+        return;
+      }
+
+      const retryStatuses = includeCancelled
+        ? new Set(['failed', 'cancelled'])
+        : new Set(['failed']);
+      let nextItems = (store.getState().activeItems || []).map((it) =>
+        retryStatuses.has(String(it?.status || '').toLowerCase())
+          ? { ...it, status: 'pending', error_code: '', error_message: '', pipeline_step: null }
+          : it
+      );
+      if (typeof api.listJobItems === 'function') {
+        const freshItemsRes = await api
+          .listJobItems(job.id, { limit: 5000, offset: 0 })
+          .catch(() => null);
+        if (disposed) {
+          return;
+        }
+        if (Array.isArray(freshItemsRes?.items) && freshItemsRes.items.length > 0) {
+          nextItems = freshItemsRes.items;
+        }
+      }
+
+      lastJobSnapshotKey = '';
+      store.patch({ circuitBreaker: null, lastCsvExport: null, lastJobFinished: null });
+      store.setActiveJob(updatedJob, nextItems);
+      const existingJobs = store.getState().jobs || [];
+      store.patch({
+        jobs: [updatedJob, ...existingJobs.filter((j) => Number(j.id) !== Number(updatedJob.id))]
+      });
+      showToast(`Retrying ${retryableCount} item(s) in batch #${job.id}`, 'success');
+    } catch (err) {
+      if (disposed) {
+        return;
+      }
+      stageErrorMsg = err?.detail || err?.message || 'Unable to retry failed items';
+      renderPreflightBanners(store.getState());
+      showToast(stageErrorMsg, 'error');
+    } finally {
+      retryingFailed = false;
+      if (!disposed) {
+        renderFooter(store.getState());
+      }
     }
   }
 
@@ -2662,14 +3045,16 @@ export function mountWorkspacePage(container, ctx) {
     if (hadMaskedPlaceholders && typeof api?.revealProviderKeys === 'function') {
       try {
         const revealed = await api.revealProviderKeys(targetProvider);
-        if (activeProvider !== targetProvider) {
+        if (disposed || activeProvider !== targetProvider) {
           return;
         }
         if (Array.isArray(revealed?.api_keys) && revealed.api_keys.length === baseKeys.length) {
           baseKeys = revealed.api_keys;
         }
       } catch (err) {
-        showToast(err?.detail || err?.message || 'Failed to resolve keys for removal', 'error');
+        if (!disposed) {
+          showToast(err?.detail || err?.message || 'Failed to resolve keys for removal', 'error');
+        }
         return;
       }
     }
@@ -2815,11 +3200,17 @@ export function mountWorkspacePage(container, ctx) {
     );
   });
 
-  container.querySelector('#wsVerifyKeysBtn')?.addEventListener('click', async () => {
+  verifyKeysBtn?.addEventListener('click', async () => {
+    if (disposed || verifyKeysBtn.disabled) {
+      return;
+    }
     flushActiveProviderIntoDraft();
     setAiBanner(null);
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
+    const targetProvider = activeProvider;
+    const reqProviderSeq = providerSeq;
+    const reqVerifySeq = ++verifySeq;
+    const meta = findProviderMeta(targetProvider);
+    const isCustom = Boolean(meta?.is_custom || targetProvider.toLowerCase() === 'custom');
     if (isCustom) {
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
@@ -2828,14 +3219,23 @@ export function mountWorkspacePage(container, ctx) {
         return;
       }
     }
-    const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
+    const enteredKeys = draft.api_keys_by_provider?.[targetProvider] || [];
+    verifyKeysBtn.disabled = true;
     try {
       const res = await api.verifyProviderKeys({
-        provider: activeProvider,
+        provider: targetProvider,
         base_url: isCustom ? draft.custom_base_url : undefined,
         api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
         model: modelSelect.getValue() || undefined
       });
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqVerifySeq !== verifySeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       verifyResults = res?.results || [];
       verifyDetailsOpen = false;
       if (verifyResults.length === 0) {
@@ -2844,9 +3244,21 @@ export function mountWorkspacePage(container, ctx) {
         renderAiBannerAndVerify();
       }
     } catch (err) {
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqVerifySeq !== verifySeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       const msg = err?.detail || err?.message || 'Key verification failed';
       setAiBanner({ tone: 'danger', message: msg });
       showToast(msg, 'error');
+    } finally {
+      if (!disposed && reqVerifySeq === verifySeq) {
+        verifyKeysBtn.disabled = false;
+      }
     }
   });
 
@@ -2874,10 +3286,16 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   fetchModelsBtn?.addEventListener('click', async () => {
+    if (disposed || fetchModelsBtn.disabled) {
+      return;
+    }
     flushActiveProviderIntoDraft();
     setAiBanner(null);
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
+    const targetProvider = activeProvider;
+    const reqProviderSeq = providerSeq;
+    const reqFetchSeq = ++fetchModelsSeq;
+    const meta = findProviderMeta(targetProvider);
+    const isCustom = Boolean(meta?.is_custom || targetProvider.toLowerCase() === 'custom');
     if (isCustom) {
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
@@ -2886,16 +3304,24 @@ export function mountWorkspacePage(container, ctx) {
         return;
       }
     }
-    const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
+    const enteredKeys = draft.api_keys_by_provider?.[targetProvider] || [];
     fetchModelsBtn.disabled = true;
     fetchModelsBtn.classList.add('is-spinning');
     try {
       const res = await api.fetchProviderModels({
-        provider: activeProvider,
+        provider: targetProvider,
         base_url: isCustom ? draft.custom_base_url : undefined,
         api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
         show_all: showAllModels
       });
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqFetchSeq !== fetchModelsSeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       const allList = Array.isArray(res?.models)
         ? res.models
         : Array.isArray(res?.displayed_models)
@@ -2913,7 +3339,7 @@ export function mountWorkspacePage(container, ctx) {
         ? Number(res.recommended_count)
         : recList.length;
 
-      modelCatalogByProvider[activeProvider] = {
+      modelCatalogByProvider[targetProvider] = {
         all: allList,
         recommended: recList,
         totalCount,
@@ -2925,7 +3351,7 @@ export function mountWorkspacePage(container, ctx) {
         : res?.displayed_models || recList;
       draft.models_by_provider = {
         ...(draft.models_by_provider || {}),
-        [activeProvider]: list
+        [targetProvider]: list
       };
       const items = list.map((id) => ({ value: id, label: id }));
       const prevSelected = modelSelect.getValue();
@@ -2934,7 +3360,7 @@ export function mountWorkspacePage(container, ctx) {
       modelSelect.setValue(nextSelected, true);
       draft.selected_model_by_provider = {
         ...(draft.selected_model_by_provider || {}),
-        [activeProvider]: nextSelected
+        [targetProvider]: nextSelected
       };
       draft.model = nextSelected;
       if (modelStatsHint) {
@@ -2942,7 +3368,7 @@ export function mountWorkspacePage(container, ctx) {
       }
       updateModelFilterToggleUi();
       setAiBanner(
-        { tone: 'success', message: `Loaded ${list.length} model(s) from ${activeProvider}` },
+        { tone: 'success', message: `Loaded ${list.length} model(s) from ${targetProvider}` },
         { autoDismissMs: 3500 }
       );
       void persistSettingPatch({
@@ -2952,12 +3378,22 @@ export function mountWorkspacePage(container, ctx) {
       });
       renderFooter(store.getState());
     } catch (err) {
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqFetchSeq !== fetchModelsSeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       const msg = err?.detail || err?.message || 'Failed to fetch models';
       setAiBanner({ tone: 'danger', message: msg });
       showToast(msg, 'error');
     } finally {
-      fetchModelsBtn.classList.remove('is-spinning');
-      fetchModelsBtn.disabled = false;
+      if (!disposed && reqFetchSeq === fetchModelsSeq) {
+        fetchModelsBtn.classList.remove('is-spinning');
+        fetchModelsBtn.disabled = false;
+      }
     }
   });
 
@@ -2984,13 +3420,23 @@ export function mountWorkspacePage(container, ctx) {
     renderFooter(store.getState());
   });
 
-  const openOutputHandler = () => {
+  const openOutputHandler = async () => {
     const target = (outputDirEl?.value || store.getState().activeJob?.output_dir || '').trim();
-    if (target) {
-      void globalThis.window?.rjMeta?.openPath?.(target);
+    if (!target || typeof globalThis.window?.rjMeta?.openPath !== 'function') {
+      return;
+    }
+    try {
+      const opened = await globalThis.window.rjMeta.openPath(target);
+      if (opened === false) {
+        showToast('Unable to open output folder on disk', 'warning');
+      }
+    } catch {
+      showToast('Unable to open output folder on disk', 'warning');
     }
   };
-  container.querySelector('#wsOpenOutputBtn')?.addEventListener('click', openOutputHandler);
+  container.querySelector('#wsOpenOutputBtn')?.addEventListener('click', () => {
+    void openOutputHandler();
+  });
 
   injectKwInputEl?.addEventListener('input', () => {
     draft.inject_keywords = injectKwInputEl.value;
@@ -3105,6 +3551,11 @@ export function mountWorkspacePage(container, ctx) {
   cleanupFns.push(unsubscribe);
 
   return () => {
+    disposed = true;
+    providerSeq += 1;
+    verifySeq += 1;
+    fetchModelsSeq += 1;
+    revealSeq += 1;
     cleanupFns.forEach((fn) => fn());
   };
 }

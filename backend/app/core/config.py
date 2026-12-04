@@ -6,9 +6,11 @@ so environment variable overrides in tests and Electron launches always apply cl
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -102,10 +104,68 @@ class Settings(BaseSettings):
         override = (os.environ.get("RJ_TOOLS_DIR") or "").strip()
         if override:
             return Path(override)
-        if sys.platform == "win32":
-            base = (os.environ.get("LOCALAPPDATA") or "").strip() or str(Path.home())
-            return Path(base) / "RJ Auto Metadata" / "tools"
         return self.app_data_dir / "tools"
+
+
+def _paths_equal(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(
+            os.path.normpath(str(b))
+        )
+
+
+def get_legacy_windows_tools_dir() -> Path | None:
+    """Return the pre-consolidation Windows tools directory unless pointing to custom overrides."""
+    if sys.platform != "win32":
+        return None
+    base = (os.environ.get("LOCALAPPDATA") or "").strip() or str(Path.home())
+    default_app_data = Path(base) / ".rjautometadata"
+    default_tools_dir = default_app_data / "tools"
+
+    app_data_override = (os.environ.get("RJ_APP_DATA_DIR") or "").strip()
+    if app_data_override and not _paths_equal(Path(app_data_override), default_app_data):
+        return None
+
+    tools_override = (os.environ.get("RJ_TOOLS_DIR") or "").strip()
+    if tools_override and not _paths_equal(Path(tools_override), default_tools_dir):
+        return None
+
+    return Path(base) / "RJ Auto Metadata" / "tools"
+
+
+def migrate_legacy_tools_dir() -> bool:
+    """Migrate tools from legacy %LOCALAPPDATA%/RJ Auto Metadata/tools/ into app_data_dir/tools/."""
+    legacy_dir = get_legacy_windows_tools_dir()
+    if legacy_dir is None or not legacy_dir.is_dir():
+        return False
+
+    target_dir = get_settings().tools_dir
+    if _paths_equal(legacy_dir, target_dir):
+        return False
+
+    tool_names = ("exiftool", "ghostscript", "ffmpeg")
+    moved_any = False
+    for name in tool_names:
+        src = legacy_dir / name
+        dst = target_dir / name
+        if src.exists() and not dst.exists():
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                moved_any = True
+            except OSError:
+                continue
+
+    with contextlib.suppress(OSError):
+        if legacy_dir.is_dir() and not any(legacy_dir.iterdir()):
+            legacy_dir.rmdir()
+            parent = legacy_dir.parent
+            if parent.name == "RJ Auto Metadata" and parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+
+    return moved_any
 
 
 settings = Settings()

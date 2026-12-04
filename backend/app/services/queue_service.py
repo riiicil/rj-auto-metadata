@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.api.settings import load_merged_settings
@@ -26,7 +27,14 @@ from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_s
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import mask_settings_secrets, validate_ai_base_url
 from app.db.database import get_engine
-from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
+from app.db.models import (
+    ItemStatus,
+    Job,
+    JobItem,
+    JobStatus,
+    compute_job_rollup_from_counts,
+    utc_now,
+)
 from app.schemas.schemas import AppSettingsSchema, format_utc_iso
 from app.services.csv_service import (
     CsvExportResult,
@@ -57,20 +65,29 @@ _EXIF_STATUS_LABELS: dict[str, str] = {
     "exif_failed": "EXIF write failed",
     "exif_timeout": "EXIF timeout",
     "exiftool_not_found": "ExifTool not found",
+}
+
+_EXIF_ERROR_CATEGORY_LABELS: dict[str, str] = {
     "format_mismatch": "format mismatch",
     "read_only_or_locked": "file read-only or locked",
     "corrupted_container": "corrupted file container",
+    "worker_error": "ExifTool worker error",
 }
 
 
-def _humanize_exif_status(exif_status: str | None) -> str:
+def _humanize_exif_status(
+    exif_status: str | None,
+    error_category: str | None = None,
+) -> str:
+    raw_cat = str(error_category or "").strip().lower()
+    cat_label = _EXIF_ERROR_CATEGORY_LABELS.get(raw_cat)
     raw = str(exif_status or "").strip()
     if not raw:
-        return "EXIF status unknown"
-    mapped = _EXIF_STATUS_LABELS.get(raw.lower())
-    if mapped:
-        return mapped
-    return f"EXIF {raw.replace('_', ' ')}"
+        return f"EXIF write failed: {cat_label}" if cat_label else "EXIF status unknown"
+    base = _EXIF_STATUS_LABELS.get(raw.lower()) or f"EXIF {raw.replace('_', ' ')}"
+    if cat_label:
+        return f"{base}: {cat_label}"
+    return base
 
 
 def _decode_platform_meta_json(raw_json: str | None) -> dict[str, str]:
@@ -332,6 +349,7 @@ def recompute_job_rollup(
     session: Session,
     job_id: int,
     *,
+    active: bool = False,
     stopping: bool = False,
     stopped: bool = False,
     interrupted: bool = False,
@@ -341,10 +359,15 @@ def recompute_job_rollup(
     job = session.get(Job, job_id)
     if job is None:
         return None
-    items = session.exec(select(JobItem).where(JobItem.job_id == job_id)).all()
-    statuses = [it.status for it in items]
-    rollup_status, counts = compute_job_rollup(
-        statuses,
+    grouped = session.exec(
+        select(JobItem.status, func.count())
+        .where(JobItem.job_id == job_id)
+        .group_by(JobItem.status)
+    ).all()
+    status_counts = {st: int(cnt or 0) for st, cnt in grouped}
+    rollup_status, counts = compute_job_rollup_from_counts(
+        status_counts,
+        active=active,
         stopping=stopping,
         stopped=stopped,
         interrupted=interrupted,
@@ -530,6 +553,10 @@ class QueueService:
 
             for asset_path in discovered:
                 media_type = classify_media_type(asset_path)
+                try:
+                    staged_size = int(asset_path.stat().st_size) if asset_path.is_file() else 0
+                except OSError:
+                    staged_size = 0
                 session.add(
                     JobItem(
                         job_id=job.id,
@@ -537,6 +564,7 @@ class QueueService:
                         filename=asset_path.name,
                         extension=asset_path.suffix.lower(),
                         media_type=media_type,
+                        size_bytes=staged_size,
                         status=ItemStatus.PENDING,
                     )
                 )
@@ -667,6 +695,7 @@ class QueueService:
                 "filename": item.filename,
                 "output_path": item.output_path,
                 "media_type": item.media_type,
+                "size_bytes": int(getattr(item, "size_bytes", 0) or 0),
                 "status": item.status.value,
                 "pipeline_step": pipeline_step,
                 "exif_status": item.exif_status,
@@ -694,7 +723,7 @@ class QueueService:
             return (
                 False,
                 "MODEL_SELECTION_REQUIRED",
-                "Model selection is required. Fetch and select a model in Settings.",
+                "Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
             )
 
         if not config.api_keys and not is_allowed_local_llm_url(resolved_base):
@@ -818,6 +847,7 @@ class QueueService:
             db_job_id=job_id,
         )
 
+        ai_client: Any = None
         exif_worker: ExifToolWorker | None = None
         try:
             preflight_ok, pre_code, pre_msg = self._preflight_runtime_config(config)
@@ -882,6 +912,8 @@ class QueueService:
                 raise JobNotFoundError(job_id)
 
             ai_client = self._build_ai_client(config)
+            if hasattr(ai_client, "__aenter__"):
+                await ai_client.__aenter__()
             if ai_client.on_retry is None:
                 ai_client.on_retry = lambda msg: emit_log(
                     job_uid,
@@ -927,6 +959,7 @@ class QueueService:
                         filename = item.filename
                         item_output_path = item.output_path
                         item_media_type = item.media_type
+                        item_size_bytes = int(getattr(item, "size_bytes", 0) or 0)
                         item_exif_status = item.exif_status
                         item_retry_count = item.retry_count
                         item_title = item.title
@@ -945,6 +978,7 @@ class QueueService:
                                 "filename": filename,
                                 "output_path": item_output_path,
                                 "media_type": item_media_type,
+                                "size_bytes": item_size_bytes,
                                 "status": ItemStatus.RUNNING.value,
                                 "pipeline_step": step_name,
                                 "exif_status": item_exif_status,
@@ -1011,7 +1045,11 @@ class QueueService:
                             with contextlib.suppress(asyncio.CancelledError):
                                 await force_wait_task
 
-                    if result.status == ItemStatus.FAILED and not result.is_fatal:
+                    if (
+                        result.status == ItemStatus.FAILED
+                        and not result.is_fatal
+                        and not result.is_item_fatal
+                    ):
                         attempts_used = local_retries.get(item_id, 0)
                         can_auto_retry = (
                             config.auto_retry
@@ -1049,7 +1087,9 @@ class QueueService:
                     if result.status == ItemStatus.COMPLETED:
                         async with breaker_lock:
                             runtime.consecutive_failures = 0
-                    elif result.status == ItemStatus.FAILED:
+                    elif result.status == ItemStatus.FAILED and (
+                        result.is_fatal or not result.is_item_fatal
+                    ):
                         async with breaker_lock:
                             runtime.consecutive_failures += 1
                             should_trip = (
@@ -1088,6 +1128,8 @@ class QueueService:
                             now = utc_now()
                             item.status = result.status
                             item.output_path = result.output_path
+                            if result.size_bytes > 0:
+                                item.size_bytes = result.size_bytes
                             item.title = result.title
                             item.description = result.description
                             item.keywords_json = json.dumps(list(result.keywords))
@@ -1108,8 +1150,9 @@ class QueueService:
                             job_row = recompute_job_rollup(
                                 session,
                                 job_id,
+                                active=True,
                                 stopping=(runtime.stop_mode is not None and not runtime.breaker_tripped),
-                                stopped=(runtime.stop_mode is not None and not runtime.breaker_tripped),
+                                stopped=False,
                                 breaker_tripped=runtime.breaker_tripped,
                             )
                             session.commit()
@@ -1120,7 +1163,10 @@ class QueueService:
                                 self._emit_job_progress(job_row)
 
                     if result.status == ItemStatus.COMPLETED:
-                        exif_note = _humanize_exif_status(result.exif_status)
+                        exif_note = _humanize_exif_status(
+                            result.exif_status,
+                            result.exif_error_category,
+                        )
                         if result.error_message:
                             emit_log(
                                 job_uid,
@@ -1383,17 +1429,43 @@ class QueueService:
                         db_job_id=job_id,
                     )
 
-            # Opt-in original file deletion runs STRICTLY after copy, EXIF, DB, and CSV verification.
-            if config.move_processed_originals and csv_result is not None and csv_result.ok and csv_result.exported_files:
-                self._cleanup_verified_originals(job_id, job_uid, job_label)
-            elif config.move_processed_originals and completed_count > 0:
-                emit_log(
-                    job_uid,
-                    "Preserved original source files because CSV export verification did not pass.",
-                    level="WARNING",
-                    label=job_label,
-                    db_job_id=job_id,
-                )
+            # Opt-in original file deletion runs STRICTLY after copy, EXIF, DB, and per-item CSV verification,
+            # and never executes during Force Stop or abort cancellation.
+            force_aborted = (
+                runtime.stop_mode == "force" or runtime.force_cancel_event.is_set()
+            )
+            if config.move_processed_originals:
+                if force_aborted:
+                    if completed_count > 0:
+                        reason_label = (
+                            "Force Stop"
+                            if runtime.stop_mode == "force"
+                            else "circuit breaker abort"
+                            if runtime.breaker_tripped
+                            else "abort"
+                        )
+                        emit_log(
+                            job_uid,
+                            f"Preserved original source files because the batch ended via {reason_label}.",
+                            level="WARNING",
+                            label=job_label,
+                            db_job_id=job_id,
+                        )
+                elif csv_result is not None and csv_result.ok and csv_result.exported_files:
+                    self._cleanup_verified_originals(
+                        job_id,
+                        job_uid,
+                        job_label,
+                        csv_result=csv_result,
+                    )
+                elif completed_count > 0:
+                    emit_log(
+                        job_uid,
+                        "Preserved original source files because CSV export verification did not pass.",
+                        level="WARNING",
+                        label=job_label,
+                        db_job_id=job_id,
+                    )
 
             with Session(get_engine()) as session:
                 job_final = recompute_job_rollup(
@@ -1474,6 +1546,13 @@ class QueueService:
                 return job_final
 
         finally:
+            if ai_client is not None:
+                if hasattr(ai_client, "aclose"):
+                    with contextlib.suppress(Exception):
+                        await ai_client.aclose()
+                elif hasattr(ai_client, "__aexit__"):
+                    with contextlib.suppress(Exception):
+                        await ai_client.__aexit__(None, None, None)
             if exif_worker is not None:
                 with contextlib.suppress(Exception):
                     await exif_worker.close()
@@ -1482,7 +1561,29 @@ class QueueService:
                 if self._active_runtime is runtime:
                     self._active_runtime = None
 
-    def _cleanup_verified_originals(self, job_id: int, job_uid: str, job_label: str) -> None:
+    def _cleanup_verified_originals(
+        self,
+        job_id: int,
+        job_uid: str,
+        job_label: str,
+        *,
+        csv_result: CsvExportResult | None = None,
+    ) -> None:
+        if csv_result is None or not csv_result.ok or not csv_result.exported_files:
+            return
+
+        verified_item_ids: set[int] = set()
+        for platform, csv_path in csv_result.exported_files.items():
+            outcome = csv_result.outcomes.get(platform)
+            if outcome is None or not outcome.ok or outcome.skipped or outcome.row_count <= 0:
+                continue
+            try:
+                if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+                    continue
+            except OSError:
+                continue
+            verified_item_ids.update(outcome.exported_item_ids)
+
         with Session(get_engine()) as session:
             completed = session.exec(
                 select(JobItem).where(
@@ -1501,6 +1602,15 @@ class QueueService:
                     if src_path.resolve() == out_path.resolve():
                         continue
                 except OSError:
+                    continue
+                if item.id is None or item.id not in verified_item_ids:
+                    emit_log(
+                        job_uid,
+                        f"Kept original '{item.filename}' because it was not written to any verified exported CSV.",
+                        level="WARNING",
+                        label=job_label,
+                        db_job_id=job_id,
+                    )
                     continue
                 if not is_exif_verified_for_source_cleanup(item.exif_status):
                     emit_log(

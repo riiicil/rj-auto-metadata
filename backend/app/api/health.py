@@ -22,6 +22,7 @@ from app.core.logger import (
     register_listener,
     unregister_listener,
 )
+from app.core.security import is_safe_storage_configured
 from app.db.database import check_db_health, get_engine
 from app.db.models import Job
 from app.services.queue_service import get_queue_service
@@ -52,6 +53,7 @@ def health_check() -> dict:
         "app_name": active.app_name,
         "version": active.app_version,
         "db_ok": check_db_health(),
+        "safe_storage_ok": is_safe_storage_configured(),
         "timestamp": _utc_z_now(),
     }
 

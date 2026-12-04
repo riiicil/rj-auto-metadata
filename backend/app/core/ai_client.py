@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import email.utils
 import inspect
@@ -12,6 +13,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
@@ -23,32 +25,49 @@ from app.core.logger import emit_raw_debug_log
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import (
     LOCAL_LLM_ALLOWED_PORTS,
-    assert_safe_redirect,
+    assert_safe_redirect_async,
     is_blocked_hostname,
     mask_secret_value,
     validate_ai_base_url,
+    validate_ai_base_url_async,
 )
 
-# Tier 1 Global Denylist synchronized with RJ_AIO_Metadata
+# Tier 1 Global Denylist synchronized with RJ_AIO_Metadata + 2026-12 live catalog audit
 MODEL_DENYLIST_REGEX = re.compile(
     r"(?:^|[\/_.:-])~|(?::batch$)|(?:^|[\/_.:-])("
     r"image|chat|code|coder|codex|codestral|code-fim|devstral|vibe|leanstral|"
     r"agent|build|guard|safety|thinking|inkling|ocr|sonar|search|research|deep|"
     r"live|transcribe|audio|voice|speech|tts|whisper|realtime|streaming|"
-    r"voxtral|vox|veo|sora|lyria|lyra|gemma|banana|robotics|customtools|"
+    r"voxtral|vox|veo|sora|lyria|lyra|gemma(?![-_.]?4(?:$|[\/_.:-]))|banana|robotics|customtools|"
     r"antigravity|o\d+|4o|gpt-4[a-z0-9.-]*|reasoning|auto|router|fusion|"
     r"omni|computer|use|openrouter/free|dall-e|imagen|embed[a-z]*|moderation|"
-    r"rerank[a-z]*|aqa|babbage|davinci"
-    r")(?:$|[\/_.:-])",
+    r"rerank[a-z]*|aqa|babbage|davinci|"
+    r"decision|seedream|healthcare|legal|scaledown|ui-tars"
+    r")(?:$|[\/_.:-])"
+    r"|(?:^|/)("
+    r"gemini-2\.5-flash(?!-lite(?:$|[\/_.:-]))(?:$|[\/_.:-])|"
+    r"gemini-2\.5-pro(?:$|[\/_.:-])|"
+    r"gemini-3-pro-preview(?:$|[\/_.:-])|"
+    r"gemini-3\.1-flash-lite-preview(?:$|[\/_.:-])|"
+    r"gemini-3\.5-flash(?!-lite(?:$|[\/_.:-]))(?:$|[\/_.:-])|"
+    r"gemini-3\.7-flash(?!-lite(?:$|[\/_.:-]))(?:$|[\/_.:-])|"
+    r"gpt-5(?=$|[-/:])|"
+    r"gpt-5(?:\.[0-9]+)?-pro(?:$|[\/_.:-])|"
+    r"claude-opus-4\.1(?:$|[\/_.:-])|"
+    r"claude-fable(?:$|[\/_.:-])|"
+    r"gpt-6[a-z0-9.-]*-astra(?:$|[\/_.:-])|"
+    r"fugu-ultra(?:$|[\/_.:-])"
+    r")",
     re.IGNORECASE,
 )
 
 # Tier 3 Heuristic Vision Allowlist synchronized with RJ_AIO_Metadata
 MODEL_ALLOWLIST_REGEX = re.compile(
-    r"(?:vision|flash|pixtral|gpt-5|gpt-6|vl|gemini|qwen.*vl|claude.*(?:sonnet|opus)|llava)",
+    r"(?:vision|flash|pixtral|gpt-5|gpt-6|vl|gemini|gemma-4|qwen.*vl|claude.*(?:sonnet|opus)|llava)",
     re.IGNORECASE,
 )
 
+MODEL_SHUTDOWN_HORIZON_DAYS = 30
 DEFAULT_SAFE_MAX_OUTPUT_TOKENS = 4096
 OPENROUTER_REFERER = "https://github.com/riiicil/rj-auto-metadata"
 OPENROUTER_TITLE = "RJ Auto Metadata"
@@ -91,16 +110,20 @@ def _extract_item_token_limits(item: dict[str, Any]) -> dict[str, int]:
     if not isinstance(item, dict):
         return {}
     tp = item.get("top_provider") if isinstance(item.get("top_provider"), dict) else {}
+    arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
     ctx = (
         _to_positive_int(item.get("inputTokenLimit"))
+        or _to_positive_int(item.get("max_input_tokens"))
         or _to_positive_int(item.get("context_length"))
         or _to_positive_int(item.get("context_window"))
         or _to_positive_int(item.get("max_context_length"))
+        or _to_positive_int(arch.get("context_window"))
         or _to_positive_int(tp.get("context_length"))
     )
     out = (
         _to_positive_int(item.get("outputTokenLimit"))
         or _to_positive_int(tp.get("max_completion_tokens"))
+        or _to_positive_int(arch.get("max_completion_tokens"))
         or _to_positive_int(item.get("max_completion_tokens"))
         or _to_positive_int(item.get("max_output_tokens"))
     )
@@ -110,6 +133,30 @@ def _extract_item_token_limits(item: dict[str, Any]) -> dict[str, int]:
     if out > 0:
         limits["max_output_tokens"] = out
     return limits
+
+
+def _is_model_expired_or_shutting_down(
+    item: dict[str, Any],
+    *,
+    today: date | None = None,
+    horizon_days: int = MODEL_SHUTDOWN_HORIZON_DAYS,
+) -> bool:
+    ref_day = today or datetime.now(UTC).date()
+    cutoff = ref_day + timedelta(days=horizon_days)
+    for field in ("shutdown_date", "expiration_date"):
+        raw = item.get(field)
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if len(cleaned) < 10:
+            continue
+        try:
+            parsed = date.fromisoformat(cleaned[:10])
+        except ValueError:
+            continue
+        if parsed <= cutoff:
+            return True
+    return False
 
 
 def parse_api_keys(raw_keys: Any = "") -> list[str]:
@@ -321,11 +368,30 @@ def _supports_low_reasoning_effort(model_id: str) -> bool:
     clean_id = re.sub(r"^models/", "", str(model_id or "").strip()).lower()
     if not clean_id:
         return False
+    if re.search(r"(?:^|/)gpt-[5-9](?:\.[0-9]+)?-pro(?:$|[\/_.:-])", clean_id):
+        return False
+    if re.search(r"(?:^|/)gemini-(?:3\.1|3\.5)-flash-lite(?:$|[\/_.:-])", clean_id):
+        return False
     if re.search(r"(?:^|/)gpt-[5-9]", clean_id):
+        return True
+    if re.search(r"(?:^|/)gemini-(?:flash|pro)-latest(?:$|[\/_.:-])", clean_id):
         return True
     if re.search(r"(?:^|/)gemini-(?:2\.5|[3-9])", clean_id) and "lite" not in clean_id:
         return True
-    return bool(re.search(r"(?:^|/)gemini-3\.1-flash-lite", clean_id))
+    return bool(
+        re.search(
+            r"(?:^|/)(?:"
+            r"deepseek-v4\.1-flash|"
+            r"glm-5\.3-flash[a-z0-9.-]*|glm-5\.4|"
+            r"minimax-m3\.1-flash|minimax-m4|"
+            r"muse-[a-z0-9.-]+|"
+            r"grok-4\.[5-7]|"
+            r"claude-sonnet-5(?:\.5)?|"
+            r"qwen3\.8-[a-z0-9.-]+"
+            r")(?:$|[\/_.:-])",
+            clean_id,
+        )
+    )
 
 
 def get_model_request_profile(model_id: str) -> dict[str, Any]:
@@ -348,7 +414,7 @@ def _model_sort_key(model_id: str) -> tuple[int, str]:
     return (0 if is_vision else 1, model_id.casefold())
 
 
-def parse_model_list(raw_json: Any) -> dict[str, Any]:
+def parse_model_list(raw_json: Any, *, _today: date | None = None) -> dict[str, Any]:
     """Normalize and filter provider ``/models`` payloads using the 4-tier vision pipeline."""
     if not raw_json:
         return {"models": [], "recommended_models": [], "model_limits": {}}
@@ -406,6 +472,7 @@ def parse_model_list(raw_json: Any) -> dict[str, Any]:
     all_model_ids = sorted((item["id"] for item in dedup_items), key=_model_sort_key)
 
     recommended: list[str] = []
+    structurally_rejected: set[str] = set()
     for item in dedup_items:
         mid = item["id"]
 
@@ -413,8 +480,15 @@ def parse_model_list(raw_json: Any) -> dict[str, Any]:
         if MODEL_DENYLIST_REGEX.search(mid):
             continue
 
-        # Tier 2A: Groq active flag
+        # Tier 2A: Groq active flag, shutdown/expiration horizon, and KoboiLLM mode
         if item.get("active") is False:
+            continue
+        if _is_model_expired_or_shutting_down(item, today=_today):
+            structurally_rejected.add(mid)
+            continue
+        raw_mode = item.get("mode")
+        if isinstance(raw_mode, str) and raw_mode.strip() and raw_mode.strip().lower() != "chat":
+            structurally_rejected.add(mid)
             continue
 
         # Tier 2B: Mistral capabilities check
@@ -424,17 +498,41 @@ def parse_model_list(raw_json: Any) -> dict[str, Any]:
             is_chat = caps.get("completion_chat") in (True, "true")
             if is_vision and is_chat:
                 recommended.append(mid)
+            else:
+                structurally_rejected.add(mid)
             continue
 
-        # Tier 2C: OpenRouter architecture modality check
+        # Tier 2C: OpenRouter / Aivene architecture modality check
         arch = item.get("architecture")
         if isinstance(arch, dict):
+            raw_in_mods = arch.get("input_modalities")
             in_mods = (
-                arch.get("input_modalities") if isinstance(arch.get("input_modalities"), list) else []
+                [str(m).strip().lower() for m in raw_in_mods if str(m).strip()]
+                if isinstance(raw_in_mods, list)
+                else []
             )
-            mod_str = str(arch.get("modality") or "")
-            if "image" in in_mods or "image" in mod_str:
+            mod_str = str(arch.get("modality") or "").strip().lower()
+            raw_out_mods = arch.get("output_modalities")
+            if isinstance(raw_out_mods, list):
+                out_mods = {str(m).strip().lower() for m in raw_out_mods if str(m).strip()}
+                if "text" not in out_mods or any(
+                    bad in out_mods for bad in ("image", "video", "audio")
+                ):
+                    structurally_rejected.add(mid)
+                    continue
+            elif "->" in mod_str:
+                out_side = mod_str.split("->", 1)[1]
+                if "text" not in out_side or any(
+                    bad in out_side for bad in ("image", "video", "audio")
+                ):
+                    structurally_rejected.add(mid)
+                    continue
+
+            in_side = mod_str.split("->", 1)[0] if "->" in mod_str else mod_str
+            if "image" in in_mods or "image" in in_side:
                 recommended.append(mid)
+            else:
+                structurally_rejected.add(mid)
             continue
 
         # Tier 2D: Gemini native supportedGenerationMethods check
@@ -442,6 +540,8 @@ def parse_model_list(raw_json: Any) -> dict[str, Any]:
         if isinstance(gen_methods, list):
             if "generateContent" in gen_methods and MODEL_ALLOWLIST_REGEX.search(mid):
                 recommended.append(mid)
+            else:
+                structurally_rejected.add(mid)
             continue
 
         # Tier 3: Heuristic vision allowlist
@@ -456,9 +556,11 @@ def parse_model_list(raw_json: Any) -> dict[str, Any]:
         unblocked = [
             mid
             for mid in all_model_ids
-            if not MODEL_DENYLIST_REGEX.search(mid) and active_by_id.get(mid) is not False
+            if not MODEL_DENYLIST_REGEX.search(mid)
+            and active_by_id.get(mid) is not False
+            and mid not in structurally_rejected
         ]
-        recommended = unblocked if unblocked else list(all_model_ids)
+        recommended = unblocked if unblocked else []
 
     return {
         "models": all_model_ids,
@@ -810,7 +912,7 @@ async def _send_with_safe_redirects(
 
     for _ in range(_MAX_REDIRECTS + 1):
         try:
-            validate_ai_base_url(current_url, resolve_dns=resolve_dns)
+            await validate_ai_base_url_async(current_url, resolve_dns=resolve_dns)
         except ValueError as exc:
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
@@ -821,7 +923,7 @@ async def _send_with_safe_redirects(
             json=current_body if current_method != "GET" else None,
         )
         try:
-            next_url = assert_safe_redirect(resp, resolve_dns=resolve_dns)
+            next_url = await assert_safe_redirect_async(resp, resolve_dns=resolve_dns)
         except ValueError as exc:
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
@@ -848,10 +950,16 @@ def _build_async_client(
         if isinstance(timeout, (int, float))
         else timeout
     )
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=20)
     return httpx.AsyncClient(
         timeout=eff_timeout,
         follow_redirects=False,
-        transport=transport if transport is not None else httpx.AsyncHTTPTransport(retries=0),
+        limits=limits,
+        transport=(
+            transport
+            if transport is not None
+            else httpx.AsyncHTTPTransport(retries=0, limits=limits)
+        ),
     )
 
 
@@ -867,7 +975,10 @@ async def fetch_provider_models(
     """Fetch and filter models from an OpenAI-compatible or Gemini ``/models`` endpoint."""
     resolved_base = resolve_provider_base_url(provider, base_url)
     use_dns = transport is None
-    endpoint = resolve_models_endpoint(resolved_base, resolve_dns=use_dns)
+    if use_dns:
+        endpoint = await asyncio.to_thread(resolve_models_endpoint, resolved_base, resolve_dns=True)
+    else:
+        endpoint = resolve_models_endpoint(resolved_base, resolve_dns=False)
 
     keys = parse_api_keys(api_keys)
     if not keys and not is_allowed_local_llm_url(resolved_base):
@@ -1014,8 +1125,12 @@ async def verify_provider_api_keys(
     """Verify one or more API keys concurrently via lightweight ``/models`` probe (or minimal chat fallback)."""
     resolved_base = resolve_provider_base_url(provider, base_url)
     use_dns = transport is None
-    models_url = resolve_models_endpoint(resolved_base, resolve_dns=use_dns)
-    chat_url = resolve_chat_endpoint(resolved_base, resolve_dns=use_dns)
+    if use_dns:
+        models_url = await asyncio.to_thread(resolve_models_endpoint, resolved_base, resolve_dns=True)
+        chat_url = await asyncio.to_thread(resolve_chat_endpoint, resolved_base, resolve_dns=True)
+    else:
+        models_url = resolve_models_endpoint(resolved_base, resolve_dns=False)
+        chat_url = resolve_chat_endpoint(resolved_base, resolve_dns=False)
 
     keys = parse_api_keys(api_keys)
     is_local = is_allowed_local_llm_url(resolved_base)
@@ -1142,6 +1257,36 @@ class AsyncAiClient:
         self.transport = transport
         self.sleep_fn = sleep_fn
         self.on_retry = on_retry
+        self._pooled_client: httpx.AsyncClient | None = None
+        self._pooled_loop: asyncio.AbstractEventLoop | None = None
+
+    async def __aenter__(self) -> AsyncAiClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._pooled_client is None
+            or self._pooled_client.is_closed
+            or self._pooled_loop is not loop
+        ):
+            if self._pooled_client is not None and not self._pooled_client.is_closed:
+                with contextlib.suppress(Exception):
+                    await self._pooled_client.aclose()
+            self._pooled_client = _build_async_client(
+                timeout=self.timeout,
+                transport=self.transport,
+            )
+            self._pooled_loop = loop
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the pooled ``httpx.AsyncClient`` if currently open."""
+        client = self._pooled_client
+        self._pooled_client = None
+        self._pooled_loop = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
     async def _wait(self, delay_seconds: float, cancel_event: asyncio.Event | None) -> None:
         if delay_seconds <= 0:
@@ -1169,12 +1314,17 @@ class AsyncAiClient:
         """Execute an OpenAI-compatible vision chat completion with key rotation and self-healing."""
         if not self.model:
             raise AiClientError(
-                "Model selection is required. Fetch and select a model in Settings.",
+                "Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
                 code="MODEL_SELECTION_REQUIRED",
             )
 
         use_dns = self.transport is None
-        endpoint_url = resolve_chat_endpoint(self.base_url, resolve_dns=use_dns)
+        if use_dns:
+            endpoint_url = await asyncio.to_thread(
+                resolve_chat_endpoint, self.base_url, resolve_dns=True
+            )
+        else:
+            endpoint_url = resolve_chat_endpoint(self.base_url, resolve_dns=False)
         is_local = is_allowed_local_llm_url(self.base_url)
 
         if not self.rotator.keys and not is_local:
@@ -1229,7 +1379,22 @@ class AsyncAiClient:
         retry_cb = on_retry or self.on_retry
         attempt = 0
 
-        async with _build_async_client(timeout=self.timeout, transport=self.transport) as client:
+        running_loop = asyncio.get_running_loop()
+        reused_client = (
+            self._pooled_client
+            if (
+                self._pooled_client is not None
+                and not self._pooled_client.is_closed
+                and self._pooled_loop is running_loop
+            )
+            else None
+        )
+        client_cm = (
+            contextlib.nullcontext(reused_client)
+            if reused_client is not None
+            else _build_async_client(timeout=self.timeout, transport=self.transport)
+        )
+        async with client_cm as client:
             while attempt <= self.max_retries:
                 if cancel_event is not None and cancel_event.is_set():
                     raise AiClientError("Request cancelled by user.", code="ABORTED")

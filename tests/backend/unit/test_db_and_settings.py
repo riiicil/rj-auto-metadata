@@ -265,133 +265,23 @@ def test_settings_secret_encryption_opaque_blobs_and_dead_key_drop(
         reset_engine()
 
 
-def test_opt_in_legacy_config_importer(
+def test_legacy_import_endpoint_removed(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    import app.schemas as schemas_pkg
+    import app.schemas.schemas as schemas_mod
+
     try:
         _isolated_db_env(monkeypatch, tmp_path)
-        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "legacy-import-key-xyz")
+        assert not hasattr(schemas_pkg, "LegacyImportRequest")
+        assert not hasattr(schemas_pkg, "LegacyImportResponse")
+        assert not hasattr(schemas_mod, "LegacyImportRequest")
+        assert not hasattr(schemas_mod, "LegacyImportResponse")
 
-        missing_resp = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(tmp_path / "does_not_exist.json")},
-        )
-        assert missing_resp.status_code == 404
-
-        legacy_file = tmp_path / "legacy_config.json"
-        legacy_payload = {
-            "provider": "Groq",
-            "api_keys": ["gsk_legacy_key_000111222"],
-            "model": "",
-            "keyword_count": "35",
-            "priority": "Balanced",
-            "hint": "studio product shot",
-            "processed_cache": {"old": True},
-            "completion_counter": 12,
-            "installation_id": "abc-123",
-            "analytics_enabled": True,
-            "api_key_paid": True,
-            "console_visible": False,
-        }
-        original_text = json.dumps(legacy_payload, indent=2)
-        legacy_file.write_text(original_text, encoding="utf-8")
-
-        imported = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(legacy_file)},
-        )
-        assert imported.status_code == 200
-        data = imported.json()
-        assert data["imported"] is True
-        # Legacy removed provider 'Groq' normalizes gracefully to 'Gemini' (no custom_base_url)
-        assert data["settings"]["provider"] == "Gemini"
-        assert data["settings"]["keyword_count"] == 35
-        assert data["settings"]["priority"] == "Balanced"
-        assert data["settings"]["api_keys_by_provider"]["Gemini"] == ["gsk_...1222"]
-        assert data["settings"]["api_key_lengths_by_provider"]["Gemini"] == [
-            len("gsk_legacy_key_000111222")
-        ]
-        assert "completion_counter" in data["dropped_keys"]
-        assert "processed_cache" in data["dropped_keys"]
-        # Read-only guarantee on source legacy file
-        assert legacy_file.read_text(encoding="utf-8") == original_text
-
-        # Existing values are not overwritten unless overwrite=True
-        client.put("/api/settings", json={"hint": "newer hint"})
-        no_overwrite = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(legacy_file), "overwrite": False},
-        )
-        assert no_overwrite.status_code == 200
-        assert no_overwrite.json()["settings"]["hint"] == "newer hint"
-
-        with_overwrite = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(legacy_file), "overwrite": True},
-        )
-        assert with_overwrite.status_code == 200
-        assert with_overwrite.json()["settings"]["hint"] == "studio product shot"
-
-        # Legacy out-of-range numeric fields (e.g. v3 workers=150, keyword_count=3) clamp to v4 bounds
-        clamped_file = tmp_path / "legacy_clamped_config.json"
-        clamped_file.write_text(
-            json.dumps(
-                {
-                    "workers": "150",
-                    "keyword_count": "3",
-                    "delay": "-5",
-                    "title_max_chars": 999,
-                }
-            ),
-            encoding="utf-8",
-        )
-        clamped_resp = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(clamped_file), "overwrite": True},
-        )
-        assert clamped_resp.status_code == 200
-        clamped_settings = clamped_resp.json()["settings"]
-        assert clamped_settings["workers"] == 100
-        assert clamped_settings["keyword_count"] == 5
-        assert clamped_settings["delay"] == 0
-        assert clamped_settings["title_max_chars"] == 300
-
-        # Legacy priority typos/aliases and blank numeric strings do not trigger HTTP 422
-        alias_file = tmp_path / "legacy_aliases_config.json"
-        for raw_priority, expected_priority in (
-            ("Details", "Detailed"),
-            ("Kualitas", "Detailed"),
-            ("Fast", "Less"),
-        ):
-            alias_file.write_text(
-                json.dumps({"priority": raw_priority, "delay": ""}),
-                encoding="utf-8",
-            )
-            alias_resp = client.post(
-                "/api/settings/import-legacy",
-                json={"source_path": str(alias_file), "overwrite": True},
-            )
-            assert alias_resp.status_code == 200
-            alias_settings = alias_resp.json()["settings"]
-            assert alias_settings["priority"] == expected_priority
-            assert alias_settings["delay"] == 0
-
-        # Legacy embedding booleans/lowercase strings normalize cleanly
-        for raw_emb, expected_emb in (
-            (False, "Disable"),
-            ("enable", "Enable"),
-            ("disable", "Disable"),
-            (True, "Enable"),
-        ):
-            alias_file.write_text(json.dumps({"embedding": raw_emb}), encoding="utf-8")
-            emb_resp = client.post(
-                "/api/settings/import-legacy",
-                json={"source_path": str(alias_file), "overwrite": True},
-            )
-            assert emb_resp.status_code == 200
-            assert emb_resp.json()["settings"]["embedding"] == expected_emb
+        resp = client.post("/api/settings/import-legacy", json={})
+        assert resp.status_code == 404
     finally:
         reset_engine()
 
@@ -738,5 +628,183 @@ def test_removed_legacy_providers_normalize_gracefully_and_key_lengths_are_read_
         )
         assert cfg_custom.provider == "Custom"
     finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_subphase67_settings_reset_factory_reset_and_tools_path_consolidation(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import sys
+
+    from app.core.config import (
+        get_legacy_windows_tools_dir,
+        get_settings,
+        migrate_legacy_tools_dir,
+        reset_settings_cache,
+    )
+    from app.services import dependency_service
+    from app.services.queue_service import reset_queue_service
+
+    # 1. Consolidated tools_dir resolves to app_data_dir/tools and honors RJ_TOOLS_DIR + legacy migration
+    local_root = tmp_path / "localappdata_root"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_root))
+    monkeypatch.delenv("RJ_APP_DATA_DIR", raising=False)
+    monkeypatch.delenv("RJ_TOOLS_DIR", raising=False)
+    reset_settings_cache()
+    if sys.platform == "win32":
+        assert get_settings().tools_dir == local_root / ".rjautometadata" / "tools"
+        legacy_dir = get_legacy_windows_tools_dir()
+        assert legacy_dir == local_root / "RJ Auto Metadata" / "tools"
+        assert legacy_dir is not None
+        (legacy_dir / "exiftool").mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "exiftool" / "exiftool.exe").write_bytes(b"legacy-exif")
+        assert migrate_legacy_tools_dir() is True
+        assert (get_settings().tools_dir / "exiftool" / "exiftool.exe").is_file()
+        assert not legacy_dir.exists()
+
+        # Electron injects RJ_APP_DATA_DIR and RJ_TOOLS_DIR pointing to default app_data_dir/tools;
+        # legacy migration and per-tool fallback for remaining legacy tools must still execute.
+        default_app_data = local_root / ".rjautometadata"
+        default_tools = default_app_data / "tools"
+        monkeypatch.setenv("RJ_APP_DATA_DIR", str(default_app_data))
+        monkeypatch.setenv("RJ_TOOLS_DIR", str(default_tools))
+        reset_settings_cache()
+        assert get_legacy_windows_tools_dir() == legacy_dir
+        (legacy_dir / "exiftool").mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "exiftool" / "exiftool.exe").write_bytes(b"stale-duplicate")
+        (legacy_dir / "ffmpeg").mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "ffmpeg" / "ffmpeg.exe").write_bytes(b"legacy-ffmpeg")
+        assert migrate_legacy_tools_dir() is True
+        assert (default_tools / "exiftool" / "exiftool.exe").read_bytes() == b"legacy-exif"
+        assert (default_tools / "ffmpeg" / "ffmpeg.exe").read_bytes() == b"legacy-ffmpeg"
+
+    custom_tools = tmp_path / "custom_tools_override"
+    monkeypatch.setenv("RJ_TOOLS_DIR", str(custom_tools))
+    reset_settings_cache()
+    assert get_settings().tools_dir == custom_tools
+    if sys.platform == "win32":
+        assert get_legacy_windows_tools_dir() is None
+        assert migrate_legacy_tools_dir() is False
+
+    custom_data = tmp_path / "custom_appdata_override"
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(custom_data))
+    monkeypatch.delenv("RJ_TOOLS_DIR", raising=False)
+    reset_settings_cache()
+    if sys.platform == "win32":
+        assert get_legacy_windows_tools_dir() is None
+        assert migrate_legacy_tools_dir() is False
+
+    # 2. skip_move_originals_confirm persistence + POST /api/settings/reset + POST /api/system/factory-reset
+    try:
+        data_root = _isolated_db_env(monkeypatch, tmp_path)
+        tools_dir = data_root / "tools"
+        monkeypatch.setenv("RJ_TOOLS_DIR", str(tools_dir))
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "subphase67-reset-master-key")
+        reset_settings_cache()
+        tools_dir.mkdir(parents=True, exist_ok=True)
+        (tools_dir / "exiftool").mkdir(parents=True, exist_ok=True)
+        (tools_dir / "exiftool" / "exiftool.exe").write_bytes(b"dummy-exif")
+
+        # Sentinel files outside wiped dirs (safe_storage.bin + user output file) must remain intact
+        safe_bin = data_root / "safe_storage.bin"
+        safe_bin.write_bytes(b"sealed-key-sentinel")
+        user_out_dir = tmp_path / "user_output"
+        user_out_dir.mkdir(parents=True, exist_ok=True)
+        user_asset = user_out_dir / "keep_me.jpg"
+        user_asset.write_bytes(b"keep-user-media")
+
+        # Cache & temp & logs sentinels inside AppData
+        (data_root / "cache" / "thumbs").mkdir(parents=True, exist_ok=True)
+        (data_root / "cache" / "thumbs" / "abc.jpg").write_bytes(b"thumb")
+        (data_root / "temp" / "old_run").mkdir(parents=True, exist_ok=True)
+        (data_root / "temp" / "old_run" / "scratch.jpg").write_bytes(b"tmp")
+
+        assert client.get("/api/settings").json()["skip_move_originals_confirm"] is False
+        save_resp = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "model": "gpt-5-mini",
+                "api_keys_by_provider": {"OpenAI": ["sk-reset-me-123456"]},
+                "move_processed_originals": True,
+                "skip_move_originals_confirm": True,
+                "vision_max_edge_px": 1536,
+            },
+        )
+        assert save_resp.status_code == 200
+        assert save_resp.json()["settings"]["skip_move_originals_confirm"] is True
+
+        # Seed a job so reset-settings preserves history while factory-reset wipes it
+        with Session(get_engine()) as session:
+            job = Job(
+                job_uid="reset-check-job",
+                label="keep-during-settings-reset",
+                status=JobStatus.COMPLETED,
+                total_items=1,
+                completed_items=1,
+            )
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            assert job.id is not None
+            saved_job_id = job.id
+
+            # Active DB job blocks both /api/settings/reset and /api/system/factory-reset with 409
+            job.status = JobStatus.RUNNING
+            session.add(job)
+            session.commit()
+
+        assert client.post("/api/settings/reset").status_code == 409
+        assert client.post("/api/system/factory-reset").status_code == 409
+
+        with Session(get_engine()) as session:
+            rec = session.get(Job, saved_job_id)
+            assert rec is not None
+            rec.status = JobStatus.COMPLETED
+            session.add(rec)
+            session.commit()
+
+        # Reset Settings restores defaults & clears keys, while keeping jobs & tools intact
+        reset_resp = client.post("/api/settings/reset")
+        assert reset_resp.status_code == 200
+        reset_data = reset_resp.json()["settings"]
+        assert reset_data["provider"] == "Gemini"
+        assert reset_data["model"] == ""
+        assert reset_data["api_keys_by_provider"] == {}
+        assert reset_data["move_processed_originals"] is False
+        assert reset_data["skip_move_originals_confirm"] is False
+        assert reset_data["vision_max_edge_px"] == 1024
+        with Session(get_engine()) as session:
+            assert session.get(Job, saved_job_id) is not None
+        assert (tools_dir / "exiftool" / "exiftool.exe").is_file()
+
+        # Active download blocks factory-reset with 409
+        monkeypatch.setattr(dependency_service, "_DOWNLOAD_STATUS", {"ffmpeg": {"status": "downloading"}})
+        # system.py imported is_download_active, which checks dependency_service._DOWNLOAD_STATUS
+        assert client.post("/api/system/factory-reset").status_code == 409
+        dependency_service.reset_download_state()
+
+        # Factory Reset wipes SQLite, cache, temp, logs, and AppData tools cleanly while preserving safe_storage.bin & user files
+        factory_resp = client.post("/api/system/factory-reset")
+        assert factory_resp.status_code == 200
+        f_body = factory_resp.json()
+        assert f_body["status"] == "ok"
+        assert f_body["settings"]["provider"] == "Gemini"
+        assert f_body["settings"]["skip_move_originals_confirm"] is False
+
+        with Session(get_engine()) as session:
+            assert session.exec(select(Job)).all() == []
+            assert session.exec(select(AppSetting)).all() == []
+
+        assert not (data_root / "cache" / "thumbs" / "abc.jpg").exists()
+        assert not (data_root / "temp" / "old_run").exists()
+        assert not (tools_dir / "exiftool" / "exiftool.exe").exists()
+        assert safe_bin.is_file()
+        assert user_asset.is_file()
+    finally:
+        reset_queue_service()
         reset_engine()
         reset_settings_cache()

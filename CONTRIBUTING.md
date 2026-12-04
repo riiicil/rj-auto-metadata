@@ -1,22 +1,18 @@
 # Contributing to RJ Auto Metadata
 
-Thank you for your interest in RJ Auto Metadata! As this is currently a solo project and my first one, formal contribution processes (like pull requests) are not fully established yet.
-
-However, your feedback and suggestions are highly valuable!
+Thank you for your interest in RJ Auto Metadata. Your feedback, bug reports, and suggestions help improve the project.
 
 ## How You Can Help
 
-*   **Reporting Bugs:** If you find a bug, please provide as much detail as possible:
-    *   Steps to reproduce the bug.
-    *   What you expected to happen.
-    *   What actually happened (including any error messages from the log window).
-    *   Your operating system.
-    *   Information about the file type you were processing when the bug occurred.
-*   **Suggesting Enhancements:** If you have ideas for new features or improvements, feel free to share them.
-*   **Providing Feedback:** General feedback on usability, performance, or documentation is always welcome.
+- **Reporting Bugs**: Open an issue on [GitHub Issues](https://github.com/riiicil/rj-auto-metadata/issues) and include as much detail as possible:
+  - Steps to reproduce the issue
+  - Expected behavior vs. actual behavior
+  - App diagnostics from **About -> Copy System Info** (`Ctrl+5`)
+  - Relevant log excerpts from **Logs** (`Ctrl+3`) or **Settings -> Maintenance & Reset -> Open Logs Folder** (`app_debug.log` / `logs/YYYY-MM-DD/`)
+  - Media file extensions and export platforms involved (please omit any sensitive files or API keys)
+- **Suggesting Enhancements**: Share feature ideas or workflow improvements through GitHub Issues.
+- **Pull Requests**: Follow the governance, branch naming (`task/<kebab-case>` off `dev`), and verification standards in [`AGENTS.md`](AGENTS.md) and [`docs/GIT_POLICY.md`](docs/GIT_POLICY.md), and ensure `.\scripts\check.ps1` passes cleanly before opening a PR.
 
 ## Contact
 
-Please use the contact method mentioned in the `README.md` file (Section 13) to share your bug reports, suggestions, or feedback.
-
-Thank you for helping make RJ Auto Metadata better!
+Use [GitHub Issues](https://github.com/riiicil/rj-auto-metadata/issues) or the links listed in [`README.md`](README.md) (**Support & Community**) to share bug reports, suggestions, or feedback.

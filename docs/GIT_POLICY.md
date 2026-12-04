@@ -43,13 +43,13 @@ Format: `task/<kebab-case-description>`
 | **Phase 3** | `task/media-metadata-pipeline` | `task/phase3-media` |
 | **Phase 4** | `task/queue-orchestrator-ws` | `task/phase4-queue` |
 | **Phase 5** | `task/electron-vanilla-ui` | `task/phase5-ui` |
-| **Phase TBD** | `task/packaging-release-v4` | `release/v4.0.0` |
+| **Phase 6** | `task/packaging-release` | `task/phase6-release`, `release/v4.0.0` |
 
 ---
 
 ## 3. Atomic Sub-Phase Commit Discipline & Conventional Commits
 
-Every Sub-Phase (`0.1` through `TBD`) equals **1 Atomic Commit** that bundles implementation code, automated tests, and updated governance documentation (`docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, `docs/ROADMAP.md`, and `docs/agent-logs/YYYY-MM-DD.md`) in the **same commit**. (Only governance-bootstrap Sub-Phase `0.2` produces a docs-only commit.)
+Every Sub-Phase (`0.1` through `6.10`) equals **1 Atomic Commit** that bundles implementation code, automated tests, and updated governance documentation (`docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, `docs/ROADMAP.md`, and `docs/agent-logs/YYYY-MM-DD.md`) in the **same commit**. (Only governance-bootstrap Sub-Phase `0.2` produces a docs-only commit.)
 
 ```text
 <type>(<scope>): <description>

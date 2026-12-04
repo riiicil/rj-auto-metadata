@@ -7,14 +7,14 @@
 
 ## 1. Project Identity
 
-**RJ Auto Metadata** is a local-first AI-powered microstock metadata generator, ExifTool embedder, and 6-platform CSV exporter transitioning from its legacy v3.12.3 CustomTkinter monolith to a hardened **Electron (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `X-Bridge-Token`, `app://rjam/`) + Zero-Build Vanilla HTML/CSS/ESM + FastAPI (Python 3.11+) + SQLModel/SQLite WAL** architecture with **Raycast Dark Precision** styling.
+**RJ Auto Metadata** is a local-first AI-powered microstock metadata generator, ExifTool embedder, and 6-platform CSV exporter built on a hardened **Electron (`sandbox: true`, `contextIsolation: true`, `safeStorage`, `X-Bridge-Token`, `app://rjam/`) + Zero-Build Vanilla HTML/CSS/ESM + FastAPI (Python 3.11+) + SQLModel/SQLite WAL** architecture with **Raycast Dark Precision** styling.
 
 - **Desktop Shell**: Electron (`electron/`, `sandbox: true`, `contextIsolation: true`, OS `safeStorage`, per-launch `X-Bridge-Token`, `app://rjam/` custom protocol, `taskkill /T /F` process-tree teardown, `RJ_TOOLS_DIR` / `RJ_APP_DATA_DIR` injection)
-- **Frontend UI**: Zero-Build Vanilla HTML + `@layer` CSS + ES Modules (`frontend/`) with 3 primary views (`Workspace`, `Results`, `Settings`), fixed `48px` icon-only sidebar, docked `46px` `.hud-footer`, and local offline `Inter` (`ss03`) + `JetBrains Mono` fonts
+- **Frontend UI**: Zero-Build Vanilla HTML + `@layer` CSS + ES Modules (`frontend/`) with 5 routes (`Workspace`, `Results`, `Logs`, `Settings`, `About`), fixed `48px` icon-only sidebar, docked `46px` `.hud-footer`, and local offline `Inter` (`ss03`), `JetBrains Mono`, and `Plus Jakarta Sans` fonts
 - **Design System**: Raycast Dark Precision ([`DESIGN.md`](DESIGN.md): `#07080a` canvas, `#0d0d0d` surface, `#101111` elevated, `#121212` card, `#242728` hairline, `#079183`/`#14b8a6` teal interactive accent, `#59d499` green, `#ff6161` red) — sole token authority
 - **Icon Policy**: STRICT ZERO NATIVE EMOJI. Native emoji characters are strictly prohibited across all UI elements, documentation, commit messages, and logs. Use inline Lucide / Brand SVG icons in UI and plain bracketed status tags (`[COMPLETE]`, `[IN_PROGRESS]`, `[PLANNED]`, `[DEFERRED]`) in docs
-- **Backend Bridge**: FastAPI (`backend/`, Python 3.11+, SQLModel + SQLite WAL persistence under `%LOCALAPPDATA%\.rjautometadata\`) with universal OpenAI-compatible async vision gateway, `QueueService` + 3-failure circuit breaker, media prep (`resvg-py` + Ghostscript + ExifTool), and 6-platform CSV export
-- **Legacy Runtime Baseline (Phase 0 Characterization)**: During Phase 0-2 migration, legacy v3.12.3 modules remain under `src/` so baseline characterization tests under `tests/backend/unit/` and `tests/api/` remain runnable until cutover completes
+- **Backend Bridge**: FastAPI (`backend/`, Python 3.11+, SQLModel + SQLite WAL persistence under `%LOCALAPPDATA%\.rjautometadata\`) with universal OpenAI-compatible async vision gateway, `QueueService` + circuit breaker, media prep (`resvg-py` + Ghostscript + ExifTool), and 6-platform CSV export
+- **Legacy Archive**: Historical v3.12.3 CustomTkinter source and legacy docs are archived read-only on the `legacy` branch (`4c9d519`)
 
 ---
 
@@ -30,7 +30,7 @@ Before doing any work, read these documents strictly in order (the repository an
 6. [`docs/GIT_POLICY.md`](docs/GIT_POLICY.md) *(Branch hierarchy, Conventional Commits, merge policy, remote policy, and SemVer sync)*
 7. [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) *(Live implementation status and subsystem inventory)*
 8. [`docs/HANDOFF.md`](docs/HANDOFF.md) *(Actionable operational brief from the immediate prior session)*
-9. [`docs/ROADMAP.md`](docs/ROADMAP.md) *(Phases 0-6 / 19 atomic Sub-Phases `0.1`-`6.2` and verification gates)*
+9. [`docs/ROADMAP.md`](docs/ROADMAP.md) *(Phases 0-6: v4 rebuild, Phase 5 Addenda 4-11, and Phase 6 pre-release hardening `6.1`-`6.10`)*
 10. [`docs/DECISIONS.md`](docs/DECISIONS.md) *(Formal Architectural Decision Records `ADR-001`..`ADR-008`)*
 11. [`docs/references/`](docs/references/) *(Platform CSV schemas, Adobe Stock CSV vs DOM IDs, and ExifTool format matrix)*
 12. [`docs/agent-logs/`](docs/agent-logs/) *(Daily chronological flight recorder logs — newest at top, oldest at bottom)*
@@ -55,7 +55,7 @@ Before doing any work, read these documents strictly in order (the repository an
 ### C. Media Prep, ExifTool, CSV & Non-Destructive Queue Safety
 - **Non-Destructive Default**: Never delete or move original source media files by default. Any future opt-in move/delete option must execute strictly after copy, EXIF write, SQLite DB commit, and CSV verification succeed.
 - **Subprocess Safety**: Invoke ExifTool with `-@` UTF-8 argfiles or `--` end-of-options guards and bounded timeouts (`communicate(timeout=...)` / process-tree kill on cancel), invoke Ghostscript strictly with `-dSAFER` and `--`, and block external network/file URI fetches during `resvg-py` SVG rasterization.
-- **On-Demand External Tools**: Do not bundle ExifTool, Ghostscript, FFmpeg, or GTK3 installers in the v4 package; resolve user-installed `PATH` or `%LOCALAPPDATA%/RJ Auto Metadata/tools/` via `dependency_service.py`.
+- **On-Demand External Tools**: Do not bundle ExifTool, Ghostscript, FFmpeg, or GTK3 installers in the v4 package; resolve user-installed `PATH` or `%LOCALAPPDATA%/.rjautometadata/tools/` via `dependency_service.py`.
 - **Authoritative Queue & Circuit Breaker**: Drive state via SQLite `jobs` / `job_items` with typed `ItemStatus` enums, partial failed-item retry, Graceful vs Force Stop cancellation tokens, and 3-consecutive / fatal-auth circuit breaking.
 
 ### D. Icon Policy & Design System Compliance
@@ -90,7 +90,7 @@ Before doing any work, read these documents strictly in order (the repository an
 ## 6. Verification & Atomic Sub-Phase Commit Discipline
 
 1. **Atomic Sub-Phase Commits (`1 Sub-Phase = 1 Commit`)**:
-   - The v4 rebuild is structured into **7 Phases (0-6) / 19 Atomic Sub-Phases** (`0.1` through `6.2`). Each Sub-Phase is one self-contained commit scope.
+   - The v4 rebuild is structured into **7 Phases (0-6)** (`0.1`-`0.3`, `1.1`-`1.3`, `2.1`-`2.2`, `3.1`-`3.3`, `4.1`-`4.2`, `5.1`-`5.42`, and `6.1`-`6.10`). Each Sub-Phase is one self-contained commit scope.
 2. **Mandatory Inline Doc-Update Cycle (Same Commit as Code)**:
    - For every Sub-Phase `X.Y`, execute strictly in order:
      1. Complete implementation scope + automated offline tests for `Sub-Phase X.Y`.

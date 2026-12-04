@@ -1,5 +1,6 @@
 import { renderIcon } from './icons.js';
 import { escapeHtml, formatByteSize } from './custom_controls.js';
+import { captureModalTrigger, installModalFocusTrap } from './modal_focus.js';
 import { normalizeStatusBadge } from '../services/validators.js';
 import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 
@@ -22,8 +23,10 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   let closed = false;
   let onBackdropClick = null;
+  let releaseFocusTrap = () => {};
   const close = () => {
     if (closed) {
       return;
@@ -35,6 +38,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
     }
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
+    releaseFocusTrap();
   };
 
   const onKeyDown = (evt) => {
@@ -125,6 +129,7 @@ export function openWorkspacePreviewModal({ item, thumbnailLoader = null, onShow
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
   document.addEventListener('keydown', onKeyDown);
 
   modalRoot.querySelector('#wsPreviewCloseBtn')?.addEventListener('click', close);

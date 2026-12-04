@@ -535,6 +535,14 @@ def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
             assert retried_done["status"] == "completed"
             assert retried_done["completed_items"] == 2
 
+            # Calling retry-failed on a 100% completed job fails with 400 NO_RETRYABLE_ITEMS
+            no_retry_resp = tc.post(
+                f"/api/jobs/{failed_job_id}/retry-failed",
+                json={"include_cancelled": True},
+            )
+            assert no_retry_resp.status_code == 400
+            assert no_retry_resp.headers.get("X-Error-Code") == "NO_RETRYABLE_ITEMS"
+
             # Force Stop & 409 active job conflict via REST
             in_stop = tmp_path / "stop_in"
             out_stop = tmp_path / "stop_out"
@@ -572,6 +580,149 @@ def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
             assert del_ok.status_code == 200
             assert del_ok.json()["deleted"] is True
             assert tc.get(f"/api/jobs/{stop_job_id}").status_code == 404
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_phase6_1_mixed_format_cleanup_force_stop_and_model_refusal_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _isolated_integration_env(monkeypatch, tmp_path)
+    try:
+
+        async def fake_embed(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            if Path(file_path).suffix.lower() == ".png":
+                return ExifWriteResult(ok=True, status=ExifStatus.SKIPPED_CSV_ONLY, profile="png_xmp")
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc", args_count=5)
+
+        monkeypatch.setattr(exif_service, "embed_metadata", fake_embed)
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        token = get_bridge_token()
+        with TestClient(app, headers={"X-Bridge-Token": token}) as tc:
+            put_res = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "selected_model_by_provider": {"OpenAI": "test-vision-model"},
+                    "api_keys_by_provider": {"OpenAI": ["sk-phase61-integration-key"]},
+                    "workers": 1,
+                    "delay": 0,
+                    "auto_retry": True,
+                    "auto_export_csv": True,
+                    "csv_export_platforms": ["shutterstock"],
+                    "move_processed_originals": True,
+                },
+            )
+            assert put_res.status_code == 200
+
+            in_dir = tmp_path / "in_p61"
+            out_dir = tmp_path / "out_p61"
+            src_refused = _make_jpg(in_dir / "01_refused.jpg")
+            src_ok_jpg = _make_jpg(in_dir / "02_ok.jpg")
+            src_ok_png = _make_png(in_dir / "03_ok.png")
+
+            call_idx = {"n": 0}
+
+            def mixed_handler(request: httpx.Request) -> httpx.Response:
+                call_idx["n"] += 1
+                if call_idx["n"] == 1:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "id": "chatcmpl-p61-refuse",
+                            "model": "test-vision-model",
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "finish_reason": "content_filter",
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "",
+                                        "refusal": "Content policy refusal.",
+                                    },
+                                }
+                            ],
+                        },
+                        request=request,
+                    )
+                return httpx.Response(
+                    200,
+                    json=_chat_ok(f"Asset Number {call_idx['n']}"),
+                    request=request,
+                )
+
+            queue = get_queue_service()
+            queue._transport = httpx.MockTransport(mixed_handler)
+
+            create_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_dir), "output_dir": str(out_dir)},
+            )
+            assert create_resp.status_code == 201
+            job_id = create_resp.json()["job"]["id"]
+            done = _wait_for_job_terminal(tc, job_id)
+
+            assert done["status"] == "partial_failed"
+            assert done["completed_items"] == 2
+            assert done["failed_items"] == 1
+            assert done["cancelled_items"] == 0
+            assert call_idx["n"] == 3
+
+            # Exported .jpg original is safely removed; non-CSV-exported .png and refused .jpg remain intact.
+            assert not src_ok_jpg.exists()
+            assert (out_dir / "02_ok.jpg").is_file()
+            assert src_ok_png.is_file()
+            assert (out_dir / "03_ok.png").is_file()
+            assert src_refused.is_file()
+
+            # Force Stop mid-batch via REST preserves completed item's original even when CSV exported.
+            in_force = tmp_path / "in_p61_force"
+            out_force = tmp_path / "out_p61_force"
+            src_f1 = _make_jpg(in_force / "01_done.jpg")
+            src_f2 = _make_jpg(in_force / "02_slow.jpg")
+
+            second_hit = {"started": False}
+
+            class ForceRestTransport(httpx.AsyncBaseTransport):
+                def __init__(self) -> None:
+                    self.calls = 0
+
+                async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                    self.calls += 1
+                    if self.calls == 1:
+                        return httpx.Response(200, json=_chat_ok("Completed Before Force"), request=request)
+                    second_hit["started"] = True
+                    await asyncio.sleep(5)
+                    return httpx.Response(200, json=_chat_ok("Never"), request=request)
+
+            queue._transport = ForceRestTransport()
+            force_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_force), "output_dir": str(out_force)},
+            )
+            assert force_resp.status_code == 201
+            force_job_id = force_resp.json()["job"]["id"]
+
+            deadline = time.monotonic() + 5.0
+            while not second_hit["started"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert second_hit["started"] is True
+
+            stop_resp = tc.post(f"/api/jobs/{force_job_id}/stop", json={"mode": "force"})
+            assert stop_resp.status_code == 200
+            force_done = _wait_for_job_terminal(tc, force_job_id)
+
+            assert force_done["status"] == "stopped"
+            assert force_done["completed_items"] == 1
+            assert force_done["cancelled_items"] == 1
+            assert (out_force / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"]).is_file()
+            assert src_f1.is_file()
+            assert src_f2.is_file()
     finally:
         reset_queue_service()
         reset_engine()

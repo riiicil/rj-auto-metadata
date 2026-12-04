@@ -6,7 +6,12 @@ import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { CustomSelect } from '../../frontend/components/custom_select.js';
 import { initGlobalTooltips } from '../../frontend/components/tooltip.js';
-import { openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
+import { openBulkItemDetailModal, openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
+import {
+  openConfirmDialog,
+  openExportCompleteModal,
+  openJobFinishedModal
+} from '../../frontend/components/dialog_modal.js';
 import { showToast } from '../../frontend/components/toast.js';
 import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
 import { mountResultsPage } from '../../frontend/pages/results.js';
@@ -136,8 +141,8 @@ function createMockCtx(dom, overrides = {}) {
     async openLogsFolder() {
       return { status: 'ok' };
     },
-    async importLegacySettings(body) {
-      return { imported: true, settings: { ...store.getState().settings, country_123rf: 'GB', legacy_payload: body } };
+    async retryFailed(jobId) {
+      return { id: jobId, status: 'running' };
     },
     ...overrides.api
   };
@@ -1036,7 +1041,7 @@ test('mountSettingsPage renders single consolidated page without tabs or migrati
     assert.deepEqual(sectionTitles, [
       'Vision Media Prep & Global Defaults',
       'External CLI Dependencies',
-      'App Data & Diagnostic Logs'
+      'Maintenance & Reset'
     ]);
 
     const stepperIncBtn = doc.querySelectorAll('#setMaxEdgeHost .stepper-btn')[1];
@@ -2293,15 +2298,20 @@ test('mountSettingsPage enforces Addendum 6 column order, 4-state dependency loc
     assert.equal(pill.dataset.state, 'idle');
     assert.equal(pill.hidden, true);
 
-    // 2. Table columns: Tool | Path | Version | Status | Action (no / Source or · path, single-page visible immediately)
-    const headers = doc.querySelectorAll('.rc-dep-table thead th').map((th) => th.textContent.trim());
-    assert.deepEqual(headers, ['Tool', 'Path', 'Version', 'Status', 'Action']);
+    // 2. Table columns: Tool | Version | Status | Action (centered Status & Action headers/cells, single-page visible immediately)
+    const headerEls = doc.querySelectorAll('.rc-dep-table thead th');
+    const headers = headerEls.map((th) => th.textContent.trim());
+    assert.deepEqual(headers, ['Tool', 'Version', 'Status', 'Action']);
+    assert.equal(headerEls[2].classList.contains('rc-dep-col-center'), true);
+    assert.equal(headerEls[3].classList.contains('rc-dep-col-center'), true);
 
     const exifCells = doc.querySelectorAll('[data-tool-row="exiftool"] td');
-    assert.equal(exifCells[1].textContent.trim(), 'C:\\exiftool\\exiftool.EXE');
-    assert.equal(exifCells[2].textContent.trim(), '13.26');
-    assert.equal(exifCells[2].textContent.includes('path'), false);
-    assert.equal(exifCells[3].textContent.trim(), 'Installed');
+    assert.equal(exifCells[1].textContent.trim(), '13.26');
+    assert.equal(exifCells[1].textContent.includes('path'), false);
+    assert.equal(exifCells[2].classList.contains('rc-dep-col-center'), true);
+    assert.equal(exifCells[2].textContent.trim(), 'Installed');
+    assert.equal(exifCells[3].classList.contains('rc-dep-col-center'), true);
+    assert.ok(exifCells[3].querySelector('.rc-dep-action-cell'));
 
     // Installed row renders disabled check-only icon button (no "Installed" text, never triggers downloadTool)
     const installedBtn = doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]');
@@ -3280,15 +3290,25 @@ test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk 
 
     doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
     assert.ok(doc.getElementById('bulkKwRawWarnBadge').textContent.includes('Replace all keywords'));
-    const rawIn = doc.getElementById('bulkModalKwRawInput');
-    rawIn.value = 'replaced one, replaced two';
-    rawIn.dispatchEvent({ type: 'input', bubbles: true });
 
-    doc.getElementById('bulkModalReEmbedBtn').click();
+    // While bulk edits are still clean, batch Re-embed EXIF is enabled and runs
+    const bulkReEmbedBtn = doc.getElementById('bulkModalReEmbedBtn');
+    assert.equal(bulkReEmbedBtn.disabled, false);
+    bulkReEmbedBtn.click();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(bulkExifCalls, [[801, 802]]);
     assert.equal(doc.getElementById('bulkModalExifBannerHost').hidden, false);
     assert.ok(doc.getElementById('bulkModalExifBannerHost').textContent.includes('2 embedded'));
+
+    // Once bulk edits become dirty, Re-embed EXIF disables with tooltip until edits are applied
+    const rawIn = doc.getElementById('bulkModalKwRawInput');
+    rawIn.value = 'replaced one, replaced two';
+    rawIn.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(bulkReEmbedBtn.disabled, true);
+    assert.ok(bulkReEmbedBtn.title.includes('Apply pending changes first'));
+    bulkReEmbedBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(bulkExifCalls.length, 1);
 
     doc.getElementById('bulkModalApplyBtn').click();
     await new Promise((r) => setTimeout(r, 30));
@@ -4675,6 +4695,1157 @@ test('Workspace renders concise HTTP-status Fatal Stop / Circuit Breaker banners
       unmountAbout();
     }
 
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.4: Bulk Metadata Editor honors embed_png_xmp for PNG-only batches and dialog_modal cleans backdrop listeners', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom);
+    const pngItems = [
+      {
+        id: 901,
+        job_id: 90,
+        filename: 'sticker_one.png',
+        extension: '.png',
+        output_path: 'C:\\Out\\sticker_one.png',
+        media_type: 'image',
+        status: 'completed',
+        title: 'Sticker One',
+        description: 'Cute vector sticker one',
+        keywords: ['sticker', 'png'],
+        platform_meta: {}
+      },
+      {
+        id: 902,
+        job_id: 90,
+        filename: 'sticker_two.png',
+        extension: '.png',
+        output_path: 'C:\\Out\\sticker_two.png',
+        media_type: 'image',
+        status: 'completed',
+        title: 'Sticker Two',
+        description: 'Cute vector sticker two',
+        keywords: ['sticker', 'badge'],
+        platform_meta: {}
+      }
+    ];
+
+    // 1. PNG-only selection with embed_png_xmp=false disables Re-embed EXIF
+    const mDisabled = openBulkItemDetailModal({
+      items: pngItems,
+      settings: { embed_png_xmp: false },
+      api: ctx.api
+    });
+    assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, true);
+    mDisabled.close();
+
+    // 2. PNG-only selection with embed_png_xmp=true enables Re-embed EXIF
+    const mEnabled = openBulkItemDetailModal({
+      items: pngItems,
+      settings: { embed_png_xmp: true },
+      api: ctx.api
+    });
+    assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, false);
+    mEnabled.close();
+
+    // 3. dialog_modal removes #modalRoot backdrop click listeners across repeated open/close cycles
+    const modalRoot = doc.getElementById('modalRoot');
+    for (let i = 0; i < 3; i += 1) {
+      const dlg = openConfirmDialog({ title: `Confirm ${i}`, message: 'Proceed?' });
+      assert.equal(modalRoot._listeners.get('click')?.size, 1);
+      if (i === 0) {
+        modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+      } else {
+        dlg.close();
+      }
+      assert.equal(modalRoot._listeners.get('click')?.size || 0, 0);
+
+      const jobDlg = openJobFinishedModal({ job: { id: i + 1, status: 'completed', completed_items: 1 } });
+      assert.equal(modalRoot._listeners.get('click')?.size, 1);
+      jobDlg.close();
+      assert.equal(modalRoot._listeners.get('click')?.size || 0, 0);
+
+      const expDlg = openExportCompleteModal({ exportedPlatforms: ['adobe_stock'], exportedCount: 1 });
+      assert.equal(modalRoot._listeners.get('click')?.size, 1);
+      modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+      assert.equal(modalRoot._listeners.get('click')?.size || 0, 0);
+    }
+
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.4: Async race guards protect Results job switch, Workspace Verify/Fetch provider switch, and Settings download unmount', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+
+    // 1. Results loadJobData race: switching from slow Job 1 to fast Job 2 keeps Job 2
+    let resolveJob1;
+    const job1Promise = new Promise((resolve) => {
+      resolveJob1 = resolve;
+    });
+    const resCtx = createMockCtx(dom, {
+      api: {
+        listJobs: async () => ({
+          jobs: [
+            { id: 1, job_uid: 'u1', status: 'completed', total_items: 2, completed_items: 2 },
+            { id: 2, job_uid: 'u2', status: 'completed', total_items: 1, completed_items: 1 }
+          ]
+        }),
+        listJobItems: async (jobId) => {
+          if (Number(jobId) === 1) {
+            await job1Promise;
+            return { items: [{ id: 101, job_id: 1, filename: 'slow_job_item.jpg', status: 'completed', keywords: [] }], total: 1 };
+          }
+          return { items: [{ id: 201, job_id: 2, filename: 'fast_job_item.jpg', status: 'completed', keywords: [] }], total: 1 };
+        },
+        getJobExports: async () => ({ files: [] })
+      }
+    });
+    resCtx.store.patch({
+      jobs: [
+        { id: 1, job_uid: 'u1', status: 'completed', total_items: 2, completed_items: 2 },
+        { id: 2, job_uid: 'u2', status: 'completed', total_items: 1, completed_items: 1 }
+      ]
+    });
+    resCtx.store.patchResults({ selectedJobId: 1 });
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), resCtx);
+    // Switch rapidly to Job 2 while Job 1 is still pending
+    resCtx.store.patchResults({ selectedJobId: 2 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resCtx.store.getState().results.selectedJobId, 2);
+    assert.equal(resCtx.store.getState().results.items[0]?.filename, 'fast_job_item.jpg');
+
+    // Now slow Job 1 resolves — must NOT overwrite Job 2
+    resolveJob1();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resCtx.store.getState().results.selectedJobId, 2);
+    assert.equal(resCtx.store.getState().results.items[0]?.filename, 'fast_job_item.jpg');
+    unmountRes();
+    resCtx.autosave.dispose();
+
+    // 2. Workspace Verify + Fetch Models guards against duplicate clicks and mid-flight provider switch
+    let resolveVerify;
+    let resolveFetch;
+    let verifyCalls = 0;
+    let fetchCalls = 0;
+    const wsCtx = createMockCtx(dom, {
+      api: {
+        verifyProviderKeys: async () => {
+          verifyCalls += 1;
+          return new Promise((resolve) => {
+            resolveVerify = resolve;
+          });
+        },
+        fetchProviderModels: async () => {
+          fetchCalls += 1;
+          return new Promise((resolve) => {
+            resolveFetch = resolve;
+          });
+        }
+      }
+    });
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), wsCtx);
+    const verifyBtn = doc.getElementById('wsVerifyKeysBtn');
+    const fetchBtn = doc.getElementById('wsFetchModelsBtn');
+
+    verifyBtn.click();
+    assert.equal(verifyBtn.disabled, true);
+    verifyBtn.click();
+    assert.equal(verifyCalls, 1);
+
+    fetchBtn.click();
+    assert.equal(fetchBtn.disabled, true);
+    assert.equal(fetchCalls, 1);
+
+    // Switch provider mid-flight from Custom -> Gemini
+    doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]').click();
+    assert.equal(verifyBtn.disabled, false);
+    assert.equal(fetchBtn.disabled, false);
+
+    // Resolve stale Custom Verify and Fetch calls -> must NOT leak onto Gemini UI or settings
+    resolveVerify({ results: [{ index: 0, valid: false, message: 'Stale Custom invalid' }] });
+    resolveFetch({
+      models: ['custom-stale-vision'],
+      recommended_models: ['custom-stale-vision'],
+      displayed_models: ['custom-stale-vision'],
+      total_count: 1,
+      recommended_count: 1
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(doc.getElementById('wsVerifySummaryBar'), null);
+    assert.equal(wsCtx.store.getState().settings?.models_by_provider?.Gemini, undefined);
+    unmountWs();
+    wsCtx.autosave.dispose();
+
+    // 3. Settings triggerDownload unmount guard cancels post-await poll/render and leaves zero timers
+    let resolveDownload;
+    let getDlStatusCalls = 0;
+    let getDepsCalls = 0;
+    let downloadStarted = false;
+    const setCtx = createMockCtx(dom, {
+      api: {
+        downloadTool: async () =>
+          new Promise((resolve) => {
+            resolveDownload = resolve;
+          }),
+        getDownloadStatus: async () => {
+          getDlStatusCalls += 1;
+          return {
+            downloads: {
+              exiftool: downloadStarted
+                ? { state: 'downloading', progress: 50 }
+                : { status: 'idle', progress: '0%', error: null },
+              ghostscript: { status: 'idle', progress: '0%', error: null },
+              ffmpeg: { status: 'idle', progress: '0%', error: null }
+            }
+          };
+        },
+        getDependencies: async () => {
+          getDepsCalls += 1;
+          return {
+            dependencies: {
+              exiftool: { installed: false, version: '', path: null, source: null },
+              ghostscript: { installed: false, version: '', path: null, source: null },
+              ffmpeg: { installed: false, version: '', path: null, source: null }
+            }
+          };
+        }
+      }
+    });
+    setCtx.store.patch({
+      dependencies: {
+        exiftool: { installed: false, version: '', path: null, source: null },
+        ghostscript: { installed: false, version: '', path: null, source: null },
+        ffmpeg: { installed: false, version: '', path: null, source: null }
+      },
+      downloadStatus: {
+        exiftool: { status: 'idle', progress: '0%', error: null },
+        ghostscript: { status: 'idle', progress: '0%', error: null },
+        ffmpeg: { status: 'idle', progress: '0%', error: null }
+      }
+    });
+    const unmountSettings = mountSettingsPage(doc.getElementById('appViewRoot'), setCtx);
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      const initialDlCalls = getDlStatusCalls;
+      const initialDepCalls = getDepsCalls;
+      downloadStarted = true;
+      doc.querySelector('[data-download-tool="exiftool"]').click();
+      unmountSettings();
+
+      resolveDownload({ started: true });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(getDlStatusCalls, initialDlCalls);
+      assert.equal(getDepsCalls, initialDepCalls);
+    } finally {
+      unmountSettings();
+      setCtx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.5: Workspace requires confirmation when enabling or running move_processed_originals (even when collapsed)', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    const createPayloads = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        createJob: async (payload) => {
+          createPayloads.push(payload);
+          return {
+            job: {
+              id: 501,
+              job_uid: 'uid-501',
+              status: 'running',
+              total_items: 1,
+              completed_items: 0,
+              source_paths: payload.source_paths,
+              output_dir: payload.output_dir
+            },
+            items: [
+              {
+                id: 5011,
+                job_id: 501,
+                filename: 'sample.jpg',
+                source_path: 'C:\\Media\\sample.jpg',
+                media_type: 'image',
+                status: 'pending'
+              }
+            ]
+          };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      provider: 'Gemini',
+      model: 'gemini-test-vision',
+      output_dir: 'C:\\Out',
+      move_processed_originals: false
+    });
+    ctx.store.patchWorkspace({
+      openSections: { output: true, ai: true, prompt: false, pipeline: false, csv: false },
+      sourcePaths: ['C:\\Media\\sample.jpg'],
+      stagedFiles: [
+        {
+          path: 'C:\\Media\\sample.jpg',
+          source_path: 'C:\\Media\\sample.jpg',
+          filename: 'sample.jpg',
+          extension: '.jpg',
+          media_type: 'image',
+          status: 'ready'
+        }
+      ]
+    });
+
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      const moveSwitch = doc.getElementById('wsMoveOriginalsSwitch');
+      const warnNote = doc.getElementById('wsMoveOriginalsWarning');
+      assert.equal(moveSwitch.classList.contains('is-checked'), false);
+      assert.equal(warnNote.hidden, true);
+
+      // 1. Toggling ON opens confirmation dialog; cancelling keeps switch OFF and does not persist
+      moveSwitch.click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      assert.equal(moveSwitch.classList.contains('is-checked'), false);
+      doc.getElementById('dialogCancelBtn').click();
+      await ctx.autosave.flush();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(moveSwitch.classList.contains('is-checked'), false);
+      assert.equal(warnNote.hidden, true);
+      assert.equal(
+        ctx.savedPatches.some((p) => Object.prototype.hasOwnProperty.call(p, 'move_processed_originals')),
+        false
+      );
+
+      // 2. Confirming enables the switch, shows warning note, and persists true
+      moveSwitch.click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogConfirmBtn').click();
+      await ctx.autosave.flush();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(moveSwitch.classList.contains('is-checked'), true);
+      assert.equal(warnNote.hidden, false);
+      assert.equal(
+        ctx.savedPatches.some((p) => p.move_processed_originals === true),
+        true
+      );
+
+      // 3. Turning OFF requires no confirmation dialog
+      moveSwitch.click();
+      await ctx.autosave.flush();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(moveSwitch.classList.contains('is-checked'), false);
+      assert.equal(warnNote.hidden, true);
+      assert.equal(
+        ctx.savedPatches.some((p) => p.move_processed_originals === false),
+        true
+      );
+    } finally {
+      unmount();
+      ctx.autosave.dispose();
+    }
+
+    // 4. Persisted move_processed_originals=true with collapsed Pipeline accordion still confirms before Start
+    const startPayloads = [];
+    const ctx2 = createMockCtx(dom, {
+      api: {
+        createJob: async (payload) => {
+          startPayloads.push(payload);
+          return {
+            job: {
+              id: 502,
+              job_uid: 'uid-502',
+              status: 'running',
+              total_items: 1,
+              completed_items: 0,
+              source_paths: payload.source_paths,
+              output_dir: payload.output_dir
+            },
+            items: []
+          };
+        }
+      }
+    });
+    ctx2.store.setSettings({
+      provider: 'Gemini',
+      model: 'gemini-test-vision',
+      output_dir: 'C:\\Out',
+      move_processed_originals: true
+    });
+    ctx2.store.patchWorkspace({
+      openSections: { output: true, ai: true, prompt: false, pipeline: false, csv: false },
+      sourcePaths: ['C:\\Media\\sample.jpg'],
+      stagedFiles: [
+        {
+          path: 'C:\\Media\\sample.jpg',
+          source_path: 'C:\\Media\\sample.jpg',
+          filename: 'sample.jpg',
+          extension: '.jpg',
+          media_type: 'image',
+          status: 'ready'
+        }
+      ]
+    });
+
+    const unmount2 = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx2);
+    try {
+      const pipelineSection = doc.querySelector('.hud-section-box[data-section="pipeline"]');
+      assert.equal(pipelineSection.classList.contains('is-open'), false);
+
+      // Cancelling Start confirmation blocks api.createJob
+      doc.getElementById('wsStartBtn').click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      assert.equal(startPayloads.length, 0);
+      doc.getElementById('dialogCancelBtn').click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(startPayloads.length, 0);
+
+      // Confirming Start confirmation calls api.createJob with move_processed_originals: true
+      doc.getElementById('wsStartBtn').click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogConfirmBtn').click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(startPayloads.length, 1);
+      assert.equal(startPayloads[0].settings_override.move_processed_originals, true);
+    } finally {
+      unmount2();
+      ctx2.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.5: Workspace post-run footer renders Retry Failed only on failed/cancelled runs and preserves completed assets', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    const retryCalls = [];
+    const jobItemsById = {
+      700: [
+        { id: 1, job_id: 700, filename: 'ok1.jpg', source_path: 'C:\\Media\\ok1.jpg', status: 'completed' },
+        { id: 2, job_id: 700, filename: 'ok2.jpg', source_path: 'C:\\Media\\ok2.jpg', status: 'completed' }
+      ],
+      701: [
+        { id: 11, job_id: 701, filename: 'ok.jpg', source_path: 'C:\\Media\\ok.jpg', status: 'completed' },
+        {
+          id: 12,
+          job_id: 701,
+          filename: 'bad.jpg',
+          source_path: 'C:\\Media\\bad.jpg',
+          status: 'failed',
+          error_code: 'MODEL_REFUSAL',
+          error_message: 'Policy refusal'
+        }
+      ],
+      702: [
+        { id: 21, job_id: 702, filename: 'a.jpg', source_path: 'C:\\Media\\a.jpg', status: 'completed' },
+        { id: 22, job_id: 702, filename: 'b.jpg', source_path: 'C:\\Media\\b.jpg', status: 'failed', error_message: 'Timeout' },
+        { id: 23, job_id: 702, filename: 'c.jpg', source_path: 'C:\\Media\\c.jpg', status: 'cancelled' }
+      ]
+    };
+    const ctx = createMockCtx(dom, {
+      api: {
+        listJobItems: async (jobId) => {
+          const list = jobItemsById[jobId] || [];
+          return { items: list.map((it) => ({ ...it })), total: list.length };
+        },
+        retryFailed: async (jobId, body) => {
+          retryCalls.push({ jobId, body });
+          const targetStatuses = body?.include_cancelled ? new Set(['failed', 'cancelled']) : new Set(['failed']);
+          jobItemsById[jobId] = (jobItemsById[jobId] || []).map((it) =>
+            targetStatuses.has(it.status)
+              ? { ...it, status: 'pending', error_code: '', error_message: '' }
+              : it
+          );
+          return {
+            id: jobId,
+            job_uid: `uid-${jobId}`,
+            status: 'running',
+            total_items: jobItemsById[jobId].length,
+            completed_items: jobItemsById[jobId].filter((it) => it.status === 'completed').length,
+            failed_items: 0,
+            cancelled_items: 0,
+            output_dir: 'C:\\Out'
+          };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      provider: 'Gemini',
+      model: 'gemini-test-vision',
+      output_dir: 'C:\\Out',
+      move_processed_originals: false
+    });
+
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      // 1. Clean 100% completed job shows Clear + Reset only (no Retry Failed button)
+      ctx.store.setActiveJob(
+        {
+          id: 700,
+          job_uid: 'uid-700',
+          status: 'completed',
+          total_items: 2,
+          completed_items: 2,
+          failed_items: 0,
+          cancelled_items: 0
+        },
+        jobItemsById[700].map((it) => ({ ...it }))
+      );
+      assert.ok(doc.getElementById('wsClearBtn'));
+      assert.ok(doc.getElementById('wsResetBtn'));
+      assert.equal(doc.getElementById('wsRetryFailedBtn'), null);
+
+      // 2. Partial failed job (1 completed, 1 failed) shows Retry Failed (1) with include_cancelled: false
+      ctx.store.setActiveJob(
+        {
+          id: 701,
+          job_uid: 'uid-701',
+          status: 'partial_failed',
+          total_items: 2,
+          completed_items: 1,
+          failed_items: 1,
+          cancelled_items: 0,
+          output_dir: 'C:\\Out'
+        },
+        jobItemsById[701].map((it) => ({ ...it }))
+      );
+      const retryBtn1 = doc.getElementById('wsRetryFailedBtn');
+      assert.ok(retryBtn1);
+      assert.equal(retryBtn1.disabled, false);
+      assert.ok(retryBtn1.textContent.includes('Retry Failed (1)'));
+      assert.ok(retryBtn1.classList.contains('btn--teal'));
+      assert.equal(retryBtn1.classList.contains('btn--primary'), false);
+
+      retryBtn1.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(retryCalls.length, 1);
+      assert.equal(retryCalls[0].jobId, 701);
+      assert.equal(retryCalls[0].body.include_cancelled, false);
+      assert.equal(retryCalls[0].body.auto_start, true);
+      assert.equal(ctx.store.getState().activeJob.status, 'running');
+      assert.equal(ctx.store.getState().activeItems[0].status, 'completed');
+      assert.equal(ctx.store.getState().activeItems[1].status, 'pending');
+      assert.equal(ctx.store.getState().activeItems[1].error_message, '');
+      assert.ok(doc.getElementById('wsStopBtn'));
+
+      // 3. Stopped job with failed + cancelled items + destructive cleanup requires confirm before retryFailed
+      ctx.store.setSettings({
+        provider: 'Gemini',
+        model: 'gemini-test-vision',
+        output_dir: 'C:\\Out',
+        move_processed_originals: true
+      });
+      ctx.store.setActiveJob(
+        {
+          id: 702,
+          job_uid: 'uid-702',
+          status: 'stopped',
+          total_items: 3,
+          completed_items: 1,
+          failed_items: 1,
+          cancelled_items: 1,
+          output_dir: 'C:\\Out'
+        },
+        jobItemsById[702].map((it) => ({ ...it }))
+      );
+      const retryBtn2 = doc.getElementById('wsRetryFailedBtn');
+      assert.ok(retryBtn2);
+      assert.ok(retryBtn2.textContent.includes('Retry Failed (2)'));
+
+      // Cancel destructive confirmation -> retryFailed must NOT fire
+      retryBtn2.click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogCancelBtn').click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(retryCalls.length, 1);
+
+      // Confirm destructive retry -> retryFailed fires with include_cancelled: true
+      doc.getElementById('wsRetryFailedBtn').click();
+      await new Promise((r) => setTimeout(r, 10));
+      doc.getElementById('dialogConfirmBtn').click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(retryCalls.length, 2);
+      assert.equal(retryCalls[1].jobId, 702);
+      assert.equal(retryCalls[1].body.include_cancelled, true);
+      assert.equal(retryCalls[1].body.settings_override.move_processed_originals, true);
+      assert.equal(ctx.store.getState().activeItems[0].status, 'completed');
+      assert.equal(ctx.store.getState().activeItems[1].status, 'pending');
+      assert.equal(ctx.store.getState().activeItems[2].status, 'pending');
+    } finally {
+      unmount();
+      ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.6: IPC path-open failures show warning toasts, CSV inputs/accordions expose a11y attributes, and modals trap & restore focus', async () => {
+  const dom = installDomGlobals({
+    rjMeta: {
+      openPath: async () => false,
+      showItemInFolder: async () => false
+    }
+  });
+
+  try {
+    const doc = dom.document;
+    const jobItems = [
+      {
+        id: 801,
+        job_id: 80,
+        filename: 'mountain.jpg',
+        source_path: 'C:\\In\\mountain.jpg',
+        output_path: 'C:\\Out\\mountain.jpg',
+        media_type: 'image',
+        extension: '.jpg',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        title: 'Alpine Peak',
+        description: 'Snowy ridge at dawn',
+        keywords: ['mountain', 'dawn'],
+        adobe_category_id: '10',
+        shutterstock_category: 'Nature',
+        platform_meta: {
+          adobe_releases: '',
+          shutterstock_editorial: 'no',
+          shutterstock_mature: 'no',
+          shutterstock_illustration: 'no',
+          country_123rf: 'US',
+          vecteezy_license: 'pro',
+          depositphotos_nudity: 'no',
+          depositphotos_editorial: 'no',
+          miricanvas_tier: 'Premium',
+          miricanvas_content_type: 'Photo'
+        }
+      }
+    ];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async listJobs() {
+          return {
+            jobs: [
+              {
+                id: 80,
+                job_uid: 'uid-80',
+                status: 'completed',
+                output_dir: 'C:\\Out',
+                total_items: 1,
+                completed_items: 1,
+                failed_items: 0,
+                skipped_items: 0,
+                cancelled_items: 0
+              }
+            ]
+          };
+        },
+        async listJobItems() {
+          return { items: jobItems, total: 1 };
+        },
+        async getJobExports() {
+          return { files: [] };
+        },
+        async exportJobCsvs() {
+          return {
+            ok: true,
+            output_dir: 'C:\\Out\\output_csv',
+            exported_files: { adobe_stock: 'C:\\Out\\output_csv\\adobe_stock_export.csv' },
+            failed_platforms: []
+          };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      output_dir: 'C:\\Out',
+      csv_export_platforms: ['adobe_stock', 'shutterstock', '123rf', 'vecteezy', 'depositphotos', 'miricanvas']
+    });
+    ctx.store.patch({
+      jobs: [{ id: 80, job_uid: 'uid-80', status: 'completed', output_dir: 'C:\\Out', total_items: 1, completed_items: 1 }]
+    });
+
+    // 1. Workspace: aria-expanded sync + openPath false toast + WorkspacePreviewModal focus trap/restore
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      const aiHeader = doc.querySelector('[data-toggle-section="ai"]');
+      assert.equal(aiHeader.getAttribute('aria-expanded'), 'true');
+      aiHeader.click();
+      assert.equal(aiHeader.getAttribute('aria-expanded'), 'false');
+      aiHeader.click();
+      assert.equal(aiHeader.getAttribute('aria-expanded'), 'true');
+
+      const wsOpenOutBtn = doc.getElementById('wsOpenOutputBtn');
+      wsOpenOutBtn.click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(doc.getElementById('toastContainer').textContent.includes('Unable to open output folder on disk'));
+
+      // Focus trap + restore on openConfirmDialog
+      wsOpenOutBtn.focus();
+      const confirmHandle = openConfirmDialog({ title: 'Trap Check', message: 'Check focus cycle' });
+      const confirmFirst = doc.getElementById('dialogCloseBtn');
+      const confirmLast = doc.getElementById('dialogConfirmBtn');
+      assert.equal(doc.activeElement, confirmFirst);
+      confirmLast.focus();
+      doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, preventDefault: () => {} });
+      assert.equal(doc.activeElement, confirmFirst);
+      doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: true, preventDefault: () => {} });
+      assert.equal(doc.activeElement, confirmLast);
+      confirmHandle.close();
+      assert.equal(doc.activeElement, wsOpenOutBtn);
+
+      // Focus trap + restore on Workspace Preview Modal
+      ctx.store.setActiveJob(
+        { id: 80, job_uid: 'uid-80', status: 'completed', output_dir: 'C:\\Out', total_items: 1, completed_items: 1 },
+        jobItems
+      );
+      const row = doc.querySelector('#wsQueueHost .hud-queue-row');
+      row.setAttribute('tabindex', '0');
+      row.focus();
+      row.dispatchEvent({ type: 'dblclick', bubbles: true });
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      assert.equal(doc.activeElement, doc.getElementById('wsPreviewCloseBtn'));
+      doc.getElementById('wsPreviewCloseBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(doc.activeElement, row);
+    } finally {
+      unmountWs();
+    }
+
+    // 2. Results: CSV input aria-labels across platforms + openPath false toasts + ItemDetailModal IPC toasts & focus restore
+    ctx.store.patchResults({ selectedJobId: 80, activeTab: 'csv' });
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      for (const plat of ['adobe_stock', 'shutterstock', '123rf', 'vecteezy', 'depositphotos', 'miricanvas']) {
+        ctx.store.patchResults({ previewPlatform: plat });
+        const inputs = doc.querySelectorAll('.csv-cell-input');
+        assert.ok(inputs.length >= 2, `Expected inline CSV inputs for ${plat}`);
+        for (const inp of inputs) {
+          assert.ok(
+            String(inp.getAttribute('aria-label') || '').includes('mountain.jpg'),
+            `Expected aria-label naming filename on ${plat} input`
+          );
+        }
+      }
+
+      doc.getElementById('resOpenOutBtn').click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(doc.getElementById('toastContainer').textContent.includes('Unable to open output folder on disk'));
+
+      doc.getElementById('resExportCsvBtn').click();
+      await new Promise((r) => setTimeout(r, 20));
+      doc.getElementById('dialogOpenOutputBtn')?.click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(doc.getElementById('toastContainer').textContent.includes('Unable to open export folder on disk'));
+
+      const editTrigger = doc.querySelector('[data-csv-open-modal="801"]');
+      editTrigger.focus();
+      const modalHandle = openItemDetailModal({
+        item: jobItems[0],
+        settings: ctx.store.getState().settings,
+        api: ctx.api,
+        thumbnailLoader: ctx.thumbnailLoader
+      });
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('modalOpenFileBtn').click();
+      doc.getElementById('modalRevealFileBtn').click();
+      await new Promise((r) => setTimeout(r, 15));
+      const toastText = doc.getElementById('toastContainer').textContent;
+      assert.ok(toastText.includes('Unable to open file on disk'));
+      assert.ok(toastText.includes('Unable to reveal file on disk'));
+      await modalHandle.close();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(doc.activeElement, editTrigger);
+    } finally {
+      unmountRes();
+      ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.7: Results truncation notice, destructive confirm Dont-show-again, and Settings Maintenance & Reset flows', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    // 1. Results truncation notice displays when total > items.length and hides otherwise
+    const resItems = [
+      { id: 1, job_id: 90, filename: 'a.jpg', extension: '.jpg', media_type: 'image', status: 'completed', title: 'Alpha', keywords: ['sky'] },
+      { id: 2, job_id: 90, filename: 'b.jpg', extension: '.jpg', media_type: 'image', status: 'completed', title: 'Beta', keywords: ['tree'] }
+    ];
+    let currentTotal = 5120;
+    const resCtx = createMockCtx(dom, {
+      api: {
+        async listJobs() {
+          return { jobs: [{ id: 90, job_uid: 'uid-90', status: 'completed', output_dir: 'C:\\Out', total_items: currentTotal, completed_items: currentTotal }] };
+        },
+        async listJobItems() {
+          return { items: resItems, total: currentTotal };
+        },
+        async getJobExports() {
+          return { files: [] };
+        }
+      }
+    });
+    resCtx.store.patch({ jobs: [{ id: 90, job_uid: 'uid-90', status: 'completed', output_dir: 'C:\\Out', total_items: currentTotal }] });
+    resCtx.store.patchResults({ selectedJobId: 90, activeTab: 'gallery' });
+
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), resCtx);
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      const notice = doc.getElementById('resTruncationNotice');
+      assert.equal(notice.hidden, false);
+      assert.ok(notice.textContent.includes('2') && notice.textContent.includes('5,120'));
+
+      currentTotal = 2;
+      resCtx.store.patchResults({ total: 2 });
+      assert.equal(notice.hidden, true);
+    } finally {
+      unmountRes();
+      resCtx.autosave.dispose();
+    }
+
+    // 2. Destructive confirm "Don't show this dialog again" checkbox & persistence
+    const wsStartPayloads = [];
+    const wsCtx = createMockCtx(dom, {
+      api: {
+        async inspectSources() {
+          return {
+            files: [{ path: 'C:\\In\\shot.jpg', filename: 'shot.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1234 }],
+            inventory: { total_files: 1 },
+            errors: [],
+            warnings: []
+          };
+        },
+        async createJob(body) {
+          wsStartPayloads.push(body);
+          return {
+            job: { id: 91, job_uid: 'uid-91', status: 'pending', output_dir: 'C:\\Out', total_items: 1 },
+            items: [{ id: 911, job_id: 91, filename: 'shot.jpg', source_path: 'C:\\In\\shot.jpg', status: 'pending' }]
+          };
+        }
+      }
+    });
+    wsCtx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Gemini',
+      model: 'gemini-vision',
+      api_keys_by_provider: { Gemini: ['AIzaTestKey1234567890'] },
+      move_processed_originals: false,
+      skip_move_originals_confirm: false
+    });
+    wsCtx.store.patchWorkspace({
+      sourcePaths: ['C:\\In\\shot.jpg'],
+      stagedFiles: [{ path: 'C:\\In\\shot.jpg', filename: 'shot.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1234, status: 'ready' }]
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), wsCtx);
+    try {
+      const moveSwitch = doc.getElementById('wsMoveOriginalsSwitch');
+      const moveWarn = doc.getElementById('wsMoveOriginalsWarning');
+
+      // Cancel with checkbox checked must NOT persist skip_move_originals_confirm or enable toggle
+      moveSwitch.click();
+      const cb1 = doc.getElementById('dialogDontShowAgainCheckbox');
+      assert.ok(cb1);
+      cb1.checked = true;
+      doc.getElementById('dialogCancelBtn').click();
+      await wsCtx.autosave.flush();
+      assert.equal(wsCtx.store.getState().settings.skip_move_originals_confirm, false);
+      assert.equal(wsCtx.store.getState().settings.move_processed_originals, false);
+
+      // Confirm with checkbox checked persists skip_move_originals_confirm: true and keeps warning visible
+      moveSwitch.click();
+      doc.getElementById('dialogDontShowAgainCheckbox').checked = true;
+      doc.getElementById('dialogConfirmBtn').click();
+      await wsCtx.autosave.flush();
+      assert.equal(wsCtx.store.getState().settings.move_processed_originals, true);
+      assert.equal(wsCtx.store.getState().settings.skip_move_originals_confirm, true);
+      assert.equal(moveWarn.hidden, false);
+
+      // Subsequent Start skips popup completely while keeping move_processed_originals: true
+      doc.getElementById('wsStartBtn').click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(wsStartPayloads.length, 1);
+      assert.equal(wsStartPayloads[0].settings_override.move_processed_originals, true);
+    } finally {
+      unmountWs();
+      wsCtx.autosave.dispose();
+    }
+
+    // 3. Settings Maintenance & Reset card order, Reset Settings, and Factory Reset
+    const storageMap = new Map([['rjam.ui.session.v1', '{"workspace":{"viewMode":"grid"}}']]);
+    const mockStorage = {
+      getItem: (k) => storageMap.get(k) ?? null,
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k)
+    };
+    const storeWithStorage = new AppStore({ storage: mockStorage });
+    storeWithStorage.setSettings({
+      provider: 'OpenAI',
+      vision_max_edge_px: 1536,
+      skip_move_originals_confirm: true
+    });
+    storeWithStorage.patch({
+      jobs: [{ id: 5, status: 'completed' }],
+      activeJob: { id: 5, status: 'completed' }
+    });
+
+    let resetSettingsCalled = 0;
+    let factoryResetCalled = 0;
+    let thumbCacheCleared = 0;
+    let saveCalls = 0;
+    const setAutosave = new SettingsAutosave({
+      api: {
+        saveSettings: async () => {
+          saveCalls += 1;
+          return { settings: storeWithStorage.getState().settings };
+        }
+      },
+      store: storeWithStorage,
+      delayMs: 30
+    });
+    const setCtx = {
+      store: storeWithStorage,
+      autosave: setAutosave,
+      thumbnailLoader: {
+        clear() {
+          thumbCacheCleared += 1;
+        }
+      },
+      api: {
+        async getDependencies() {
+          return { exiftool: { installed: false }, ghostscript: { installed: false }, ffmpeg: { installed: false } };
+        },
+        async getDownloadStatus() {
+          return { exiftool: { status: 'idle' }, ghostscript: { status: 'idle' }, ffmpeg: { status: 'idle' } };
+        },
+        async getProviders() {
+          return { providers: [{ name: 'Gemini', has_saved_keys: false }] };
+        },
+        async resetSettings() {
+          resetSettingsCalled += 1;
+          return {
+            status: 'ok',
+            settings: { provider: 'Gemini', vision_max_edge_px: 1024, skip_move_originals_confirm: false }
+          };
+        },
+        async factoryReset() {
+          factoryResetCalled += 1;
+          return {
+            status: 'ok',
+            settings: { provider: 'Gemini', vision_max_edge_px: 1024, skip_move_originals_confirm: false },
+            dependencies: { exiftool: { installed: false }, ghostscript: { installed: false }, ffmpeg: { installed: false } },
+            downloads: { exiftool: { status: 'idle' }, ghostscript: { status: 'idle' }, ffmpeg: { status: 'idle' } }
+          };
+        }
+      }
+    };
+
+    const unmountSet = mountSettingsPage(doc.getElementById('appViewRoot'), setCtx);
+    try {
+      assert.ok(doc.body.textContent.includes('%LOCALAPPDATA%\\.rjautometadata\\tools\\'));
+      const maintIds = doc
+        .querySelectorAll('.rc-settings-section')[2]
+        .querySelectorAll('.rc-settings-panel button')
+        .map((b) => b.id);
+      assert.deepEqual(maintIds, ['setOpenLogsBtn', 'setResetSettingsBtn', 'setFactoryResetBtn']);
+
+      // Queue an autosave edit and immediately trigger Reset Settings -> cancels pending save
+      void setAutosave.queuePatch({ vision_max_edge_px: 2048 });
+      doc.getElementById('setResetSettingsBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogConfirmBtn').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.equal(resetSettingsCalled, 1);
+      assert.equal(saveCalls, 0);
+      assert.equal(storageMap.has('rjam.ui.session.v1'), false);
+      assert.equal(storeWithStorage.getState().settings.provider, 'Gemini');
+      assert.equal(storeWithStorage.getState().settings.skip_move_originals_confirm, false);
+      assert.equal(storeWithStorage.getState().jobs.length, 1);
+
+      // Factory Reset clears jobs, activeJob, storage, thumbnail cache, and refreshes dependencies
+      storageMap.set('rjam.ui.session.v1', '{"workspace":{"viewMode":"grid"}}');
+      doc.getElementById('setFactoryResetBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogConfirmBtn').click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(factoryResetCalled, 1);
+      assert.equal(thumbCacheCleared, 1);
+      assert.equal(storageMap.has('rjam.ui.session.v1'), false);
+      assert.deepEqual(storeWithStorage.getState().jobs, []);
+      assert.equal(storeWithStorage.getState().activeJob, null);
+    } finally {
+      unmountSet();
+      setAutosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.9 carryover: openConfirmDialog locks close/cancel controls during async submit and re-enables on error', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const modalRoot = doc.getElementById('modalRoot');
+
+    // 1. Failing async onConfirm keeps dialog open, blocks close/Escape/backdrop mid-flight, and re-enables on rejection
+    let rejectConfirm;
+    let cancelCount = 0;
+    const dlgReject = openConfirmDialog({
+      title: 'Async Confirm Fail',
+      message: 'Proceed?',
+      dontShowAgainLabel: 'Do not ask again',
+      onConfirm: () =>
+        new Promise((_, reject) => {
+          rejectConfirm = reject;
+        }),
+      onCancel: () => {
+        cancelCount += 1;
+      }
+    });
+
+    const confirmBtn = doc.getElementById('dialogConfirmBtn');
+    const cancelBtn = doc.getElementById('dialogCancelBtn');
+    const closeBtn = doc.getElementById('dialogCloseBtn');
+    const dontShowCb = doc.getElementById('dialogDontShowAgainCheckbox');
+
+    confirmBtn.click();
+    assert.equal(confirmBtn.disabled, true);
+    assert.equal(cancelBtn.disabled, true);
+    assert.equal(closeBtn.disabled, true);
+    assert.equal(dontShowCb.disabled, true);
+
+    // Mid-flight cancel/close attempts must be ignored
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+    cancelBtn.click();
+    closeBtn.click();
+    dlgReject.close();
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(cancelCount, 0);
+
+    rejectConfirm(new Error('network fail'));
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(confirmBtn.disabled, false);
+    assert.equal(cancelBtn.disabled, false);
+    assert.equal(closeBtn.disabled, false);
+    assert.equal(dontShowCb.disabled, false);
+    assert.equal(cancelCount, 0);
+
+    // After rejection settles, user can cancel normally
+    cancelBtn.click();
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(cancelCount, 1);
+
+    // 2. Resolving async onConfirm closes cleanly without firing onCancel
+    let resolveConfirm;
+    let resolvedCancelCount = 0;
+    let receivedDontShow = null;
+    openConfirmDialog({
+      title: 'Async Confirm Success',
+      message: 'Proceed?',
+      dontShowAgainLabel: 'Skip next time',
+      onConfirm: (dontShow) => {
+        receivedDontShow = dontShow;
+        return new Promise((resolve) => {
+          resolveConfirm = resolve;
+        });
+      },
+      onCancel: () => {
+        resolvedCancelCount += 1;
+      }
+    });
+
+    doc.getElementById('dialogDontShowAgainCheckbox').checked = true;
+    doc.getElementById('dialogConfirmBtn').click();
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(resolvedCancelCount, 0);
+
+    resolveConfirm();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(receivedDontShow, true);
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(resolvedCancelCount, 0);
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Workspace consolidates multiple missing external tool warnings into one clean banner with hidden empty state', () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom);
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+
+    const host = doc.getElementById('wsPreflightBannerHost');
+    assert.ok(host);
+    assert.equal(host.hidden, true);
+
+    ctx.store.patchWorkspace({
+      inspection: {
+        errors: [],
+        warnings: [
+          'ExifTool is not installed; install it in Settings -> External CLI Dependencies or disable embedding.',
+          'Ghostscript is required to rasterize .eps/.ai vector files; download it in Settings -> External CLI Dependencies.',
+          'FFmpeg is not installed for video frame extraction; download it in Settings -> External CLI Dependencies.',
+          'Input and output directories are the same; copied outputs will use collision suffixes (1) to preserve originals.'
+        ]
+      }
+    });
+
+    assert.equal(host.hidden, false);
+    const warnings = host.querySelectorAll('.banner--warning');
+    assert.equal(warnings.length, 2);
+    const toolsBtns = host.querySelectorAll('.ws-open-settings-tools');
+    assert.equal(toolsBtns.length, 1);
+
+    const toolTitle = warnings[0].querySelector('.ws-banner-title')?.textContent || '';
+    const toolDesc = warnings[0].querySelector('.ws-banner-desc')?.textContent || '';
+    assert.equal(toolTitle, 'Missing external tools: ExifTool, Ghostscript, FFmpeg');
+    assert.equal(
+      toolDesc,
+      'Required for EXIF embedding, .eps/.ai vectors, and video frames. Install in Settings -> External CLI Dependencies.'
+    );
+    assert.ok(
+      warnings[1].textContent.includes('Input and output directories are the same')
+    );
+
+    toolsBtns[0].click();
+    assert.deepEqual(ctx.navCalls, ['settings']);
+
+    ctx.store.patchWorkspace({ inspection: { errors: [], warnings: [] } });
+    assert.equal(host.hidden, true);
+    assert.equal(host.innerHTML, '');
+
+    unmount();
     ctx.autosave.dispose();
   } finally {
     dom.cleanup();

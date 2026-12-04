@@ -621,7 +621,7 @@ async def rasterize_eps_ai_to_vision_jpg(
     gs_exe = (ghostscript_path or get_tool_path("ghostscript") or "").strip()
     if not gs_exe:
         raise MediaPrepError(
-            "Ghostscript executable not found. Download Ghostscript in Settings -> Dependencies.",
+            "Ghostscript executable not found. Download Ghostscript in Settings -> External CLI Dependencies.",
             code="GHOSTSCRIPT_NOT_FOUND",
         )
 
@@ -680,7 +680,7 @@ async def rasterize_eps_ai_to_thumbnail_jpg(
     gs_exe = (ghostscript_path or get_tool_path("ghostscript") or "").strip()
     if not gs_exe:
         raise MediaPrepError(
-            "Ghostscript executable not found. Download Ghostscript in Settings -> Dependencies.",
+            "Ghostscript executable not found. Download Ghostscript in Settings -> External CLI Dependencies.",
             code="GHOSTSCRIPT_NOT_FOUND",
         )
 
@@ -1094,7 +1094,7 @@ async def extract_video_frames(
         import cv2  # noqa: F401
     except ImportError as exc:
         raise MediaPrepError(
-            "Neither FFmpeg nor OpenCV is available for video frame extraction. Download FFmpeg in Settings -> Dependencies.",
+            "Neither FFmpeg nor OpenCV is available for video frame extraction. Download FFmpeg in Settings -> External CLI Dependencies.",
             code="VIDEO_BACKEND_MISSING",
         ) from exc
 

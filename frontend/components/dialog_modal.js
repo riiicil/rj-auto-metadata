@@ -1,5 +1,6 @@
 import { renderIcon } from './icons.js';
 import { escapeHtml } from './custom_controls.js';
+import { captureModalTrigger, installModalFocusTrap } from './modal_focus.js';
 import {
   DONATION_URL,
   getDonationVariant,
@@ -15,6 +16,7 @@ export function openConfirmDialog({
   title = 'Confirm Action',
   message = '',
   detailsHtml = '',
+  dontShowAgainLabel = '',
   tone = 'warning',
   iconName = '',
   confirmLabel = 'Confirm',
@@ -22,27 +24,41 @@ export function openConfirmDialog({
   cancelLabel = 'Cancel',
   confirmVariant = 'primary',
   hideCancel = false,
-  onConfirm
+  onConfirm,
+  onCancel
 } = {}) {
   const modalRoot = document.getElementById('modalRoot');
   if (!modalRoot) {
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   let closed = false;
+  let confirmed = false;
+  let submitting = false;
+  let releaseFocusTrap = () => {};
+  const onKeyDown = (evt) => {
+    if (evt.key === 'Escape') {
+      close();
+    }
+  };
+  const onBackdropClick = (evt) => {
+    if (evt.target === modalRoot) {
+      close();
+    }
+  };
   const close = () => {
-    if (closed) {
+    if (closed || submitting) {
       return;
     }
     closed = true;
     document.removeEventListener('keydown', onKeyDown);
+    modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
-  };
-
-  const onKeyDown = (evt) => {
-    if (evt.key === 'Escape') {
-      close();
+    releaseFocusTrap();
+    if (!confirmed && typeof onCancel === 'function') {
+      onCancel();
     }
   };
 
@@ -55,6 +71,15 @@ export function openConfirmDialog({
       : confirmVariant === 'warning'
         ? 'btn btn--warning'
         : 'btn btn--primary';
+
+  const dontShowHtml = dontShowAgainLabel
+    ? `
+      <label class="dialog-dont-show-label">
+        <input type="checkbox" class="rj-checkbox" id="dialogDontShowAgainCheckbox" />
+        <span>${escapeHtml(dontShowAgainLabel)}</span>
+      </label>
+    `
+    : '';
 
   modalRoot.innerHTML = `
     <div class="modal-dialog modal-dialog--sm modal-dialog--confirm" role="dialog" aria-modal="true" aria-labelledby="dialogModalTitle">
@@ -70,6 +95,7 @@ export function openConfirmDialog({
       <div class="modal-body modal-body--dialog">
         ${message ? `<p class="dialog-confirm-message">${escapeHtml(message)}</p>` : ''}
         ${detailsHtml}
+        ${dontShowHtml}
       </div>
       <div class="modal-footer ${hideCancel ? 'modal-footer--single' : ''}">
         ${hideCancel ? '' : `<button type="button" class="btn" id="dialogCancelBtn">${escapeHtml(cancelLabel)}</button>`}
@@ -81,28 +107,52 @@ export function openConfirmDialog({
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
   document.addEventListener('keydown', onKeyDown);
 
-  modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);
-  modalRoot.querySelector('#dialogCancelBtn')?.addEventListener('click', close);
-  modalRoot.addEventListener('click', (evt) => {
-    if (evt.target === modalRoot) {
-      close();
-    }
-  });
-
+  const closeBtn = modalRoot.querySelector('#dialogCloseBtn');
+  const cancelBtn = modalRoot.querySelector('#dialogCancelBtn');
   const confirmBtn = modalRoot.querySelector('#dialogConfirmBtn');
+  const dontShowCheckbox = modalRoot.querySelector('#dialogDontShowAgainCheckbox');
+
+  const setSubmitting = (active) => {
+    submitting = active;
+    if (confirmBtn) {
+      confirmBtn.disabled = active;
+    }
+    if (cancelBtn) {
+      cancelBtn.disabled = active;
+    }
+    if (closeBtn) {
+      closeBtn.disabled = active;
+    }
+    if (dontShowCheckbox) {
+      dontShowCheckbox.disabled = active;
+    }
+  };
+
+  closeBtn?.addEventListener('click', close);
+  cancelBtn?.addEventListener('click', close);
+  modalRoot.addEventListener('click', onBackdropClick);
+
   confirmBtn?.addEventListener('click', async () => {
+    if (closed || submitting) {
+      return;
+    }
+    const dontShowAgain = Boolean(dontShowCheckbox?.checked);
     if (typeof onConfirm !== 'function') {
+      confirmed = true;
       close();
       return;
     }
-    confirmBtn.disabled = true;
+    setSubmitting(true);
     try {
-      await onConfirm();
+      await onConfirm(dontShowAgain);
+      setSubmitting(false);
+      confirmed = true;
       close();
     } catch {
-      confirmBtn.disabled = false;
+      setSubmitting(false);
     }
   });
 
@@ -163,21 +213,29 @@ function openDismissibleCompletionModal({
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   let closed = false;
+  let releaseFocusTrap = () => {};
+  const onKeyDown = (evt) => {
+    if (evt.key === 'Escape') {
+      close();
+    }
+  };
+  const onBackdropClick = (evt) => {
+    if (evt.target === modalRoot) {
+      close();
+    }
+  };
   const close = () => {
     if (closed) {
       return;
     }
     closed = true;
     document.removeEventListener('keydown', onKeyDown);
+    modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
-  };
-
-  const onKeyDown = (evt) => {
-    if (evt.key === 'Escape') {
-      close();
-    }
+    releaseFocusTrap();
   };
 
   const variant = getDonationVariant(popupDonationSeq++);
@@ -214,14 +272,11 @@ function openDismissibleCompletionModal({
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
   document.addEventListener('keydown', onKeyDown);
 
   modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);
-  modalRoot.addEventListener('click', (evt) => {
-    if (evt.target === modalRoot) {
-      close();
-    }
-  });
+  modalRoot.addEventListener('click', onBackdropClick);
   modalRoot.querySelector('#dialogDonationBtn')?.addEventListener('click', () => {
     void openDonationUrl();
   });

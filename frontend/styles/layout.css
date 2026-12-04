@@ -232,6 +232,62 @@
     overflow: hidden;
   }
 
+  .app-system-banners {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 14px 0;
+    flex-shrink: 0;
+    z-index: 20;
+  }
+
+  .app-system-banners[hidden] {
+    display: none;
+  }
+
+  .app-system-banner {
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .app-system-banner-content {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .app-system-banner-content svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .app-system-banner-text {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    min-width: 0;
+  }
+
+  .app-system-banner-text code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--text-primary);
+  }
+
+  .app-system-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .view-root {
     flex: 1;
     min-width: 0;

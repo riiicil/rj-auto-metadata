@@ -14,7 +14,7 @@ from sqlmodel import Session
 _TMP_APPDATA = tempfile.mkdtemp(prefix="rj_meta_test_")
 _TMP_DATA_DIR = str(Path(_TMP_APPDATA) / ".rjautometadata")
 _TMP_LOGS_DIR = str(Path(_TMP_APPDATA) / ".rjautometadata" / "logs")
-_TMP_TOOLS_DIR = str(Path(_TMP_APPDATA) / "RJ Auto Metadata" / "tools")
+_TMP_TOOLS_DIR = str(Path(_TMP_APPDATA) / ".rjautometadata" / "tools")
 
 os.environ["APPDATA"] = _TMP_APPDATA
 os.environ["LOCALAPPDATA"] = _TMP_APPDATA

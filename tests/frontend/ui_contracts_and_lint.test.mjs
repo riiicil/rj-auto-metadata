@@ -439,3 +439,221 @@ test('Addendum 11 contracts: 6 canonical providers, Aivene/KoboiLLM URLs, donati
   assert.match(compCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(pagesCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
+
+test('Sub-Phase 6.4 contracts: bulk PNG EXIF gate, 5 Results sort keys, offline/safeStorage banner host, and dialog listener cleanup', () => {
+  const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
+  assert.match(indexHtml, /id="appSystemBanners"/);
+
+  const layoutCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'layout.css'), 'utf-8');
+  assert.match(layoutCss, /\.app-system-banners\s*\{/);
+
+  const appSrc = fs.readFileSync(path.join(frontendRoot, 'app.js'), 'utf-8');
+  assert.equal(appSrc.includes('bridgeStatusPill'), false);
+  assert.equal(appSrc.includes('bridgeStatusText'), false);
+  assert.ok(appSrc.includes('bridgeOfflineBanner'));
+  assert.ok(appSrc.includes('safeStorageWarningBanner'));
+
+  const modalSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'item_detail_modal.js'), 'utf-8');
+  const csvOnlyMatch = modalSrc.match(/CSV_ONLY_EXIF_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(csvOnlyMatch, 'Expected CSV_ONLY_EXIF_EXTENSIONS set in item_detail_modal.js');
+  assert.equal(csvOnlyMatch[1].includes("'.png'"), false);
+  assert.ok(modalSrc.includes('hasPendingBulkEdits'));
+
+  const stateSrc = fs.readFileSync(path.join(frontendRoot, 'state.js'), 'utf-8');
+  const sortMatch = stateSrc.match(/VALID_RESULT_SORTS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(sortMatch, 'Expected VALID_RESULT_SORTS in state.js');
+  for (const key of ['order', 'filename', 'title_len', 'kw_count', 'size']) {
+    assert.ok(sortMatch[1].includes(`'${key}'`), `VALID_RESULT_SORTS missing '${key}'`);
+  }
+  assert.ok(stateSrc.includes("Object.prototype.hasOwnProperty.call(evt, 'error_code')"));
+  assert.ok(stateSrc.includes("Object.prototype.hasOwnProperty.call(evt, 'error_message')"));
+
+  const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
+  const removeMatches = dialogSrc.match(/modalRoot\.removeEventListener\('click',\s*onBackdropClick\)/g) || [];
+  assert.equal(removeMatches.length, 2);
+});
+
+test('Sub-Phase 6.5 contracts: destructive confirm, post-run Retry Failed UI, and import-legacy dead code removal', () => {
+  const apiBridgeSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'api_bridge.js'), 'utf-8');
+  assert.equal(apiBridgeSrc.includes('importLegacySettings'), false);
+  assert.equal(apiBridgeSrc.includes('/api/settings/import-legacy'), false);
+  assert.ok(apiBridgeSrc.includes('retryFailed('));
+  assert.ok(apiBridgeSrc.includes('/retry-failed'));
+
+  const wsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'workspace.js'), 'utf-8');
+  assert.ok(wsSrc.includes('openConfirmDialog'));
+  assert.ok(wsSrc.includes('confirmDestructiveRun'));
+  assert.ok(wsSrc.includes('wsRetryFailedBtn'));
+  assert.ok(wsSrc.includes('api.retryFailed('));
+
+  const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
+  assert.ok(dialogSrc.includes('onCancel'));
+});
+
+test('Sub-Phase 6.6 contracts: zero WebP/WebM copy, modal hotkey guard, btn--teal retry button, aria-expanded, 3 variable fonts, and zero legacy assets', () => {
+  const aboutSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'about.js'), 'utf-8');
+  assert.equal(/\bWebP\b|\bWebM\b/i.test(aboutSrc), false, 'about.js must not advertise unsupported WebP/WebM');
+
+  const validatorsSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'validators.js'), 'utf-8');
+  const videoExtsMatch = validatorsSrc.match(/VIDEO_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(videoExtsMatch, 'Expected VIDEO_EXTENSIONS in validators.js');
+  assert.equal(videoExtsMatch[1].includes('.webm'), false, 'VIDEO_EXTENSIONS must not include .webm');
+
+  const modalSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'item_detail_modal.js'), 'utf-8');
+  const csvOnlyMatch = modalSrc.match(/CSV_ONLY_EXIF_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(csvOnlyMatch, 'Expected CSV_ONLY_EXIF_EXTENSIONS in item_detail_modal.js');
+  assert.equal(csvOnlyMatch[1].includes('.webm'), false, 'CSV_ONLY_EXIF_EXTENSIONS must not include .webm');
+
+  const appSrc = fs.readFileSync(path.join(frontendRoot, 'app.js'), 'utf-8');
+  assert.match(appSrc, /modalRoot\s*&&\s*!modalRoot\.hidden/);
+
+  const wsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'workspace.js'), 'utf-8');
+  assert.match(wsSrc, /class="btn btn--teal btn--sm" id="wsRetryFailedBtn"/);
+  assert.equal(wsSrc.includes('class="btn btn--primary btn--sm" id="wsRetryFailedBtn"'), false);
+  assert.ok(wsSrc.includes('aria-expanded'));
+
+  const modalFocusPath = path.join(frontendRoot, 'components', 'modal_focus.js');
+  assert.ok(fs.existsSync(modalFocusPath), 'Expected modal_focus.js accessibility helper');
+
+  const fontFiles = fs.readdirSync(path.join(frontendRoot, 'assets', 'fonts')).sort();
+  assert.deepEqual(fontFiles, [
+    'inter-500.woff2',
+    'jetbrains-mono-600.woff2',
+    'plus-jakarta-sans-700.woff2'
+  ]);
+
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'icon1.ico')), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'qr.jpg')), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'qr.png')), false);
+});
+
+test('Sub-Phase 6.7 contracts: consolidated tools path, Dont-show-again, Maintenance & Reset, and Results truncation notice', () => {
+  const settingsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'settings.js'), 'utf-8');
+  assert.equal(settingsSrc.includes('RJ Auto Metadata\\\\tools'), false);
+  assert.ok(settingsSrc.includes('.rjautometadata\\\\tools\\\\'));
+  assert.ok(settingsSrc.includes('Maintenance &amp; Reset'));
+  assert.ok(settingsSrc.includes('setResetSettingsBtn'));
+  assert.ok(settingsSrc.includes('setFactoryResetBtn'));
+
+  const validatorsSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'validators.js'), 'utf-8');
+  assert.ok(validatorsSrc.includes('skip_move_originals_confirm: false'));
+
+  const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
+  assert.ok(dialogSrc.includes('dontShowAgainLabel'));
+  assert.ok(dialogSrc.includes('dialogDontShowAgainCheckbox'));
+
+  const resultsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'results.js'), 'utf-8');
+  assert.ok(resultsSrc.includes('resTruncationNotice'));
+
+  const mainTs = fs.readFileSync(path.join(repoRoot, 'electron', 'src', 'main.ts'), 'utf-8');
+  const toolsDirMatch = mainTs.match(/export function getToolsDir\(\): string \{([\s\S]*?)\n\}/);
+  assert.ok(toolsDirMatch, 'Expected getToolsDir() in electron/src/main.ts');
+  assert.ok(toolsDirMatch[1].includes("path.join(getAppDataRoot(), 'tools')"));
+  assert.equal(toolsDirMatch[1].includes('EXPECTED_APP_NAME'), false);
+});
+
+test('Sub-Phase 6.8 contracts: pnpm pack, no tzdata collect, lockfile, CI, providers docstring, and CDP smoke script', () => {
+  const electronPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
+  );
+  assert.match(String(electronPkg.scripts?.pack || ''), /\bpnpm exec electron-builder --win\b/);
+  assert.equal(String(electronPkg.scripts?.pack || '').includes('npx --yes'), false);
+
+  const buildPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'build.ps1'), 'utf-8');
+  assert.equal(buildPs1.includes('--collect-data tzdata'), false);
+
+  const providersPy = fs.readFileSync(
+    path.join(repoRoot, 'backend', 'app', 'api', 'providers.py'),
+    'utf-8'
+  );
+  assert.equal(providersPy.includes('9 supported'), false);
+  assert.ok(providersPy.includes('6 supported AI provider presets'));
+
+  assert.ok(fs.existsSync(path.join(repoRoot, 'backend', 'uv.lock')), 'Expected backend/uv.lock');
+  assert.ok(
+    fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml')),
+    'Expected .github/workflows/ci.yml'
+  );
+  assert.ok(
+    fs.existsSync(path.join(repoRoot, 'scripts', 'cdp_smoke.mjs')),
+    'Expected scripts/cdp_smoke.mjs'
+  );
+});
+
+test('Sub-Phase 6.9 contracts: complete THIRD_PARTY_LICENSES.md, extraResources legal notices, and no .webp allowlist', () => {
+  const notices = fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_LICENSES.md'), 'utf-8');
+  assert.equal(notices.includes('See package metadata'), false);
+  assert.equal(notices.includes('See package.json'), false);
+  assert.match(notices, /\|\s*`resvg_py`\s*\|\s*`[^`]+`\s*\|\s*MIT\s*\|/);
+  for (const pkg of ['websockets', 'httptools', 'PyYAML', 'watchfiles', 'python-dotenv']) {
+    assert.ok(notices.includes(`| \`${pkg}\` |`), `THIRD_PARTY_LICENSES.md missing ${pkg}`);
+  }
+  assert.equal(notices.includes('| `electron` | `30.5.1` |'), false);
+
+  const electronPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
+  );
+  const extras = electronPkg.build?.extraResources || [];
+  assert.ok(
+    extras.some((item) => item?.from === '../LICENSE' && item?.to === 'LICENSE'),
+    'electron/package.json extraResources must bundle ../LICENSE'
+  );
+  assert.ok(
+    extras.some(
+      (item) =>
+        item?.from === '../THIRD_PARTY_LICENSES.md' && item?.to === 'THIRD_PARTY_LICENSES.md'
+    ),
+    'electron/package.json extraResources must bundle ../THIRD_PARTY_LICENSES.md'
+  );
+
+  const mainTs = fs.readFileSync(path.join(repoRoot, 'electron', 'src', 'main.ts'), 'utf-8');
+  const openExtMatch = mainTs.match(/ALLOWED_OPEN_FILE_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(openExtMatch, 'Expected ALLOWED_OPEN_FILE_EXTENSIONS in electron/src/main.ts');
+  assert.equal(openExtMatch[1].includes("'.webp'"), false);
+});
+
+test('Sub-Phase 6.10 contracts: v4.0.0 manifests, uv.lock, README, CHANGELOG, and CONTRIBUTING hygiene', () => {
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
+
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
+  const electronPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
+  );
+  assert.equal(rootPkg.version, '4.0.0');
+  assert.equal(electronPkg.version, '4.0.0');
+
+  const pyproject = fs.readFileSync(path.join(repoRoot, 'backend', 'pyproject.toml'), 'utf-8');
+  assert.match(pyproject, /^version\s*=\s*"4\.0\.0"/m);
+
+  const uvLock = fs.readFileSync(path.join(repoRoot, 'backend', 'uv.lock'), 'utf-8');
+  assert.match(
+    uvLock,
+    /\[\[package\]\]\s*\r?\nname\s*=\s*"rj-auto-metadata-backend"\s*\r?\nversion\s*=\s*"4\.0\.0"/
+  );
+
+  const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf-8');
+  assert.ok(readme.includes('4.0.0'), 'README.md must reference version 4.0.0');
+  assert.ok(readme.includes('MIT License'), 'README.md must state MIT License');
+  for (const forbidden of ['AGPL-3.0', 'GTK3', 'requirements.txt', 'main.py', 'Groq', 'Mistral', 'Blackbox']) {
+    assert.equal(
+      readme.includes(forbidden),
+      false,
+      `README.md must not contain stale v3 reference "${forbidden}"`
+    );
+  }
+  assert.equal(emojiRe.test(readme), false, 'README.md must not contain native emoji');
+
+  const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf-8');
+  assert.ok(changelog.includes('## [4.0.0]'), 'CHANGELOG.md must include ## [4.0.0]');
+  assert.equal(emojiRe.test(changelog), false, 'CHANGELOG.md must not contain native emoji');
+
+  const contributing = fs.readFileSync(path.join(repoRoot, 'CONTRIBUTING.md'), 'utf-8');
+  assert.equal(contributing.includes('Section 13'), false, 'CONTRIBUTING.md must not contain stale Section 13 reference');
+  assert.equal(emojiRe.test(contributing), false, 'CONTRIBUTING.md must not contain native emoji');
+
+  assert.ok(fs.existsSync(path.join(repoRoot, 'SC.url')), 'Expected SC.url in repo root');
+  assert.ok(fs.existsSync(path.join(repoRoot, 'SUPPORT ME.url')), 'Expected SUPPORT ME.url in repo root');
+  const buildPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'build.ps1'), 'utf-8');
+  assert.ok(buildPs1.includes("'SC.url'"), 'scripts/build.ps1 must package SC.url');
+  assert.ok(buildPs1.includes("'SUPPORT ME.url'"), 'scripts/build.ps1 must package SUPPORT ME.url');
+});

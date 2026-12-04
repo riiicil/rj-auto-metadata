@@ -1,6 +1,7 @@
 import { renderIcon } from './icons.js';
 import { CustomSelect } from './custom_select.js';
 import { escapeHtml, formatByteSize, mountSegmentedControl } from './custom_controls.js';
+import { captureModalTrigger, installModalFocusTrap } from './modal_focus.js';
 import { showToast } from './toast.js';
 import { CANONICAL_THUMB_SIZE } from '../services/thumbnail_loader.js';
 import {
@@ -23,12 +24,10 @@ const YES_NO_OPTIONS = [
 
 const MIXED_SENTINEL = '__RJAM_MIXED__';
 const CSV_ONLY_EXIF_EXTENSIONS = new Set([
-  '.png',
   '.svg',
   '.gif',
   '.mkv',
   '.avi',
-  '.webm',
   '.mpg',
   '.mpeg',
   '.m2ts',
@@ -271,11 +270,13 @@ export function openItemDetailModal({
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   const cleanupFns = [];
   let currentItem = { ...item };
   let closed = false;
   let closing = false;
   let reEmbedding = false;
+  let releaseFocusTrap = () => {};
   const dirtyFields = new Set();
   const dirtyPlatformMeta = new Set();
   let dirty = false;
@@ -460,6 +461,7 @@ export function openItemDetailModal({
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
 
   const previewBox = modalRoot.querySelector('#modalPreviewBox');
   if (previewBox && currentItem.id && typeof thumbnailLoader?.loadAsset === 'function') {
@@ -1068,17 +1070,33 @@ export function openItemDetailModal({
 
   renderKeywordChips();
 
-  modalRoot.querySelector('#modalOpenFileBtn')?.addEventListener('click', () => {
+  modalRoot.querySelector('#modalOpenFileBtn')?.addEventListener('click', async () => {
     const targetPath = currentItem.output_path || currentItem.source_path;
-    if (targetPath && window.rjMeta?.openPath) {
-      void window.rjMeta.openPath(targetPath);
+    if (!targetPath || typeof window.rjMeta?.openPath !== 'function') {
+      return;
+    }
+    try {
+      const opened = await window.rjMeta.openPath(targetPath);
+      if (opened === false) {
+        showToast('Unable to open file on disk', 'warning');
+      }
+    } catch {
+      showToast('Unable to open file on disk', 'warning');
     }
   });
 
-  modalRoot.querySelector('#modalRevealFileBtn')?.addEventListener('click', () => {
+  modalRoot.querySelector('#modalRevealFileBtn')?.addEventListener('click', async () => {
     const targetPath = currentItem.output_path || currentItem.source_path;
-    if (targetPath && window.rjMeta?.showItemInFolder) {
-      void window.rjMeta.showItemInFolder(targetPath);
+    if (!targetPath || typeof window.rjMeta?.showItemInFolder !== 'function') {
+      return;
+    }
+    try {
+      const revealed = await window.rjMeta.showItemInFolder(targetPath);
+      if (revealed === false) {
+        showToast('Unable to reveal file on disk', 'warning');
+      }
+    } catch {
+      showToast('Unable to reveal file on disk', 'warning');
     }
   });
 
@@ -1094,6 +1112,7 @@ export function openItemDetailModal({
     cleanupFns.forEach((fn) => fn());
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
+    releaseFocusTrap();
   }
 
   async function requestClose() {
@@ -1218,12 +1237,14 @@ export function openBulkItemDetailModal({
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   const cleanupFns = [];
   const itemIds = selectedItems.map((it) => it.id);
   const itemCount = selectedItems.length;
   let closed = false;
   let applying = false;
   let reEmbedding = false;
+  let releaseFocusTrap = () => {};
   let kwMode = 'chips';
   let rawKeywordsDirty = false;
   const dirtyFields = new Set();
@@ -1260,7 +1281,9 @@ export function openBulkItemDetailModal({
         : SHUTTERSTOCK_IMAGE_CATEGORIES;
 
   const hasAnyExifCandidate = selectedItems.some((it) => {
-    const ext = String(it.extension || '').toLowerCase();
+    const rawName = String(it.filename || it.output_path || it.source_path || '').trim();
+    const extMatch = rawName.match(/(\.[^.\\/]+)$/);
+    const ext = String(it.extension || (extMatch ? extMatch[1] : '')).toLowerCase();
     const isPngOk = ext !== '.png' || Boolean(settings?.embed_png_xmp);
     return Boolean(it.output_path) && !CSV_ONLY_EXIF_EXTENSIONS.has(ext) && isPngOk;
   });
@@ -1421,6 +1444,7 @@ export function openBulkItemDetailModal({
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
 
   const titleInput = modalRoot.querySelector('#bulkModalTitleInput');
   const descInput = modalRoot.querySelector('#bulkModalDescInput');
@@ -1499,16 +1523,30 @@ export function openBulkItemDetailModal({
     return patch;
   }
 
-  function syncFooterButtons() {
+  function hasPendingBulkEdits() {
     const patch = buildDirtyBulkPatch();
     const hasPendingChipText = kwMode === 'chips' && Boolean(chipInput?.value?.trim());
-    const hasDirty = Object.keys(patch).length > 0 || hasPendingChipText;
+    return Object.keys(patch).length > 0 || hasPendingChipText;
+  }
+
+  function syncFooterButtons() {
+    const hasDirty = hasPendingBulkEdits();
     if (applyBtn) {
       applyBtn.disabled = jobLocked || applying || reEmbedding || !hasDirty;
       applyBtn.textContent = applying ? 'Applying...' : `Apply to ${itemCount} Items`;
     }
     if (reEmbedBtn) {
-      reEmbedBtn.disabled = jobLocked || applying || reEmbedding || !hasAnyExifCandidate;
+      const reEmbedDisabled = jobLocked || applying || reEmbedding || !hasAnyExifCandidate || hasDirty;
+      reEmbedBtn.disabled = reEmbedDisabled;
+      if (jobLocked) {
+        reEmbedBtn.title = 'Stop the active job before re-embedding EXIF';
+      } else if (!hasAnyExifCandidate) {
+        reEmbedBtn.title = 'No selected items support EXIF embedding';
+      } else if (hasDirty) {
+        reEmbedBtn.title = 'Apply pending changes first before re-embedding EXIF';
+      } else {
+        reEmbedBtn.removeAttribute('title');
+      }
       reEmbedBtn.innerHTML = `${renderIcon('sparkles')}<span>${
         reEmbedding ? 'Re-embedding EXIF...' : 'Re-embed EXIF (Optional)'
       }</span>`;
@@ -1833,6 +1871,7 @@ export function openBulkItemDetailModal({
     modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
+    releaseFocusTrap();
   }
 
   const onKeyDown = (evt) => {
@@ -1893,7 +1932,7 @@ export function openBulkItemDetailModal({
   });
 
   reEmbedBtn?.addEventListener('click', async () => {
-    if (closed || applying || reEmbedding || jobLocked || !hasAnyExifCandidate) {
+    if (closed || applying || reEmbedding || jobLocked || !hasAnyExifCandidate || hasPendingBulkEdits()) {
       return;
     }
     reEmbedding = true;

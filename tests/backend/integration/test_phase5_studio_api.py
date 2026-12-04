@@ -527,6 +527,7 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(job_items)").fetchall()
             }
         assert "platform_meta_json" in item_cols
+        assert "size_bytes" in item_cols
     finally:
         reset_engine()
         reset_settings_cache()
@@ -611,8 +612,19 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 assert db_item is not None
                 saved_out = db_item.output_path
                 saved_src = db_item.source_path
+                saved_size = db_item.size_bytes
                 db_item.output_path = str(tmp_path / "missing_out.svg")
                 db_item.source_path = str(tmp_path / "missing_src.svg")
+                session.add(db_item)
+                session.commit()
+            # Persisted size_bytes avoids disk stat() even if source/output moved; legacy size_bytes=0 falls back to 0 when missing
+            persisted_get = tc.get(f"/api/assets/{third_item['id']}")
+            assert persisted_get.status_code == 200
+            assert persisted_get.json()["size_bytes"] == saved_size
+            with Session(get_engine()) as session:
+                db_item = session.get(JobItem, third_item["id"])
+                assert db_item is not None
+                db_item.size_bytes = 0
                 session.add(db_item)
                 session.commit()
             missing_get = tc.get(f"/api/assets/{third_item['id']}")
@@ -623,6 +635,7 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 assert db_item is not None
                 db_item.output_path = saved_out
                 db_item.source_path = saved_src
+                db_item.size_bytes = saved_size
                 session.add(db_item)
                 session.commit()
 
@@ -2193,6 +2206,333 @@ def test_addendum11_providers_legacy_fallback_and_key_lengths_roundtrip(
             rev = tc.post("/api/settings/reveal-keys", json={"provider": "Aivene"})
             assert rev.status_code == 200
             assert rev.json()["api_keys"] == [key_a, key_b, key_c]
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
+
+
+def test_subphase_62_manual_keywords_verbatim_exif_reembed_and_navigation_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Sub-Phase 6.2: lock manual keyword fidelity, verbatim single/bulk EXIF re-embed, and navigation copy."""
+    import asyncio
+
+    from app.api import folders as folders_api
+    from app.api import jobs as jobs_api
+    from app.core.ai_client import AsyncAiClient
+    from app.core.errors import AiClientError
+    from app.services import exif_service, media_prep_service
+    from app.services.exif_service import (
+        ExifMetadata,
+        ExifStatus,
+        ExifWriteResult,
+        build_exiftool_args,
+    )
+    from app.services.pipeline_service import PipelineConfig
+    from app.services.queue_service import get_queue_service
+
+    _isolated_studio_env(monkeypatch, tmp_path)
+
+    in_dir = tmp_path / "in_62"
+    out_dir = tmp_path / "out_62"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    img1_out = out_dir / "editorial_one.jpg"
+    img2_out = out_dir / "editorial_two.jpg"
+    Image.new("RGB", (64, 64), (100, 140, 180)).save(img1_out, format="JPEG")
+    Image.new("RGB", (64, 64), (180, 120, 90)).save(img2_out, format="JPEG")
+    (in_dir / "sample.eps").write_text("%!PS-Adobe-3.0 EPSF-3.0\n", encoding="utf-8")
+    (in_dir / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+    captured_exif_calls: list[tuple[Path, ExifMetadata, list[str]]] = []
+
+    async def fake_embed_metadata(
+        target_path: Path | str,
+        metadata: ExifMetadata,
+        **_kwargs,
+    ) -> ExifWriteResult:
+        p = Path(target_path)
+        args = build_exiftool_args(p, metadata)
+        captured_exif_calls.append((p, metadata, args))
+        return ExifWriteResult(
+            ok=True,
+            status=ExifStatus.OK,
+            profile="xmp_iptc",
+            args_count=len(args),
+        )
+
+    monkeypatch.setattr(jobs_api, "embed_metadata", fake_embed_metadata)
+    monkeypatch.setattr(jobs_api, "get_tool_path", lambda _name: "")
+
+    try:
+        headers = {"X-Bridge-Token": get_bridge_token()}
+        with TestClient(app, headers=headers) as tc:
+            # Configure conflicting global inject_keywords and low keyword_count to catch any re-embed drift
+            set_res = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "api_keys_by_provider": {"OpenAI": ["sk-test-subphase62-0001"]},
+                    "inject_keywords": "global drift tag, unwanted injection",
+                    "keyword_count": 5,
+                },
+            )
+            assert set_res.status_code == 200
+
+            with Session(get_engine()) as session:
+                job = Job(
+                    job_uid="job-subphase-62",
+                    label="Sub-Phase 6.2 Test",
+                    input_dir=str(in_dir),
+                    output_dir=str(out_dir),
+                    provider="OpenAI",
+                    model="gpt-test",
+                    status=JobStatus.COMPLETED,
+                    total_items=2,
+                    completed_items=2,
+                )
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+                assert job.id is not None
+                job_id = job.id
+
+                item1 = JobItem(
+                    job_id=job_id,
+                    source_path=str(in_dir / "editorial_one.jpg"),
+                    output_path=str(img1_out),
+                    filename="editorial_one.jpg",
+                    extension=".jpg",
+                    media_type="image",
+                    status=ItemStatus.COMPLETED,
+                    title="Editorial Fruit Stand",
+                    description="Fresh produce on display.",
+                    keywords_json=json.dumps(["fruit", "market"]),
+                )
+                item2 = JobItem(
+                    job_id=job_id,
+                    source_path=str(in_dir / "editorial_two.jpg"),
+                    output_path=str(img2_out),
+                    filename="editorial_two.jpg",
+                    extension=".jpg",
+                    media_type="image",
+                    status=ItemStatus.COMPLETED,
+                    title="Urban Streetwear",
+                    description="Editorial city scene.",
+                    keywords_json=json.dumps(["street", "urban"]),
+                )
+                session.add(item1)
+                session.add(item2)
+                session.commit()
+                session.refresh(item1)
+                session.refresh(item2)
+                assert item1.id is not None and item2.id is not None
+                item1_id, item2_id = item1.id, item2.id
+
+            # 1. PATCH /api/assets/{id} preserves legitimate stock/Editorial keywords & >2-word phrases
+            manual_keywords = [
+                "  apple!  ",
+                "APPLE",
+                "white   background",
+                "copy space",
+                "isolated",
+                "Nike Air Max",
+                "New York City skyline",
+            ]
+            patch_res = tc.patch(
+                f"/api/assets/{item1_id}",
+                json={"keywords": manual_keywords, "re_embed_exif": True},
+            )
+            assert patch_res.status_code == 200
+            expected_saved = [
+                "apple",
+                "white background",
+                "copy space",
+                "isolated",
+                "Nike Air Max",
+                "New York City skyline",
+            ]
+            assert patch_res.json()["keywords"] == expected_saved
+
+            # Verify PATCH re_embed_exif=True passed verbatim keywords with zero global drift
+            assert len(captured_exif_calls) == 1
+            _, patch_meta, patch_args = captured_exif_calls[0]
+            assert patch_meta.inject_keywords == ""
+            assert patch_meta.keyword_count == 50
+            assert patch_meta.preserve_manual_keywords is True
+            patch_subjects = [a.split("+=", 1)[1] for a in patch_args if a.startswith("-XMP-dc:Subject+=")]
+            assert patch_subjects == expected_saved
+            assert "global drift tag" not in patch_subjects
+
+            # 2. Explicit POST /api/assets/{id}/re-embed writes verbatim keywords without drift
+            reembed_res = tc.post(f"/api/assets/{item1_id}/re-embed")
+            assert reembed_res.status_code == 200
+            assert reembed_res.json()["exif_ok"] is True
+            assert len(captured_exif_calls) == 2
+            _, single_meta, single_args = captured_exif_calls[1]
+            assert single_meta.inject_keywords == ""
+            assert single_meta.keyword_count == 50
+            assert single_meta.preserve_manual_keywords is True
+            single_subjects = [a.split("+=", 1)[1] for a in single_args if a.startswith("-XMP-dc:Subject+=")]
+            assert single_subjects == expected_saved
+
+            # 3. POST /api/assets/bulk-patch (add_keywords, remove_keywords, replace_keywords) preserves manual tags
+            bulk_add = tc.post(
+                "/api/assets/bulk-patch",
+                json={
+                    "item_ids": [item2_id],
+                    "patch": {
+                        "add_keywords": [
+                            "apple",
+                            "white background",
+                            "copy space",
+                            "Coca-Cola",
+                            "Times Square night crowd",
+                        ],
+                        "remove_keywords": ["urban"],
+                    },
+                },
+            )
+            assert bulk_add.status_code == 200
+            item2_kws = bulk_add.json()["items"][0]["keywords"]
+            assert item2_kws == [
+                "street",
+                "apple",
+                "white background",
+                "copy space",
+                "Coca-Cola",
+                "Times Square night crowd",
+            ]
+
+            # 4. POST /api/assets/bulk-reembed-exif writes verbatim persisted keywords for all items
+            bulk_re = tc.post(
+                "/api/assets/bulk-reembed-exif",
+                json={"item_ids": [item1_id, item2_id]},
+            )
+            assert bulk_re.status_code == 200
+            assert bulk_re.json()["embedded"] == 2
+            assert len(captured_exif_calls) == 4
+            for idx, expected_kws in ((2, expected_saved), (3, item2_kws)):
+                _, bulk_meta, bulk_args = captured_exif_calls[idx]
+                assert bulk_meta.inject_keywords == ""
+                assert bulk_meta.keyword_count == 50
+                assert bulk_meta.preserve_manual_keywords is True
+                bulk_subjects = [a.split("+=", 1)[1] for a in bulk_args if a.startswith("-XMP-dc:Subject+=")]
+                assert bulk_subjects == expected_kws
+                assert "global drift tag" not in bulk_subjects
+
+            # 5. Updated backend navigation copy: Workspace -> AI Engine & Settings -> External CLI Dependencies
+            no_model_res = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "auto_start": True,
+                    "settings_override": {"provider": "OpenAI", "selected_model_by_provider": {"OpenAI": ""}},
+                },
+            )
+            assert no_model_res.status_code == 400
+            assert no_model_res.headers.get("x-error-code") == "MODEL_SELECTION_REQUIRED"
+            assert "Workspace -> AI Engine" in no_model_res.json()["detail"]
+            assert "in Settings." not in no_model_res.json()["detail"]
+
+            ok_cfg, err_code, err_msg = get_queue_service()._preflight_runtime_config(
+                PipelineConfig(
+                    input_dir=str(in_dir),
+                    output_dir=str(out_dir),
+                    provider="OpenAI",
+                    custom_base_url="",
+                    model="",
+                    api_keys=("sk-test",),
+                )
+            )
+            assert ok_cfg is False
+            assert err_code == "MODEL_SELECTION_REQUIRED"
+            assert "Workspace -> AI Engine" in (err_msg or "")
+
+            client_no_model = AsyncAiClient(provider="OpenAI", model="", api_keys=["sk-test"])
+            with pytest.raises(AiClientError, match=r"Workspace -> AI Engine"):
+                asyncio.run(client_no_model.chat_completion(messages=[{"role": "user", "content": "hi"}]))
+
+            missing_deps = {
+                "exiftool": {"installed": False},
+                "ghostscript": {"installed": False},
+                "ffmpeg": {"installed": False},
+            }
+            monkeypatch.setattr(folders_api, "get_dependencies_status", lambda: missing_deps)
+            monkeypatch.setattr(folders_api.importlib.util, "find_spec", lambda _mod: None)
+
+            val_res = tc.post(
+                "/api/folders/validate",
+                json={"input_dir": str(in_dir), "output_dir": str(out_dir)},
+            )
+            assert val_res.status_code == 200
+            val_warnings = val_res.json()["warnings"]
+            assert len(val_warnings) == 3
+            for warning in val_warnings:
+                assert "Settings -> External CLI Dependencies" in warning
+                assert "Settings -> Dependencies" not in warning
+                assert "Settings -> External Tools" not in warning
+
+            insp_res = tc.post(
+                "/api/folders/inspect-sources",
+                json={"source_paths": [str(in_dir)], "output_dir": str(out_dir)},
+            )
+            assert insp_res.status_code == 200
+            insp_warnings = insp_res.json()["warnings"]
+            assert len(insp_warnings) == 3
+            for warning in insp_warnings:
+                assert "Settings -> External CLI Dependencies" in warning
+                assert "Settings -> External Tools" not in warning
+
+            monkeypatch.setattr(exif_service, "get_tool_path", lambda _name: None)
+            missing_exif = asyncio.run(
+                exif_service.embed_metadata(
+                    img1_out,
+                    ExifMetadata(title="Test", keywords=["tag"]),
+                    embedding_enabled=True,
+                )
+            )
+            assert "Settings -> External CLI Dependencies" in (missing_exif.error or "")
+
+            monkeypatch.setattr(media_prep_service, "get_tool_path", lambda _name: None)
+            with pytest.raises(media_prep_service.MediaPrepError, match=r"Settings -> External CLI Dependencies"):
+                asyncio.run(
+                    media_prep_service.rasterize_eps_ai_to_vision_jpg(
+                        in_dir / "sample.eps",
+                        tmp_path / "gs_out.jpg",
+                        work_dir=tmp_path / "gs_work",
+                    )
+                )
+            with pytest.raises(media_prep_service.MediaPrepError, match=r"Settings -> External CLI Dependencies"):
+                asyncio.run(
+                    media_prep_service.rasterize_eps_ai_to_thumbnail_jpg(
+                        in_dir / "sample.eps",
+                        tmp_path / "gs_thumb.jpg",
+                        work_dir=tmp_path / "gs_work2",
+                    )
+                )
+
+            import builtins
+
+            real_import = builtins.__import__
+
+            def fake_import(name, *args, **kwargs):
+                if name == "cv2":
+                    raise ImportError("cv2 unavailable")
+                return real_import(name, *args, **kwargs)
+
+            monkeypatch.setattr(builtins, "__import__", fake_import)
+            with pytest.raises(media_prep_service.MediaPrepError, match=r"Settings -> External CLI Dependencies"):
+                asyncio.run(
+                    media_prep_service.extract_video_frames(
+                        in_dir / "clip.mp4",
+                        tmp_path / "vid_work",
+                    )
+                )
     finally:
         reset_queue_service()
         reset_engine()

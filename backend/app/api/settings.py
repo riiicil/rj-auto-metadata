@@ -1,11 +1,9 @@
-"""Settings persistence endpoints with masked secrets, SSRF guard, and legacy migration."""
+"""Settings persistence endpoints with masked secrets and SSRF guard."""
 
 from __future__ import annotations
 
 import json
-import os
 from copy import deepcopy
-from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
@@ -27,93 +25,32 @@ from app.core.provider_presets import (
 )
 from app.core.security import (
     SECRET_FIELD_KEYS,
+    SafeStorageUnavailableError,
     compute_api_key_lengths_by_provider,
-    decrypt_settings_secrets,
+    decrypt_settings_secrets_with_status,
     encrypt_settings_secrets,
+    get_safe_storage_status,
     mask_settings_secrets,
+    reset_safe_storage_runtime_state,
     unmask_preserved_secrets,
     validate_ai_base_url,
 )
 from app.db.database import get_session
-from app.db.models import AppSetting, utc_now
+from app.db.models import AppSetting, Job, JobStatus, utc_now
 from app.schemas.schemas import (
     DEAD_LEGACY_SETTING_KEYS,
     DEFAULT_SETTINGS,
     AppSettingsSchema,
-    LegacyImportRequest,
-    LegacyImportResponse,
     RevealKeysRequest,
     RevealKeysResponse,
+    SettingsResetResponse,
     SettingsSaveResponse,
 )
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 _VALID_SETTING_KEYS = frozenset(AppSettingsSchema.model_fields.keys())
-_READ_ONLY_COMPUTED_SETTING_KEYS = frozenset({"api_key_lengths_by_provider"})
-_LEGACY_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "delay": (0, 3600),
-    "workers": (1, 100),
-    "keyword_count": (5, 50),
-    "title_min_words": (1, 50),
-    "title_max_chars": (20, 300),
-    "desc_min_words": (1, 100),
-    "desc_max_chars": (20, 1000),
-    "custom_title_min": (1, 50),
-    "custom_title_max": (20, 300),
-    "custom_desc_min": (1, 100),
-    "custom_desc_max": (20, 1000),
-    "vision_max_edge_px": (512, 2048),
-    "vision_jpeg_quality": (50, 95),
-}
-
-
-_LEGACY_PRIORITY_ALIASES: dict[str, str] = {
-    "detailed": "Detailed",
-    "details": "Detailed",
-    "kualitas": "Detailed",
-    "balanced": "Balanced",
-    "less": "Less",
-    "fast": "Less",
-    "custom": "Custom",
-}
-_SKIP_LEGACY_VALUE = object()
-
-
-def _normalize_legacy_value(key: str, value: Any) -> Any:
-    if key == "priority":
-        alias = _LEGACY_PRIORITY_ALIASES.get(str(value or "").strip().lower())
-        return alias if alias is not None else _SKIP_LEGACY_VALUE
-
-    if key == "embedding":
-        if isinstance(value, bool):
-            return "Enable" if value else "Disable"
-        text = str(value or "").strip().lower()
-        if text in ("enable", "enabled", "true", "1"):
-            return "Enable"
-        if text in ("disable", "disabled", "false", "0"):
-            return "Disable"
-        return _SKIP_LEGACY_VALUE
-
-    bounds = _LEGACY_INT_BOUNDS.get(key)
-    if bounds is None:
-        return value
-    if isinstance(value, bool) or value is None:
-        return _SKIP_LEGACY_VALUE
-    raw = str(value).strip()
-    if not raw:
-        return _SKIP_LEGACY_VALUE
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return _SKIP_LEGACY_VALUE
-    low, high = bounds
-    return max(low, min(high, parsed))
-
-
-def _default_legacy_config_path() -> Path:
-    user_home = os.environ.get("USERPROFILE") or str(Path.home())
-    return Path(user_home) / "Documents" / "RJ Auto Metadata" / "config.json"
+_READ_ONLY_COMPUTED_SETTING_KEYS = frozenset({"api_key_lengths_by_provider", "safe_storage_status"})
 
 
 def _load_stored_settings_raw(db: Session) -> dict[str, Any]:
@@ -141,9 +78,10 @@ def _load_stored_settings_raw(db: Session) -> dict[str, Any]:
 
 
 def _serialize_masked_settings(decrypted_settings: dict[str, Any]) -> dict[str, Any]:
-    """Return masked settings paired with non-sensitive per-key length metadata."""
+    """Return masked settings paired with non-sensitive per-key length and safeStorage metadata."""
     masked = mask_settings_secrets(decrypted_settings)
     masked["api_key_lengths_by_provider"] = compute_api_key_lengths_by_provider(decrypted_settings)
+    masked["safe_storage_status"] = get_safe_storage_status()
     return masked
 
 
@@ -151,7 +89,8 @@ def load_merged_settings(db: Session, *, decrypt: bool = True) -> dict[str, Any]
     """Load effective settings, decrypting secrets sealed with RJ_SAFE_STORAGE_KEY if requested."""
     raw = _load_stored_settings_raw(db)
     if decrypt:
-        return decrypt_settings_secrets(raw)
+        decrypted, _ = decrypt_settings_secrets_with_status(raw)
+        return decrypted
     return raw
 
 
@@ -255,7 +194,14 @@ def _persist_validated_settings(
         raise HTTPException(status_code=422, detail=json.loads(exc.json())) from exc
 
     saved_payload = {k: validated[k] for k in prepared}
-    encrypted_updates = encrypt_settings_secrets(saved_payload)
+    try:
+        encrypted_updates = encrypt_settings_secrets(saved_payload)
+    except SafeStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"X-Error-Code": "SAFE_STORAGE_UNAVAILABLE"},
+        ) from exc
     now = utc_now()
 
     for key, val in encrypted_updates.items():
@@ -380,88 +326,35 @@ def update_settings_endpoint(
     )
 
 
-@router.post("/import-legacy", response_model=LegacyImportResponse)
-def import_legacy_config_endpoint(
-    db: Annotated[Session, Depends(get_session)],
-    payload: Annotated[LegacyImportRequest | None, Body()] = None,
-) -> LegacyImportResponse:
-    """Opt-in one-time importer from legacy v3 config.json (read-only on source file)."""
-    req = payload or LegacyImportRequest()
-    target = Path(req.source_path).expanduser() if req.source_path else _default_legacy_config_path()
+@router.post("/reset", response_model=SettingsResetResponse)
+def reset_settings_endpoint(db: Annotated[Session, Depends(get_session)]) -> SettingsResetResponse:
+    """Reset all persisted app_settings rows back to DEFAULT_SETTINGS."""
+    from app.services.queue_service import get_queue_service
 
-    if not target.is_file():
+    queue = get_queue_service()
+    if queue.active_job_id is not None:
         raise HTTPException(
-            status_code=404,
-            detail=f"Legacy config file not found: {target}",
+            status_code=409,
+            detail="Cannot reset settings while a batch job is active.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
         )
-
-    try:
-        legacy_data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError) as exc:
+    running_job = db.exec(
+        select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
+    ).first()
+    if running_job is not None:
         raise HTTPException(
-            status_code=400,
-            detail=f"Failed to read legacy config file '{target}': {exc}",
-        ) from exc
-
-    if not isinstance(legacy_data, dict):
-        raise HTTPException(status_code=400, detail="Legacy config JSON must be a dictionary.")
-
-    existing_records = {rec.key for rec in db.exec(select(AppSetting)).all()}
-    current_decrypted = load_merged_settings(db, decrypt=True)
-
-    dropped_keys = [
-        k for k in legacy_data if k in DEAD_LEGACY_SETTING_KEYS or k not in _VALID_SETTING_KEYS
-    ]
-    updates: dict[str, Any] = {}
-
-    for key, value in legacy_data.items():
-        if key in DEAD_LEGACY_SETTING_KEYS or key not in _VALID_SETTING_KEYS:
-            continue
-        if not req.overwrite and key in existing_records:
-            continue
-        normalized_value = _normalize_legacy_value(key, value)
-        if normalized_value is _SKIP_LEGACY_VALUE:
-            continue
-        updates[key] = normalized_value
-
-    # Fold flat legacy `api_keys` into `api_keys_by_provider[provider]` when no provider pool exists.
-    legacy_flat_keys = legacy_data.get("api_keys")
-    if isinstance(legacy_flat_keys, list) and legacy_flat_keys:
-        effective_custom_url = str(
-            updates.get("custom_base_url")
-            or legacy_data.get("custom_base_url")
-            or current_decrypted.get("custom_base_url")
-            or ""
-        ).strip()
-        provider_name = normalize_legacy_provider(
-            str(legacy_data.get("provider") or current_decrypted.get("provider") or "Gemini").strip(),
-            effective_custom_url,
+            status_code=409,
+            detail="Cannot reset settings while a batch job is running or stopping.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
         )
-        base_map = deepcopy(
-            updates.get("api_keys_by_provider")
-            or current_decrypted.get("api_keys_by_provider")
-            or {}
-        )
-        if not base_map.get(provider_name):
-            cleaned_flat = [str(k).strip() for k in legacy_flat_keys if str(k).strip()]
-            if cleaned_flat:
-                base_map[provider_name] = cleaned_flat
-                updates["api_keys_by_provider"] = base_map
 
-    saved_keys, masked = _persist_validated_settings(
-        db,
-        updates,
-        current_decrypted=current_decrypted,
-        dropped_keys=dropped_keys,
-    )
-    emit_system_log(
-        f"Opt-in legacy config imported from '{target}' ({len(saved_keys)} key(s) saved)",
-        level="INFO",
-    )
-    return LegacyImportResponse(
-        imported=bool(saved_keys),
-        source_path=str(target),
-        imported_keys=saved_keys,
-        dropped_keys=dropped_keys,
-        settings=masked,
+    for record in db.exec(select(AppSetting)).all():
+        db.delete(record)
+    db.commit()
+    reset_safe_storage_runtime_state()
+    emit_system_log("Application settings reset to defaults.", level="INFO")
+    merged = load_merged_settings(db, decrypt=True)
+    return SettingsResetResponse(
+        status="ok",
+        settings=_serialize_masked_settings(merged),
     )

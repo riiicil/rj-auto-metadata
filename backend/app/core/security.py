@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextvars
 import copy
 import hashlib
 import hmac
@@ -12,6 +14,7 @@ import os
 import re
 import secrets
 import socket
+import threading
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -31,6 +34,69 @@ _BULLET_MASK_RE = re.compile(r"^\u2022{4,}$")
 _SECRET_FIELD_KEYS = frozenset({"api_key", "api_keys", "api_keys_by_provider"})
 SECRET_FIELD_KEYS = _SECRET_FIELD_KEYS
 _NON_CANONICAL_NUMERIC_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
+
+_decrypt_failure_lock = threading.Lock()
+_last_decrypt_failure_count: int = 0
+_active_decrypt_failure_counter: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "rjam_active_decrypt_failure_counter",
+    default=None,
+)
+
+
+class SafeStorageUnavailableError(RuntimeError):
+    """Raised when OS safeStorage encryption is unavailable and plaintext fallback is disabled."""
+
+
+def is_safe_storage_configured() -> bool:
+    """Return True when RJ_SAFE_STORAGE_KEY is configured for secret encryption."""
+    return _get_safe_storage_keys() is not None
+
+
+def _allow_plaintext_secret_fallback() -> bool:
+    raw = (os.environ.get("RJ_ALLOW_PLAINTEXT_SECRETS") or "").strip().lower()
+    return raw in ("1", "true", "yes")
+
+
+def _record_decrypt_failure() -> None:
+    counter = _active_decrypt_failure_counter.get()
+    if counter is not None:
+        counter[0] += 1
+        return
+    global _last_decrypt_failure_count
+    with _decrypt_failure_lock:
+        _last_decrypt_failure_count += 1
+
+
+def _get_decrypt_failure_count() -> int:
+    with _decrypt_failure_lock:
+        return _last_decrypt_failure_count
+
+
+def reset_safe_storage_runtime_state() -> None:
+    """Reset runtime safeStorage decrypt-failure telemetry (used by test isolation)."""
+    global _last_decrypt_failure_count
+    with _decrypt_failure_lock:
+        _last_decrypt_failure_count = 0
+
+
+def get_safe_storage_status() -> dict[str, Any]:
+    """Return non-sensitive OS safeStorage encryption, key-reset, and decrypt-failure status."""
+    configured = is_safe_storage_configured()
+    key_reset = (os.environ.get("RJ_SAFE_STORAGE_KEY_RESET") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    reason = (os.environ.get("RJ_SAFE_STORAGE_REASON") or "").strip() or (
+        "ok" if configured else "os_encryption_unavailable"
+    )
+    return {
+        "available": configured,
+        "key_reset": key_reset,
+        "decrypt_failures": _get_decrypt_failure_count(),
+        "plaintext_fallback_allowed": _allow_plaintext_secret_fallback(),
+        "reason": reason,
+    }
 
 _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Authorization\s*[:=]\s*Bearer\s+)[^\s,;\"']+", re.IGNORECASE), r"\1[REDACTED]"),
@@ -265,7 +331,14 @@ def encrypt_secret_for_storage(value: Any) -> Any:
 
     keys = _get_safe_storage_keys()
     if keys is None:
-        return value
+        if _allow_plaintext_secret_fallback():
+            logger.warning(
+                "Persisting plaintext secret because RJ_ALLOW_PLAINTEXT_SECRETS override is enabled."
+            )
+            return value
+        raise SafeStorageUnavailableError(
+            "OS safeStorage encryption is unavailable. Refusing to persist plaintext API keys."
+        )
 
     enc_key, mac_key = keys
     nonce = os.urandom(16)
@@ -311,6 +384,7 @@ def decrypt_secret_from_storage(value: Any) -> Any:
         plaintext = _xor_keystream(enc_key, nonce, ciphertext)
         return plaintext.decode("utf-8")
     except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        _record_decrypt_failure()
         logger.warning("Failed to decrypt stored secret value: %s", exc)
         return ""
 
@@ -340,9 +414,24 @@ def encrypt_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
     return _transform_settings_secrets(settings_dict, encrypt_secret_for_storage)
 
 
+def decrypt_settings_secrets_with_status(settings_dict: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Decrypt backend-encrypted secrets and return ``(decrypted_settings, decrypt_failure_count)``."""
+    counter = [0]
+    token = _active_decrypt_failure_counter.set(counter)
+    try:
+        decrypted = _transform_settings_secrets(settings_dict, decrypt_secret_from_storage)
+    finally:
+        _active_decrypt_failure_counter.reset(token)
+    global _last_decrypt_failure_count
+    with _decrypt_failure_lock:
+        _last_decrypt_failure_count = counter[0]
+    return decrypted, counter[0]
+
+
 def decrypt_settings_secrets(settings_dict: dict[str, Any]) -> dict[str, Any]:
     """Return a deep copy of settings with backend-encrypted secrets decrypted."""
-    return _transform_settings_secrets(settings_dict, decrypt_secret_from_storage)
+    decrypted, _ = decrypt_settings_secrets_with_status(settings_dict)
+    return decrypted
 
 
 def is_bullet_mask_placeholder(value: str) -> bool:
@@ -598,4 +687,49 @@ def assert_safe_redirect(
         location,
         allow_local_llm=allow_local_llm,
         resolve_dns=resolve_dns,
+    )
+
+
+async def validate_ai_base_url_async(
+    base_url: str,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate an OpenAI-compatible or download URL without blocking the asyncio loop on DNS."""
+    if not resolve_dns:
+        return validate_ai_base_url(
+            base_url,
+            allow_local_llm=allow_local_llm,
+            resolve_dns=False,
+        )
+    return await asyncio.to_thread(
+        validate_ai_base_url,
+        base_url,
+        allow_local_llm=allow_local_llm,
+        resolve_dns=True,
+    )
+
+
+async def assert_safe_redirect_async(
+    response: Any,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str | None:
+    """Async redirect SSRF check offloading blocking DNS resolution off the event loop."""
+    status = getattr(response, "status_code", 0)
+    if status not in (301, 302, 303, 307, 308):
+        return None
+    if not resolve_dns:
+        return assert_safe_redirect(
+            response,
+            allow_local_llm=allow_local_llm,
+            resolve_dns=False,
+        )
+    return await asyncio.to_thread(
+        assert_safe_redirect,
+        response,
+        allow_local_llm=allow_local_llm,
+        resolve_dns=True,
     )

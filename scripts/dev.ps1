@@ -61,14 +61,36 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONUNBUFFERED = '1'
 
 $clearedStale = $false
+$repoPattern = [regex]::Escape($RepoRoot)
+$listeningPids = @()
 try {
-    Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.OwningProcess -gt 0) {
-            & taskkill /PID $_.OwningProcess /T /F 2>$null | Out-Null
-            $clearedStale = $true
+    $listeningPids = @(
+        Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty OwningProcess -Unique |
+            Where-Object { $_ -gt 0 }
+    )
+} catch {}
+foreach ($procId in $listeningPids) {
+    $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
+    $cmdLine = if ($procInfo) { [string]$procInfo.CommandLine } else { '' }
+    $procName = if ($procInfo) { [string]$procInfo.Name } else { 'unknown' }
+    $isRjBackend = $false
+    if ($procInfo -and $cmdLine) {
+        if (
+            $cmdLine -match '(?i)rj-auto-metadata-backend' -or
+            ($cmdLine -match '(?i)backend[\\/]run\.py' -and ($cmdLine -match $repoPattern -or $cmdLine -match '(?i)RJ_Auto_Metadata')) -or
+            ($cmdLine -match '(?i)\buvicorn\b' -and $cmdLine -match '(?i)app\.main' -and $cmdLine -match $repoPattern)
+        ) {
+            $isRjBackend = $true
         }
     }
-} catch {}
+    if (-not $isRjBackend) {
+        Write-Error "Port $Port is already in use by non-RJ process PID $procId ($procName): $cmdLine. Free port $Port or pass -Port <port>."
+        exit 1
+    }
+    & taskkill /PID $procId /T /F 2>$null | Out-Null
+    $clearedStale = $true
+}
 if ($clearedStale) {
     Start-Sleep -Milliseconds 250
 }

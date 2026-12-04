@@ -4,7 +4,7 @@ Note: `from __future__ import annotations` is omitted so SQLAlchemy/SQLModel
 resolves Relationship annotations directly at class definition time.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -62,17 +62,18 @@ class ItemStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
-def compute_job_rollup(
-    statuses: Sequence[ItemStatus],
+def compute_job_rollup_from_counts(
+    status_counts: Mapping[ItemStatus | str, int],
     *,
+    active: bool = False,
     stopping: bool = False,
     stopped: bool = False,
     interrupted: bool = False,
     breaker_tripped: bool = False,
 ) -> tuple[JobStatus, dict[str, int]]:
-    """Compute authoritative JobStatus and per-state item counts from JobItem statuses."""
+    """Compute authoritative JobStatus and per-state item counts from aggregated status counts."""
     counts = {
-        "total_items": len(statuses),
+        "total_items": 0,
         "pending_items": 0,
         "running_items": 0,
         "completed_items": 0,
@@ -80,21 +81,30 @@ def compute_job_rollup(
         "skipped_items": 0,
         "cancelled_items": 0,
     }
-    for st in statuses:
-        if st == ItemStatus.PENDING:
-            counts["pending_items"] += 1
-        elif st == ItemStatus.RUNNING:
-            counts["running_items"] += 1
-        elif st == ItemStatus.COMPLETED:
-            counts["completed_items"] += 1
-        elif st == ItemStatus.FAILED:
-            counts["failed_items"] += 1
-        elif st == ItemStatus.SKIPPED:
-            counts["skipped_items"] += 1
-        elif st == ItemStatus.CANCELLED:
-            counts["cancelled_items"] += 1
+    for raw_status, raw_count in status_counts.items():
+        cnt = max(0, int(raw_count or 0))
+        if cnt <= 0:
+            continue
+        counts["total_items"] += cnt
+        st_val = (
+            raw_status.value
+            if isinstance(raw_status, ItemStatus)
+            else str(raw_status or "").strip().lower()
+        )
+        if st_val == ItemStatus.PENDING.value:
+            counts["pending_items"] += cnt
+        elif st_val == ItemStatus.RUNNING.value:
+            counts["running_items"] += cnt
+        elif st_val == ItemStatus.COMPLETED.value:
+            counts["completed_items"] += cnt
+        elif st_val == ItemStatus.FAILED.value:
+            counts["failed_items"] += cnt
+        elif st_val == ItemStatus.SKIPPED.value:
+            counts["skipped_items"] += cnt
+        elif st_val == ItemStatus.CANCELLED.value:
+            counts["cancelled_items"] += cnt
 
-    if counts["running_items"] > 0:
+    if active or counts["running_items"] > 0:
         status = JobStatus.STOPPING if stopping else JobStatus.RUNNING
     elif interrupted:
         status = JobStatus.INTERRUPTED
@@ -118,6 +128,29 @@ def compute_job_rollup(
         status = JobStatus.COMPLETED
 
     return status, counts
+
+
+def compute_job_rollup(
+    statuses: Sequence[ItemStatus],
+    *,
+    active: bool = False,
+    stopping: bool = False,
+    stopped: bool = False,
+    interrupted: bool = False,
+    breaker_tripped: bool = False,
+) -> tuple[JobStatus, dict[str, int]]:
+    """Compute authoritative JobStatus and per-state item counts from JobItem statuses."""
+    grouped: dict[ItemStatus | str, int] = {}
+    for st in statuses:
+        grouped[st] = grouped.get(st, 0) + 1
+    return compute_job_rollup_from_counts(
+        grouped,
+        active=active,
+        stopping=stopping,
+        stopped=stopped,
+        interrupted=interrupted,
+        breaker_tripped=breaker_tripped,
+    )
 
 
 class Job(SQLModel, table=True):
@@ -197,6 +230,7 @@ class JobItem(SQLModel, table=True):
     filename: str
     extension: str = Field(default="")
     media_type: str = Field(default="image")
+    size_bytes: int = Field(default=0)
     status: ItemStatus = Field(default=ItemStatus.PENDING, index=True)
     title: str = Field(default="")
     description: str = Field(default="")

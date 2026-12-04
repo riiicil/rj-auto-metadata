@@ -21,6 +21,7 @@ from app.core.sanitizer import (
     sanitize_description,
     sanitize_filename,
     sanitize_keywords,
+    sanitize_manual_keywords,
     sanitize_metadata,
     sanitize_title,
     smart_clamp,
@@ -416,3 +417,54 @@ def test_addendum8_ai_guidance_and_mature_nudity_classification() -> None:
     )
     assert truncated_nudity["is_mature_content"] is True
     assert truncated_nudity["is_nudity"] is True
+
+
+def test_sanitize_manual_keywords_preserves_editorial_general_and_multiword_tags() -> None:
+    raw_manual = [
+        "  Apple!  ",
+        "apple",
+        "white   background",
+        "copy space",
+        "isolated",
+        "Nike Air Max 90",
+        "Coca-Cola",
+        "New York City skyline at dusk",
+        "  ---  ",
+        "vector",
+        "vectorized",
+    ]
+    cleaned = sanitize_manual_keywords(raw_manual, target_count=50, platform="default")
+    assert cleaned == [
+        "Apple",
+        "white background",
+        "copy space",
+        "isolated",
+        "Nike Air Max 90",
+        "Coca-Cola",
+        "New York City skyline at dusk",
+        "vector",
+        "vectorized",
+    ]
+
+    # Vecteezy CSV helper strips standalone filetype words without dropping manual brands/phrases
+    vz_cleaned = sanitize_manual_keywords(
+        raw_manual,
+        target_count=50,
+        platform="vecteezy",
+        strip_filetype_keywords=True,
+    )
+    assert "Apple" in vz_cleaned
+    assert "white background" in vz_cleaned
+    assert "New York City skyline at dusk" in vz_cleaned
+    assert "vector" not in vz_cleaned
+    assert "vectorized" in vz_cleaned
+
+    # Enforces 50-tag default cap and platform caps (49 Adobe Stock, 25 Miri Canvas)
+    sixty = [f"custom tag {i:02d}" for i in range(60)]
+    assert len(sanitize_manual_keywords(sixty, target_count=50)) == 50
+    assert len(sanitize_manual_keywords(sixty, target_count=50, platform="adobestock")) == 49
+    assert len(sanitize_manual_keywords(sixty, target_count=50, platform="miricanvas")) == 25
+
+    # Empty manual edits clear keywords cleanly
+    assert sanitize_manual_keywords([], target_count=50) == []
+    assert sanitize_manual_keywords(" , ; ", target_count=50) == []

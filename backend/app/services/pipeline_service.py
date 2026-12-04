@@ -22,7 +22,7 @@ from app.core.ai_prompt import (
     resolve_prompt_bounds,
     sync_custom_bounds_override,
 )
-from app.core.errors import AiClientError, is_fatal_ai_error
+from app.core.errors import AiClientError, is_fatal_ai_error, is_item_fatal_ai_error
 from app.core.provider_presets import get_provider_preset, normalize_legacy_provider
 from app.core.sanitizer import MalformedJsonError, sanitize_filename, sanitize_metadata
 from app.db.models import ItemStatus
@@ -133,6 +133,7 @@ class PipelineItemResult:
 
     status: ItemStatus
     output_path: str | None = None
+    size_bytes: int = 0
     title: str = ""
     description: str = ""
     keywords: tuple[str, ...] = ()
@@ -140,10 +141,24 @@ class PipelineItemResult:
     shutterstock_category: str = ""
     platform_meta: dict[str, str] = field(default_factory=dict)
     exif_status: str = "pending"
+    exif_error_category: str | None = None
     error_code: str | None = None
     error_message: str | None = None
     http_status: int | None = None
     is_fatal: bool = False
+    is_item_fatal: bool = False
+
+
+def _safe_file_size(path: Path | str | None) -> int:
+    if path is None:
+        return 0
+    try:
+        candidate = Path(path)
+        if candidate.is_file():
+            return int(candidate.stat().st_size)
+    except OSError:
+        pass
+    return 0
 
 
 def _to_int(val: Any, default: int, low: int, high: int) -> int:
@@ -468,15 +483,15 @@ async def process_single_asset(
             is_vector=prepared.is_vector,
         )
         system_prompt, user_prompt = build_metadata_prompt(prompt_cfg)
-        messages = build_vision_messages(
-            system_prompt,
-            user_prompt,
-            images=prepared.vision_paths,
-        )
-
-        if on_step is not None:
-            on_step("ai_completion")
         try:
+            messages = build_vision_messages(
+                system_prompt,
+                user_prompt,
+                images=prepared.vision_paths,
+            )
+
+            if on_step is not None:
+                on_step("ai_completion")
             if force_cancel_event is None:
                 ai_response = await ai_client.chat_completion(
                     messages=messages,
@@ -528,6 +543,7 @@ async def process_single_asset(
                 error_message=str(exc),
                 http_status=exc.status,
                 is_fatal=is_fatal_ai_error(exc.code),
+                is_item_fatal=is_item_fatal_ai_error(exc.code),
             )
     finally:
         shutil.rmtree(item_scratch, ignore_errors=True)
@@ -651,9 +667,11 @@ async def process_single_asset(
     )
 
     if exif_res.status == ExifStatus.CANCELLED:
+        out_size = await asyncio.to_thread(_safe_file_size, dest_path)
         return PipelineItemResult(
             status=ItemStatus.CANCELLED,
             output_path=str(dest_path),
+            size_bytes=out_size,
             title=sanitized["title"],
             description=sanitized["description"],
             keywords=tuple(sanitized["keywords"]),
@@ -669,11 +687,13 @@ async def process_single_asset(
         with contextlib.suppress(Exception):
             await asyncio.to_thread(seed_thumbnail_from_preview, dest_path, seeded_thumb_path)
 
+    out_size = await asyncio.to_thread(_safe_file_size, dest_path)
     exif_warning_code = None if exif_res.ok else exif_res.status.value
     exif_warning_msg = None if exif_res.ok else (exif_res.error or exif_res.stderr or None)
     return PipelineItemResult(
         status=ItemStatus.COMPLETED,
         output_path=str(dest_path),
+        size_bytes=out_size,
         title=sanitized["title"],
         description=sanitized["description"],
         keywords=tuple(sanitized["keywords"]),
@@ -681,6 +701,7 @@ async def process_single_asset(
         shutterstock_category=ss_cat,
         platform_meta=resolved_platform_meta,
         exif_status=exif_res.status.value,
+        exif_error_category=exif_res.error_category,
         error_code=exif_warning_code,
         error_message=exif_warning_msg,
         is_fatal=False,

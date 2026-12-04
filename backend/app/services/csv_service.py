@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
+from app.core.sanitizer import sanitize_description, sanitize_manual_keywords, sanitize_title
 from app.db.models import ItemStatus, Job, JobItem
 from app.services.category_service import resolve_categories
 from app.services.media_prep_service import VECTOR_EXTENSIONS, VIDEO_EXTENSIONS
@@ -138,6 +138,7 @@ class CsvExportItem:
     is_video: bool = False
     extension: str = ""
     platform_meta: dict[str, str] = field(default_factory=dict)
+    item_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,7 @@ class PlatformCsvOutcome:
     skipped: bool = False
     error: str | None = None
     error_type: str | None = None
+    exported_item_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -162,6 +164,7 @@ class CsvExportResult:
     outcomes: dict[str, PlatformCsvOutcome] = field(default_factory=dict)
     failed_platforms: tuple[str, ...] = ()
     exported_files: dict[str, Path] = field(default_factory=dict)
+    exported_item_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -688,6 +691,7 @@ def csv_item_from_job_item(item: JobItem) -> CsvExportItem:
         is_video=is_video,
         extension=ext,
         platform_meta=_decode_platform_meta_json(getattr(item, "platform_meta_json", "{}")),
+        item_id=item.id,
     )
 
 
@@ -715,7 +719,7 @@ def _build_platform_row(
             keep_colon=True,
             ensure_trailing_period=True,
         )
-        as_tags = sanitize_keywords(
+        as_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 49),
             platform="adobestock",
@@ -736,7 +740,7 @@ def _build_platform_row(
         return [clean_filename, as_title, ", ".join(as_tags), as_cat, releases]
 
     if platform == "shutterstock":
-        ss_tags = sanitize_keywords(
+        ss_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 50),
             platform="shutterstock",
@@ -793,7 +797,7 @@ def _build_platform_row(
         ]
 
     if platform == "123rf":
-        rf_tags = sanitize_keywords(
+        rf_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 50),
             platform="123rf",
@@ -811,10 +815,11 @@ def _build_platform_row(
         )
         vz_tags = [
             tag.lower()
-            for tag in sanitize_keywords(
+            for tag in sanitize_manual_keywords(
                 list(item.keywords),
                 target_count=min(max(1, int(max_keywords)), 50),
                 platform="vecteezy",
+                strip_filetype_keywords=True,
             )
         ]
         license_val = _normalize_vecteezy_license(
@@ -823,7 +828,7 @@ def _build_platform_row(
         return [clean_filename, vz_title, desc_200, ", ".join(vz_tags), license_val, ""]
 
     if platform == "depositphotos":
-        dp_tags = sanitize_keywords(
+        dp_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 50),
             platform="depositphotos",
@@ -846,7 +851,7 @@ def _build_platform_row(
             keep_colon=False,
             ensure_trailing_period=False,
         ).rstrip(" .")
-        mc_tags = sanitize_keywords(
+        mc_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 25),
             platform="miricanvas",
@@ -907,6 +912,7 @@ def export_items_to_csvs(
     outcomes: dict[str, PlatformCsvOutcome] = {}
     failed: list[str] = []
     exported_files: dict[str, Path] = {}
+    exported_item_ids: set[int] = set()
 
     for platform in selected_platforms:
         target_path = out_root / PLATFORM_FILENAMES[platform]
@@ -934,14 +940,19 @@ def export_items_to_csvs(
         ]
         try:
             _write_single_platform_csv(target_path, header, rows)
+            plat_item_ids = frozenset(
+                item.item_id for item in compatible_items if item.item_id is not None
+            )
             outcomes[platform] = PlatformCsvOutcome(
                 platform=platform,
                 path=target_path,
                 ok=True,
                 row_count=len(rows),
                 skipped=False,
+                exported_item_ids=plat_item_ids,
             )
             exported_files[platform] = target_path
+            exported_item_ids.update(plat_item_ids)
         except OSError as exc:
             if raise_on_error:
                 raise
@@ -962,6 +973,7 @@ def export_items_to_csvs(
         outcomes=outcomes,
         failed_platforms=tuple(failed),
         exported_files=exported_files,
+        exported_item_ids=frozenset(exported_item_ids),
     )
 
 

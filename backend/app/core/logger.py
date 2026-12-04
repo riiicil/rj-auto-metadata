@@ -27,6 +27,7 @@ _file_lock = threading.Lock()
 
 _RECENT_EVENTS: dict[str, deque[dict[str, Any]]] = {}
 _RECENT_EVENTS_LIMIT = 100
+WS_SUBSCRIBER_QUEUE_MAXSIZE = 1000
 
 _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -307,9 +308,13 @@ def emit_raw_debug_log(
     return debug_log
 
 
-def register_listener(channel: str = "jobs") -> queue.Queue:
-    """Register a WebSocket subscriber queue for a channel."""
-    q: queue.Queue = queue.Queue()
+def register_listener(
+    channel: str = "jobs",
+    *,
+    maxsize: int = WS_SUBSCRIBER_QUEUE_MAXSIZE,
+) -> queue.Queue:
+    """Register a bounded WebSocket subscriber queue for a channel."""
+    q: queue.Queue = queue.Queue(maxsize=max(1, int(maxsize)))
     with _listeners_lock:
         _listeners.setdefault(channel, []).append(q)
     return q
@@ -407,5 +412,10 @@ def emit_job_event(channel: str, payload: dict[str, Any]) -> None:
         subscribers = list(_listeners.get(channel, ()))
 
     for q in subscribers:
-        with contextlib.suppress(queue.Full):
+        try:
             q.put_nowait(event_payload)
+        except queue.Full:
+            with contextlib.suppress(queue.Empty):
+                q.get_nowait()
+            with contextlib.suppress(queue.Full):
+                q.put_nowait(event_payload)

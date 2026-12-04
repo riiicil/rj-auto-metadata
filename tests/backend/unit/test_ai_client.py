@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from app.core.ai_client import (
     build_provider_headers,
     build_vision_messages,
     fetch_provider_models,
+    get_model_request_profile,
     parse_api_keys,
     parse_model_list,
     resolve_chat_endpoint,
@@ -493,7 +495,7 @@ def test_parse_model_list_4_tier_vision_filter() -> None:
             {"id": "text-embedding-3-large"},
             {"id": "whisper-1"},
             {"id": "dall-e-3"},
-            {"id": "gpt-5-mini"},
+            {"id": "gpt-5.4-mini"},
             {"id": "pixtral-12b", "capabilities": {"vision": True, "completion_chat": True}},
             {"id": "mistral-text-only", "capabilities": {"vision": False, "completion_chat": True}},
             {"id": "inactive-vision-model", "active": False},
@@ -508,7 +510,7 @@ def test_parse_model_list_4_tier_vision_filter() -> None:
         ]
     }
     parsed = parse_model_list(openai_payload)
-    assert "gpt-5-mini" in parsed["recommended_models"]
+    assert "gpt-5.4-mini" in parsed["recommended_models"]
     assert "pixtral-12b" in parsed["recommended_models"]
     assert "openrouter-multimodal" in parsed["recommended_models"]
     assert "text-embedding-3-large" not in parsed["recommended_models"]
@@ -522,7 +524,7 @@ def test_parse_model_list_4_tier_vision_filter() -> None:
     gemini_payload = {
         "models": [
             {
-                "name": "models/gemini-2.5-flash",
+                "name": "models/gemini-2.5-flash-lite",
                 "supportedGenerationMethods": ["generateContent"],
                 "inputTokenLimit": 1000000,
                 "outputTokenLimit": 8192,
@@ -534,8 +536,8 @@ def test_parse_model_list_4_tier_vision_filter() -> None:
         ]
     }
     parsed_gem = parse_model_list(gemini_payload)
-    assert parsed_gem["recommended_models"] == ["gemini-2.5-flash"]
-    assert parsed_gem["model_limits"]["gemini-2.5-flash"] == {
+    assert parsed_gem["recommended_models"] == ["gemini-2.5-flash-lite"]
+    assert parsed_gem["model_limits"]["gemini-2.5-flash-lite"] == {
         "context_window": 1000000,
         "max_output_tokens": 8192,
     }
@@ -555,7 +557,7 @@ async def test_fetch_models_and_verify_keys_async() -> None:
             200,
             json={
                 "data": [
-                    {"id": "gpt-5-mini"},
+                    {"id": "gpt-5.4-mini"},
                     {"id": "text-embedding-3-small"},
                 ]
             },
@@ -568,7 +570,7 @@ async def test_fetch_models_and_verify_keys_async() -> None:
         show_all=False,
         transport=httpx.MockTransport(models_handler),
     )
-    assert fetched_filtered["displayed_models"] == ["gpt-5-mini"]
+    assert fetched_filtered["displayed_models"] == ["gpt-5.4-mini"]
     assert fetched_filtered["total_count"] == 2
     assert fetched_filtered["recommended_count"] == 1
 
@@ -578,7 +580,7 @@ async def test_fetch_models_and_verify_keys_async() -> None:
         show_all=True,
         transport=httpx.MockTransport(models_handler),
     )
-    assert set(fetched_all["displayed_models"]) == {"gpt-5-mini", "text-embedding-3-small"}
+    assert set(fetched_all["displayed_models"]) == {"gpt-5.4-mini", "text-embedding-3-small"}
 
     # Key verification: 200 valid, 401 invalid, 402 payment, 404 /models -> chat fallback 200
     def verify_handler(request: httpx.Request) -> httpx.Response:
@@ -863,3 +865,276 @@ async def test_multi_key_dead_key_failover_expanded_http_errors_and_non_ascii_ke
     assert len(probe_res) == 1
     assert probe_res[0]["valid"] is False
     assert probe_res[0]["status_code"] == "API_KEY_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_subphase67_pooled_client_reuse_and_async_dns_offload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import threading
+
+    from app.core.ai_client import _send_with_safe_redirects
+    from app.core.security import validate_ai_base_url_async
+
+    # 1. AsyncAiClient context manager reuses one pooled httpx.AsyncClient across multiple completions
+    calls = 0
+
+    def pool_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=_chat_ok_response('{"title":"ok"}'), request=request)
+
+    client = AsyncAiClient(
+        provider="OpenAI",
+        model="gpt-5-mini",
+        api_keys=["sk-pool-key"],
+        transport=httpx.MockTransport(pool_handler),
+    )
+    async with client:
+        pooled_ref = client._pooled_client
+        assert pooled_ref is not None
+        assert pooled_ref.is_closed is False
+        for _ in range(3):
+            res = await client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+            assert res["raw_content"] == '{"title":"ok"}'
+            assert client._pooled_client is pooled_ref
+
+    assert calls == 3
+    assert client._pooled_client is None
+    assert pooled_ref.is_closed is True
+
+    # 2. Async DNS SSRF validation offloads socket.getaddrinfo off the event loop thread
+    loop_thread_id = threading.get_ident()
+    dns_thread_ids: list[int] = []
+
+    def fake_public_getaddrinfo(host, port, type=0):
+        dns_thread_ids.append(threading.get_ident())
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_public_getaddrinfo)
+    validated = await validate_ai_base_url_async("https://api.example.com/v1", resolve_dns=True)
+    assert validated == "https://api.example.com/v1"
+    assert len(dns_thread_ids) == 1
+    assert dns_thread_ids[0] != loop_thread_id
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"ok": True}, request=req)
+        )
+    ) as mock_http:
+        resp = await _send_with_safe_redirects(
+            mock_http,
+            "GET",
+            "https://api.example.com/v1/models",
+            headers={},
+            resolve_dns=True,
+        )
+        assert resp.status_code == 200
+    assert len(dns_thread_ids) == 2
+    assert dns_thread_ids[1] != loop_thread_id
+
+
+def test_subphase68_catalog_filtering_limits_and_reasoning_effort() -> None:
+    # 1. Structural Tier 2C output_modalities, KoboiLLM mode, shutdown_date/expiration_date, and token limits
+    catalog_payload = {
+        "data": [
+            {
+                "id": "aivene/vision-ok",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"],
+                    "context_window": 256000,
+                    "max_completion_tokens": 16384,
+                },
+            },
+            {
+                "id": "bytedance/seedream-4.5",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["image"],
+                },
+            },
+            {
+                "id": "gemini-decision-1",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": [],
+                },
+            },
+            {
+                "id": "microsoft-decision-1.1",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text", "image"],
+                },
+            },
+            {
+                "id": "drex-max-video",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text", "video"],
+                },
+            },
+            {
+                "id": "koboi/vision-alpha",
+                "mode": "chat",
+                "max_input_tokens": 128000,
+                "max_output_tokens": 8192,
+                "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            },
+            {
+                "id": "koboi/image-gen-1",
+                "mode": "image_generation",
+                "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            },
+            {
+                "id": "koboi/speech-1",
+                "mode": "audio_speech",
+            },
+            {
+                "id": "koboi/transcribe-1",
+                "mode": "audio_transcription",
+            },
+            {
+                "id": "koboi/mod-1",
+                "mode": "moderation",
+            },
+            {
+                "id": "koboi/emb-1",
+                "mode": "embedding",
+            },
+            {
+                "id": "openai/soon-shutdown-vision",
+                "shutdown_date": "2026-12-11",
+                "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            },
+            {
+                "id": "z-ai/glm-4.5v",
+                "expiration_date": "2026-12-31",
+                "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            },
+            {
+                "id": "future/vision-model",
+                "expiration_date": "2027-06-01",
+                "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            },
+        ]
+    }
+    parsed = parse_model_list(catalog_payload, _today=date(2026, 12, 4))
+    assert parsed["recommended_models"] == [
+        "aivene/vision-ok",
+        "future/vision-model",
+        "koboi/vision-alpha",
+    ]
+    assert parsed["model_limits"]["aivene/vision-ok"] == {
+        "context_window": 256000,
+        "max_output_tokens": 16384,
+    }
+    assert parsed["model_limits"]["koboi/vision-alpha"] == {
+        "context_window": 128000,
+        "max_output_tokens": 8192,
+    }
+    # All items remain accessible when Show All is enabled
+    assert "z-ai/glm-4.5v" in parsed["models"]
+    assert "bytedance/seedream-4.5" in parsed["models"]
+
+    # 2. Tier 4 never resurrects structurally rejected models
+    only_rejected = parse_model_list(
+        {
+            "data": [
+                {
+                    "id": "jev-1.14",
+                    "architecture": {"input_modalities": ["text", "image"], "output_modalities": []},
+                },
+                {
+                    "id": "expired-model",
+                    "expiration_date": "2026-12-15",
+                },
+            ]
+        },
+        _today=date(2026, 12, 4),
+    )
+    assert only_rejected["recommended_models"] == []
+
+    # 3. Updated denylist & gemma-4 allowlist rules
+    regex_payload = {
+        "data": [
+            # Rejected tokens / deprecated / shutdown / ultra-expensive
+            {"id": "gemini-decision-1"},
+            {"id": "bytedance/seedream-4.0"},
+            {"id": "gpt-6-healthcare"},
+            {"id": "glm-5.3-flashx-legal"},
+            {"id": "scaledown/extract"},
+            {"id": "bytedance/ui-tars-1.5"},
+            {"id": "gemini-2.5-flash"},
+            {"id": "gemini-2.5-pro"},
+            {"id": "gemini-3-pro-preview"},
+            {"id": "gemini-3.1-flash-lite-preview"},
+            {"id": "gemini-3.5-flash"},
+            {"id": "gemini-3.7-flash"},
+            {"id": "gpt-5"},
+            {"id": "gpt-5-mini"},
+            {"id": "gpt-5-nano"},
+            {"id": "gpt-5-pro"},
+            {"id": "gpt-5.4-pro"},
+            {"id": "anthropic/claude-opus-4.1"},
+            {"id": "claude-fable-1"},
+            {"id": "gpt-6-astra"},
+            {"id": "fugu-ultra-1"},
+            {"id": "gemma-3-27b-it"},
+            {"id": "inkling-1"},
+            {"id": "qwen3.8-omni-flash"},
+            # Allowed vision models
+            {"id": "gemini-2.5-flash-lite"},
+            {"id": "gemini-3.5-flash-lite"},
+            {"id": "gemini-flash-latest"},
+            {"id": "gemini-pro-latest"},
+            {"id": "gpt-5.4"},
+            {"id": "gpt-5.4-mini"},
+            {"id": "google/gemma-4-27b-it"},
+            {"id": "anthropic/claude-sonnet-5.5"},
+        ]
+    }
+    parsed_regex = parse_model_list(regex_payload)
+    assert set(parsed_regex["recommended_models"]) == {
+        "anthropic/claude-sonnet-5.5",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-pro-latest",
+        "google/gemma-4-27b-it",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+    }
+
+    # 4. _supports_low_reasoning_effort() / get_model_request_profile() rules
+    for should_be_none in (
+        "gpt-5-pro",
+        "gpt-5.2-pro",
+        "gpt-5.4-pro",
+        "gpt-5.5-pro",
+        "openai/gpt-5.4-pro",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash-lite",
+    ):
+        assert get_model_request_profile(should_be_none)["reasoning_effort"] is None, should_be_none
+
+    for should_be_low in (
+        "gpt-5.4-mini",
+        "openai/gpt-5.4",
+        "gemini-flash-latest",
+        "gemini-pro-latest",
+        "deepseek/deepseek-v4.1-flash",
+        "z-ai/glm-5.3-flash",
+        "z-ai/glm-5.4",
+        "minimax/minimax-m3.1-flash",
+        "minimax/minimax-m4",
+        "muse-1",
+        "x-ai/grok-4.6",
+        "anthropic/claude-sonnet-5",
+        "anthropic/claude-sonnet-5.5",
+        "qwen/qwen3.8-vl-72b",
+    ):
+        assert get_model_request_profile(should_be_low)["reasoning_effort"] == "low", should_be_low

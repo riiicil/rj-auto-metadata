@@ -681,6 +681,16 @@
     line-height: 1.4;
   }
 
+  .banner > svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .banner .btn {
+    flex-shrink: 0;
+  }
+
   .banner:not([hidden]) {
     animation: rjPanelReveal var(--motion-fast) var(--ease-out-expo);
   }
@@ -1623,6 +1633,17 @@
     background: rgba(255, 255, 255, 0.015);
   }
 
+  .rc-dep-table th.rc-dep-col-center,
+  .rc-dep-table td.rc-dep-col-center {
+    text-align: center;
+  }
+
+  .rc-dep-action-cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .platform-toggle-card {
     display: flex;
     align-items: center;
@@ -1836,6 +1857,16 @@
     font-size: 12.5px;
     color: var(--text-secondary);
     line-height: 1.5;
+  }
+
+  .dialog-dont-show-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
   }
 
   .completion-stat-pills {

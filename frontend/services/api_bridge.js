@@ -133,6 +133,10 @@ export class ApiBridge {
     return this.request('GET', '/api/system/dependencies');
   }
 
+  getSecurityStatus() {
+    return this.request('GET', '/api/system/security-status');
+  }
+
   getDownloadStatus() {
     return this.request('GET', '/api/system/downloads/status');
   }
@@ -145,6 +149,10 @@ export class ApiBridge {
 
   openLogsFolder() {
     return this.request('POST', '/api/system/open-logs');
+  }
+
+  factoryReset() {
+    return this.request('POST', '/api/system/factory-reset');
   }
 
   getLogs(params = {}) {
@@ -163,14 +171,14 @@ export class ApiBridge {
     return this.request('PUT', '/api/settings', { body: settings });
   }
 
+  resetSettings() {
+    return this.request('POST', '/api/settings/reset');
+  }
+
   revealProviderKeys(provider) {
     return this.request('POST', '/api/settings/reveal-keys', {
       body: { provider }
     });
-  }
-
-  importLegacySettings(body = {}) {
-    return this.request('POST', '/api/settings/import-legacy', { body });
   }
 
   getProviders() {

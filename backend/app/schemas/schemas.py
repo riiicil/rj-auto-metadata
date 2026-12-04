@@ -83,6 +83,7 @@ class AppSettingsSchema(BaseModel):
     embedding: Literal["Enable", "Disable"] = "Enable"
     embed_png_xmp: bool = False
     move_processed_originals: bool = False
+    skip_move_originals_confirm: bool = False
     country_123rf: str = Field(default="ID", max_length=10)
     auto_export_csv: bool = True
     csv_export_platforms: list[str] = Field(
@@ -220,6 +221,23 @@ class SettingsSaveResponse(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
+class SettingsResetResponse(BaseModel):
+    """Response payload for POST /api/settings/reset."""
+
+    status: str = "ok"
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class FactoryResetResponse(BaseModel):
+    """Response payload for POST /api/system/factory-reset."""
+
+    status: str = "ok"
+    settings: dict[str, Any] = Field(default_factory=dict)
+    dependencies: dict[str, Any] = Field(default_factory=dict)
+    downloads: dict[str, Any] = Field(default_factory=dict)
+    wiped_dirs: list[str] = Field(default_factory=list)
+
+
 class RevealKeysRequest(BaseModel):
     """Request payload for authenticated on-demand key reveal for one provider."""
 
@@ -237,23 +255,6 @@ class RevealKeysResponse(BaseModel):
     provider: str
     api_keys: list[str] = Field(default_factory=list)
     count: int = 0
-
-
-class LegacyImportRequest(BaseModel):
-    """Optional path/overwrite controls for opt-in legacy config.json import."""
-
-    source_path: str | None = None
-    overwrite: bool = False
-
-
-class LegacyImportResponse(BaseModel):
-    """Result summary for opt-in legacy v3 config.json import."""
-
-    imported: bool
-    source_path: str
-    imported_keys: list[str] = Field(default_factory=list)
-    dropped_keys: list[str] = Field(default_factory=list)
-    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 class ProviderInfoOut(BaseModel):

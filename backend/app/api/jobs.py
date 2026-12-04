@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Annotated, Any
@@ -24,10 +24,17 @@ from app.core.ai_prompt import (
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, flush_db_log_queue
 from app.core.provider_presets import resolve_provider_base_url
-from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
+from app.core.sanitizer import sanitize_description, sanitize_manual_keywords, sanitize_title
 from app.core.security import unmask_preserved_secrets, validate_ai_base_url
 from app.db.database import get_session
-from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
+from app.db.models import (
+    ItemStatus,
+    Job,
+    JobItem,
+    JobStatus,
+    compute_job_rollup_from_counts,
+    utc_now,
+)
 from app.schemas.schemas import (
     AppSettingsSchema,
     AssetListResponse,
@@ -105,6 +112,9 @@ def _decode_platform_meta(raw_json: str | None) -> dict[str, str]:
 
 
 def _compute_item_size_bytes(item: JobItem) -> int:
+    persisted = int(getattr(item, "size_bytes", 0) or 0)
+    if persisted > 0:
+        return persisted
     for raw in (item.output_path, item.source_path):
         raw_str = str(raw or "").strip()
         if not raw_str:
@@ -147,29 +157,64 @@ def _item_to_out(item: JobItem) -> JobItemOut:
     )
 
 
-def _job_to_out(session: Session, job: Job) -> JobOut:
+def _fetch_status_counts_by_job_ids(
+    session: Session,
+    job_ids: Sequence[int],
+) -> dict[int, dict[ItemStatus | str, int]]:
+    clean_ids = [int(jid) for jid in job_ids if jid is not None]
+    if not clean_ids:
+        return {}
+    grouped = session.exec(
+        select(JobItem.job_id, JobItem.status, func.count())
+        .where(JobItem.job_id.in_(clean_ids))
+        .group_by(JobItem.job_id, JobItem.status)
+    ).all()
+    counts_by_job: dict[int, dict[ItemStatus | str, int]] = {jid: {} for jid in clean_ids}
+    for jid, st, cnt in grouped:
+        if jid is not None:
+            counts_by_job.setdefault(int(jid), {})[st] = int(cnt or 0)
+    return counts_by_job
+
+
+def _job_to_out(
+    session: Session,
+    job: Job,
+    *,
+    status_counts: Mapping[ItemStatus | str, int] | None = None,
+) -> JobOut:
     assert job.id is not None
-    statuses = list(
-        session.exec(select(JobItem.status).where(JobItem.job_id == job.id)).all()
-    )
-    _, counts_dict = compute_job_rollup(statuses) if statuses else (
-        job.status,
-        {
-            "total_items": job.total_items,
-            "pending_items": max(
-                0,
-                job.total_items
-                - job.completed_items
-                - job.failed_items
-                - job.skipped_items
-                - job.cancelled_items,
-            ),
-            "running_items": 0,
-            "completed_items": job.completed_items,
-            "failed_items": job.failed_items,
-            "skipped_items": job.skipped_items,
-            "cancelled_items": job.cancelled_items,
-        },
+    if status_counts is None:
+        grouped = session.exec(
+            select(JobItem.status, func.count())
+            .where(JobItem.job_id == job.id)
+            .group_by(JobItem.status)
+        ).all()
+        resolved_counts: dict[ItemStatus | str, int] = {st: int(cnt or 0) for st, cnt in grouped}
+    else:
+        resolved_counts = dict(status_counts)
+
+    _, counts_dict = (
+        compute_job_rollup_from_counts(resolved_counts)
+        if resolved_counts
+        else (
+            job.status,
+            {
+                "total_items": job.total_items,
+                "pending_items": max(
+                    0,
+                    job.total_items
+                    - job.completed_items
+                    - job.failed_items
+                    - job.skipped_items
+                    - job.cancelled_items,
+                ),
+                "running_items": 0,
+                "completed_items": job.completed_items,
+                "failed_items": job.failed_items,
+                "skipped_items": job.skipped_items,
+                "cancelled_items": job.cancelled_items,
+            },
+        )
     )
     try:
         parsed_sources = json.loads(getattr(job, "source_paths_json", "[]") or "[]")
@@ -323,16 +368,22 @@ def _mutate_item_fields(
         prev_kws = _decode_keywords(item.keywords_json)
         kws_changed = False
         if replace_kws is not None:
-            current_kws = sanitize_keywords(replace_kws, target_count=50, platform="default")
+            current_kws = sanitize_manual_keywords(replace_kws, target_count=50, platform="default")
             kws_changed = current_kws != prev_kws
         elif direct_kws is not None:
-            current_kws = sanitize_keywords(direct_kws, target_count=50, platform="default")
+            current_kws = sanitize_manual_keywords(direct_kws, target_count=50, platform="default")
             kws_changed = current_kws != prev_kws
         else:
             current_kws = list(prev_kws)
 
         if remove_kws is not None:
-            remove_set = {tok.casefold() for tok in _split_keyword_tokens(remove_kws)}
+            remove_set = {
+                tok.casefold()
+                for tok in (
+                    *_split_keyword_tokens(remove_kws),
+                    *sanitize_manual_keywords(remove_kws, target_count=500, platform="default"),
+                )
+            }
             if remove_set:
                 filtered = [kw for kw in current_kws if kw.strip().casefold() not in remove_set]
                 if filtered != current_kws:
@@ -342,7 +393,7 @@ def _mutate_item_fields(
         if add_kws is not None:
             add_tokens = _split_keyword_tokens(add_kws)
             if add_tokens:
-                next_kws = sanitize_keywords(
+                next_kws = sanitize_manual_keywords(
                     [*current_kws, *add_tokens],
                     target_count=50,
                     platform="default",
@@ -511,8 +562,6 @@ async def _re_embed_item_exif(
 
     settings = load_merged_settings(db, decrypt=False)
     embed_png_xmp = bool(settings.get("embed_png_xmp", False))
-    keyword_count = int(settings.get("keyword_count") or 49)
-    inject_keywords = str(settings.get("inject_keywords") or "")
 
     exif_res = await embed_metadata(
         Path(out_path_str),
@@ -520,13 +569,21 @@ async def _re_embed_item_exif(
             title=item.title,
             description=item.description,
             keywords=_decode_keywords(item.keywords_json),
-            keyword_count=keyword_count,
-            inject_keywords=inject_keywords,
+            keyword_count=50,
+            inject_keywords="",
+            preserve_manual_keywords=True,
         ),
         embedding_enabled=True,
         embed_png_xmp=embed_png_xmp,
     )
     _apply_exif_result_to_item(item, exif_res)
+    if exif_res.ok:
+        try:
+            out_path = Path(out_path_str)
+            if out_path.is_file():
+                item.size_bytes = int(out_path.stat().st_size)
+        except OSError:
+            pass
     db.add(item)
     db.commit()
     db.refresh(item)
@@ -632,7 +689,7 @@ async def create_job_endpoint(
         if not cfg.model:
             raise HTTPException(
                 status_code=400,
-                detail="Model selection is required. Fetch and select a model in Settings.",
+                detail="Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
                 headers={"X-Error-Code": "MODEL_SELECTION_REQUIRED"},
             )
 
@@ -708,9 +765,16 @@ def list_jobs_endpoint(
 
     total = int(db.exec(count_stmt).one() or 0)
     rows = db.exec(stmt.order_by(Job.id.desc()).offset(offset).limit(limit)).all()
+    counts_by_job = _fetch_status_counts_by_job_ids(
+        db,
+        [row.id for row in rows if row.id is not None],
+    )
     response.headers["X-Total-Count"] = str(total)
     return JobListResponse(
-        jobs=[_job_to_out(db, row) for row in rows],
+        jobs=[
+            _job_to_out(db, row, status_counts=counts_by_job.get(row.id, {}))
+            for row in rows
+        ],
         total=total,
         limit=limit,
         offset=offset,
@@ -1130,8 +1194,6 @@ async def bulk_reembed_exif_endpoint(
 
     settings = load_merged_settings(db, decrypt=False)
     embed_png_xmp = bool(settings.get("embed_png_xmp", False))
-    keyword_count = int(settings.get("keyword_count") or 49)
-    inject_keywords = str(settings.get("inject_keywords") or "")
     exiftool_exe = (get_tool_path("exiftool") or "").strip()
     exif_worker = ExifToolWorker(exiftool_path=exiftool_exe) if exiftool_exe else None
 
@@ -1166,8 +1228,9 @@ async def bulk_reembed_exif_endpoint(
                     title=item.title,
                     description=item.description,
                     keywords=_decode_keywords(item.keywords_json),
-                    keyword_count=keyword_count,
-                    inject_keywords=inject_keywords,
+                    keyword_count=50,
+                    inject_keywords="",
+                    preserve_manual_keywords=True,
                 ),
                 embedding_enabled=True,
                 embed_png_xmp=embed_png_xmp,
@@ -1175,6 +1238,13 @@ async def bulk_reembed_exif_endpoint(
                 worker=exif_worker,
             )
             bucket = _apply_exif_result_to_item(item, exif_res)
+            if exif_res.ok:
+                try:
+                    out_path = Path(out_path_str)
+                    if out_path.is_file():
+                        item.size_bytes = int(out_path.stat().st_size)
+                except OSError:
+                    pass
             db.add(item)
             processed_items.append(item)
             if bucket == "embedded":
