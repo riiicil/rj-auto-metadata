@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from app.core.sanitizer import sanitize_keywords, smart_clamp
+from app.core.sanitizer import sanitize_keywords, sanitize_manual_keywords, smart_clamp
 from app.services.dependency_service import get_tool_path
 from app.services.media_prep_service import terminate_process_tree
 
@@ -54,6 +54,7 @@ class ExifMetadata:
     keywords: tuple[str, ...] | list[str] = ()
     keyword_count: int = 49
     inject_keywords: str | list[str] | None = None
+    preserve_manual_keywords: bool = False
 
 
 @dataclass(frozen=True)
@@ -360,6 +361,7 @@ def format_exif_keywords(
     *,
     keyword_count: int = 49,
     inject_keywords: str | list[str] | None = None,
+    preserve_manual_keywords: bool = False,
 ) -> list[str]:
     """Apply pre-EXIF ``inject_keywords``, dedup, preserve spaces, and cap each tag at 64 chars."""
     try:
@@ -369,12 +371,30 @@ def format_exif_keywords(
     if target_kw < 1:
         target_kw = 49
 
-    normalized = sanitize_keywords(
-        keywords,
-        target_count=min(target_kw, 50),
-        inject_keywords=inject_keywords,
-        platform="default",
-    )
+    if preserve_manual_keywords:
+        combined: list[Any] = []
+        if inject_keywords:
+            if isinstance(inject_keywords, (list, tuple, set)):
+                combined.extend(inject_keywords)
+            else:
+                combined.append(inject_keywords)
+        if keywords is not None:
+            if isinstance(keywords, (list, tuple, set)):
+                combined.extend(keywords)
+            else:
+                combined.append(keywords)
+        normalized = sanitize_manual_keywords(
+            combined,
+            target_count=min(target_kw, 50),
+            platform="default",
+        )
+    else:
+        normalized = sanitize_keywords(
+            keywords,
+            target_count=min(target_kw, 50),
+            inject_keywords=inject_keywords,
+            platform="default",
+        )
 
     seen_lower: set[str] = set()
     final_tags: list[str] = []
@@ -413,6 +433,7 @@ def build_exiftool_args(
         metadata.keywords,
         keyword_count=metadata.keyword_count,
         inject_keywords=metadata.inject_keywords,
+        preserve_manual_keywords=metadata.preserve_manual_keywords,
     )
 
     if not proc_title and not proc_desc and not proc_tags:
@@ -954,7 +975,7 @@ async def embed_metadata(
             status=ExifStatus.EXIFTOOL_NOT_FOUND,
             profile=profile.name,
             args_count=len(args),
-            error="ExifTool executable not found. Download it in Settings -> Dependencies.",
+            error="ExifTool executable not found. Download it in Settings -> External CLI Dependencies.",
         )
 
     async def _dispatch(cmd_args: list[str], *, run_timeout: float) -> tuple[int, str, str]:

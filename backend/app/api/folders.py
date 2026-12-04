@@ -183,22 +183,11 @@ def validate_folders_preflight(
         except OSError:
             pass
 
-    if inventory_data.supported_files > 0:
-        deps = get_dependencies_status()
-        if embedding_enabled and not deps["exiftool"]["installed"]:
-            warnings.append(
-                "ExifTool is not installed; install it in Settings -> Dependencies or disable embedding."
-            )
-        if inventory_data.requires_ghostscript and not deps["ghostscript"]["installed"]:
-            warnings.append(
-                "Ghostscript is required to rasterize .eps/.ai vector files; download it in Settings -> Dependencies."
-            )
-        if inventory_data.requires_ffmpeg and not deps["ffmpeg"]["installed"]:
-            has_cv2 = importlib.util.find_spec("cv2") is not None
-            if not has_cv2:
-                warnings.append(
-                    "FFmpeg is not installed for video frame extraction; download it in Settings -> Dependencies."
-                )
+    _append_tool_warnings(
+        warnings,
+        inventory_data,
+        embedding_enabled=embedding_enabled,
+    )
 
     return ValidateFoldersResponse(
         valid=(len(errors) == 0),
@@ -242,17 +231,17 @@ def _append_tool_warnings(
     deps = get_dependencies_status()
     if embedding_enabled and not deps["exiftool"]["installed"]:
         warnings.append(
-            "ExifTool is not installed; install it in Settings -> External Tools or disable embedding."
+            "ExifTool is not installed; install it in Settings -> External CLI Dependencies or disable embedding."
         )
     if inventory_data.requires_ghostscript and not deps["ghostscript"]["installed"]:
         warnings.append(
-            "Ghostscript is required to rasterize .eps/.ai vector files; download it in Settings -> External Tools."
+            "Ghostscript is required to rasterize .eps/.ai vector files; download it in Settings -> External CLI Dependencies."
         )
     if inventory_data.requires_ffmpeg and not deps["ffmpeg"]["installed"]:
         has_cv2 = importlib.util.find_spec("cv2") is not None
         if not has_cv2:
             warnings.append(
-                "FFmpeg is not installed for video frame extraction; download it in Settings -> External Tools."
+                "FFmpeg is not installed for video frame extraction; download it in Settings -> External CLI Dependencies."
             )
 
 

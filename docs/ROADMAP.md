@@ -292,8 +292,11 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Move `format_mismatch`, `read_only_or_locked`, and `corrupted_container` out of `_EXIF_STATUS_LABELS` into `_EXIF_ERROR_CATEGORY_LABELS`, propagate `exif_error_category` on `PipelineItemResult`, and render humanized category details in `_humanize_exif_status()`.
 - [x] Gate: `.\.venv\Scripts\pytest.exe -c backend/pyproject.toml tests/backend/ -v` (`176 passed`), Ruff lint clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
 
-#### Sub-Phase 6.2 — `fix(metadata): preserve manual keywords and exact EXIF re-embed` `[PLANNED]`
-- [ ] Separate AI-output keyword sanitization from explicit manual edits, pass `inject_keywords=""` and `keyword_count=50` on manual/bulk EXIF re-embed, update stale backend navigation strings, and add regression tests.
+#### Sub-Phase 6.2 — `fix(metadata): preserve manual keywords and exact EXIF re-embed` `[COMPLETE]`
+- [x] Separate AI-output keyword sanitization from explicit manual edits (`sanitize_manual_keywords()` in `backend/app/core/sanitizer.py`) and wire it into `backend/app/api/jobs.py` (`PATCH /api/assets/{id}`, `POST /api/assets/bulk-patch`), `backend/app/services/exif_service.py` (`preserve_manual_keywords=True`), and `backend/app/services/csv_service.py` (with Vecteezy `strip_filetype_keywords=True`) so manual stock/Editorial keywords (`"apple"`, `"white background"`, `"copy space"`, Editorial brands, and multi-word phrases) survive end-to-end across SQLite, EXIF re-embed, and CSV export.
+- [x] Update `_re_embed_item_exif()` and `bulk_reembed_exif_endpoint()` in `backend/app/api/jobs.py` to pass `inject_keywords=""`, `keyword_count=50`, and `preserve_manual_keywords=True` so manual and bulk EXIF re-embed writes persisted `item.keywords_json` verbatim without global-settings drift.
+- [x] Update stale backend user-facing navigation error/warning strings (`ai_client.py`, `jobs.py`, `queue_service.py`, `folders.py`, `exif_service.py`, `media_prep_service.py`) to reference `Workspace -> AI Engine` and `Settings -> External CLI Dependencies`.
+- [x] Gate: `.\.venv\Scripts\pytest.exe -c backend/pyproject.toml tests/backend/ -v` (`180 passed`), Ruff lint clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
 
 #### Sub-Phase 6.3 — `fix(electron): upgrade runtime, align shutdown, and harden secrets` `[PLANNED]`
 - [ ] Upgrade Electron off EOL `30.x`, raise `bridgeShutdownTimeoutMs` to `9_000` ms, fix dev/packaged `safeStorage` key mismatch & plaintext fallback, and remove unused privileged IPC handlers.

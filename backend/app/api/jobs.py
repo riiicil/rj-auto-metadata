@@ -24,7 +24,7 @@ from app.core.ai_prompt import (
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, flush_db_log_queue
 from app.core.provider_presets import resolve_provider_base_url
-from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
+from app.core.sanitizer import sanitize_description, sanitize_manual_keywords, sanitize_title
 from app.core.security import unmask_preserved_secrets, validate_ai_base_url
 from app.db.database import get_session
 from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
@@ -323,16 +323,22 @@ def _mutate_item_fields(
         prev_kws = _decode_keywords(item.keywords_json)
         kws_changed = False
         if replace_kws is not None:
-            current_kws = sanitize_keywords(replace_kws, target_count=50, platform="default")
+            current_kws = sanitize_manual_keywords(replace_kws, target_count=50, platform="default")
             kws_changed = current_kws != prev_kws
         elif direct_kws is not None:
-            current_kws = sanitize_keywords(direct_kws, target_count=50, platform="default")
+            current_kws = sanitize_manual_keywords(direct_kws, target_count=50, platform="default")
             kws_changed = current_kws != prev_kws
         else:
             current_kws = list(prev_kws)
 
         if remove_kws is not None:
-            remove_set = {tok.casefold() for tok in _split_keyword_tokens(remove_kws)}
+            remove_set = {
+                tok.casefold()
+                for tok in (
+                    *_split_keyword_tokens(remove_kws),
+                    *sanitize_manual_keywords(remove_kws, target_count=500, platform="default"),
+                )
+            }
             if remove_set:
                 filtered = [kw for kw in current_kws if kw.strip().casefold() not in remove_set]
                 if filtered != current_kws:
@@ -342,7 +348,7 @@ def _mutate_item_fields(
         if add_kws is not None:
             add_tokens = _split_keyword_tokens(add_kws)
             if add_tokens:
-                next_kws = sanitize_keywords(
+                next_kws = sanitize_manual_keywords(
                     [*current_kws, *add_tokens],
                     target_count=50,
                     platform="default",
@@ -511,8 +517,6 @@ async def _re_embed_item_exif(
 
     settings = load_merged_settings(db, decrypt=False)
     embed_png_xmp = bool(settings.get("embed_png_xmp", False))
-    keyword_count = int(settings.get("keyword_count") or 49)
-    inject_keywords = str(settings.get("inject_keywords") or "")
 
     exif_res = await embed_metadata(
         Path(out_path_str),
@@ -520,8 +524,9 @@ async def _re_embed_item_exif(
             title=item.title,
             description=item.description,
             keywords=_decode_keywords(item.keywords_json),
-            keyword_count=keyword_count,
-            inject_keywords=inject_keywords,
+            keyword_count=50,
+            inject_keywords="",
+            preserve_manual_keywords=True,
         ),
         embedding_enabled=True,
         embed_png_xmp=embed_png_xmp,
@@ -632,7 +637,7 @@ async def create_job_endpoint(
         if not cfg.model:
             raise HTTPException(
                 status_code=400,
-                detail="Model selection is required. Fetch and select a model in Settings.",
+                detail="Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
                 headers={"X-Error-Code": "MODEL_SELECTION_REQUIRED"},
             )
 
@@ -1130,8 +1135,6 @@ async def bulk_reembed_exif_endpoint(
 
     settings = load_merged_settings(db, decrypt=False)
     embed_png_xmp = bool(settings.get("embed_png_xmp", False))
-    keyword_count = int(settings.get("keyword_count") or 49)
-    inject_keywords = str(settings.get("inject_keywords") or "")
     exiftool_exe = (get_tool_path("exiftool") or "").strip()
     exif_worker = ExifToolWorker(exiftool_path=exiftool_exe) if exiftool_exe else None
 
@@ -1166,8 +1169,9 @@ async def bulk_reembed_exif_endpoint(
                     title=item.title,
                     description=item.description,
                     keywords=_decode_keywords(item.keywords_json),
-                    keyword_count=keyword_count,
-                    inject_keywords=inject_keywords,
+                    keyword_count=50,
+                    inject_keywords="",
+                    preserve_manual_keywords=True,
                 ),
                 embedding_enabled=True,
                 embed_png_xmp=embed_png_xmp,

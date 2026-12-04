@@ -1169,7 +1169,7 @@ class AsyncAiClient:
         """Execute an OpenAI-compatible vision chat completion with key rotation and self-healing."""
         if not self.model:
             raise AiClientError(
-                "Model selection is required. Fetch and select a model in Settings.",
+                "Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
                 code="MODEL_SELECTION_REQUIRED",
             )
 

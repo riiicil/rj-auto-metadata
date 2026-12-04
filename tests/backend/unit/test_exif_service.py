@@ -707,3 +707,49 @@ async def test_psd_xmp_profile_magic_check_and_minor_retry(
     assert res.status == ExifStatus.OK
     assert res.profile == "psd_xmp"
     assert len(invoked) == 2
+
+
+@pytest.mark.asyncio
+async def test_format_exif_keywords_preserve_manual_and_missing_tool_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    jpg_path = tmp_path / "editorial.jpg"
+    Image.new("RGB", (64, 64), (120, 80, 40)).save(jpg_path, format="JPEG")
+
+    manual_tags = [
+        "apple",
+        "white background",
+        "copy space",
+        "Nike Air Max",
+        "New York City skyline at dusk",
+        "APPLE",
+    ]
+    meta = ExifMetadata(
+        title="Editorial Street Scene",
+        description="Fresh apple and sneakers on white background.",
+        keywords=manual_tags,
+        keyword_count=50,
+        inject_keywords="",
+        preserve_manual_keywords=True,
+    )
+    args = build_exiftool_args(jpg_path, meta)
+    subjects = [a.split("+=", 1)[1] for a in args if a.startswith("-XMP-dc:Subject+=")]
+    iptc_kws = [a.split("+=", 1)[1] for a in args if a.startswith("-IPTC:Keywords+=")]
+    expected = [
+        "apple",
+        "white background",
+        "copy space",
+        "Nike Air Max",
+        "New York City skyline at dusk",
+    ]
+    assert subjects == expected
+    assert iptc_kws == expected
+
+    # Missing ExifTool diagnostic references Settings -> External CLI Dependencies
+    monkeypatch.setattr(exif_service, "get_tool_path", lambda _name: None)
+    missing_res = await embed_metadata(jpg_path, meta, embedding_enabled=True)
+    assert missing_res.ok is False
+    assert missing_res.status == ExifStatus.EXIFTOOL_NOT_FOUND
+    assert "Settings -> External CLI Dependencies" in (missing_res.error or "")
+    assert "Settings -> Dependencies" not in (missing_res.error or "")

@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from app.core.sanitizer import sanitize_description, sanitize_keywords, sanitize_title
+from app.core.sanitizer import sanitize_description, sanitize_manual_keywords, sanitize_title
 from app.db.models import ItemStatus, Job, JobItem
 from app.services.category_service import resolve_categories
 from app.services.media_prep_service import VECTOR_EXTENSIONS, VIDEO_EXTENSIONS
@@ -719,7 +719,7 @@ def _build_platform_row(
             keep_colon=True,
             ensure_trailing_period=True,
         )
-        as_tags = sanitize_keywords(
+        as_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 49),
             platform="adobestock",
@@ -740,7 +740,7 @@ def _build_platform_row(
         return [clean_filename, as_title, ", ".join(as_tags), as_cat, releases]
 
     if platform == "shutterstock":
-        ss_tags = sanitize_keywords(
+        ss_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 50),
             platform="shutterstock",
@@ -797,7 +797,7 @@ def _build_platform_row(
         ]
 
     if platform == "123rf":
-        rf_tags = sanitize_keywords(
+        rf_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 50),
             platform="123rf",
@@ -815,10 +815,11 @@ def _build_platform_row(
         )
         vz_tags = [
             tag.lower()
-            for tag in sanitize_keywords(
+            for tag in sanitize_manual_keywords(
                 list(item.keywords),
                 target_count=min(max(1, int(max_keywords)), 50),
                 platform="vecteezy",
+                strip_filetype_keywords=True,
             )
         ]
         license_val = _normalize_vecteezy_license(
@@ -827,7 +828,7 @@ def _build_platform_row(
         return [clean_filename, vz_title, desc_200, ", ".join(vz_tags), license_val, ""]
 
     if platform == "depositphotos":
-        dp_tags = sanitize_keywords(
+        dp_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 50),
             platform="depositphotos",
@@ -850,7 +851,7 @@ def _build_platform_row(
             keep_colon=False,
             ensure_trailing_period=False,
         ).rstrip(" .")
-        mc_tags = sanitize_keywords(
+        mc_tags = sanitize_manual_keywords(
             list(item.keywords),
             target_count=min(max(1, int(max_keywords)), 25),
             platform="miricanvas",

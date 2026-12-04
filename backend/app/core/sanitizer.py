@@ -544,6 +544,65 @@ def _clean_single_keyword(
     return tag
 
 
+def _normalize_single_manual_keyword(
+    raw_tag: str,
+    *,
+    strip_filetype_keywords: bool = False,
+) -> str | None:
+    """Normalize whitespace/punctuation for a manual keyword without AI blocklists or word caps."""
+    normalized = unicodedata.normalize("NFC", str(raw_tag or "")).strip()
+    if not normalized:
+        return None
+
+    chars = [ch if (ch.isalnum() or ch.isspace() or ch == "-") else " " for ch in normalized]
+    tag = re.sub(r"\s+", " ", "".join(chars)).strip(" -")
+    if not tag:
+        return None
+
+    if strip_filetype_keywords and any(pat.search(tag) for pat in _FILETYPE_BANNED_PATTERNS):
+        return None
+
+    return tag
+
+
+def sanitize_manual_keywords(
+    raw_keywords: Any,
+    *,
+    target_count: int = 50,
+    platform: str = "default",
+    strip_filetype_keywords: bool = False,
+) -> list[str]:
+    """Normalize explicit user-edited keywords, deduplicate case-insensitively, and clamp count.
+
+    Preserves legitimate stock/Editorial keywords (including brand names, general stock phrases
+    such as ``white background`` or ``copy space``, and multi-word phrases) that AI-output
+    sanitization filters out.
+    """
+    norm_platform = str(platform or "default").strip().lower()
+    platform_cap = PLATFORM_KEYWORD_LIMITS.get(norm_platform, PLATFORM_KEYWORD_LIMITS["default"])
+    effective_limit = min(max(1, int(target_count or 50)), platform_cap)
+
+    seen_lower: set[str] = set()
+    final_tags: list[str] = []
+
+    for raw_item in _split_keyword_candidates(raw_keywords):
+        cleaned = _normalize_single_manual_keyword(
+            raw_item,
+            strip_filetype_keywords=strip_filetype_keywords,
+        )
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        final_tags.append(cleaned)
+        if len(final_tags) >= effective_limit:
+            break
+
+    return final_tags
+
+
 def sanitize_keywords(
     raw_keywords: Any,
     *,

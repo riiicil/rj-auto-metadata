@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-04*  
 *Active Branch: `task/packaging-release`*  
-*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.1` Complete — Source Cleanup & Item-Fatal Circuit Breaker Hardening)*
+*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.2` Complete — Manual Keywords, Verbatim EXIF Re-embed & Navigation Copy)*
 
 ---
 
@@ -14,7 +14,7 @@
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
-- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1` `[COMPLETE]`; `6.2`-`6.10` `[PLANNED]`)
+- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1`-`6.2` `[COMPLETE]`; `6.3`-`6.10` `[PLANNED]`)
 
 ---
 
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`153cea4`) | Integration branch with Phases 0, 1, 2, 3, 4, and 5 merged `--no-ff` |
-| `task/packaging-release` | Active (`6.1` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
+| `task/packaging-release` | Active (`6.1`-`6.2` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Phase 6 (`6.2`-`6.10`)**: Remaining pre-release audit hardening sub-phases (manual keyword fidelity & verbatim EXIF re-embed, Electron upgrade & secret/shutdown hardening, UI bulk EXIF/sort/offline/race fixes, Workspace post-run retry-failed & destructive confirm, format/a11y/WS replay polish, backend scalability optimizations, FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
+- **Phase 6 (`6.3`-`6.10`)**: Remaining pre-release audit hardening sub-phases (Electron upgrade & secret/shutdown hardening, UI bulk EXIF/sort/offline/race fixes, Workspace post-run retry-failed & destructive confirm, format/a11y/WS replay polish, backend scalability optimizations, FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
 
 ---
 
@@ -193,14 +193,19 @@
 - **Post-5.42 About Page Visual Polish (`c8ae680`, merged into `dev` at `153cea4`)**:
   - Fixed `frontend/pages/about.js` and `frontend/styles/pages.css` to use the canonical `.page-shell` / `.rc-settings-pane` / `.rc-settings-section-title` classes, balanced equal-height 2-column `Overview` & `Keyboard Shortcuts` panels, framed logo box, stacked centered `Open Repository` & `Report Issue` hero buttons, removed redundant copy/subtitles so the full page fits cleanly above the fold, moved the rotating donation CTA into `.hud-footer-actions`, and simplified footer copyright to `\u00a9 Riiicil 2026`.
   - Visually verified live Electron render via CDP screenshot, passed `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `172` backend `pytest`), and ran clean packaging rebuild (`.\scripts\build.ps1 -Clean`).
-- **Sub-Phase 6.1 *(this commit)***:
+- **Sub-Phase 6.1 (`11150d6`)**:
   - Hardened opt-in `move_processed_originals` cleanup (`backend/app/services/csv_service.py`, `backend/app/services/queue_service.py`): added per-item CSV export ID tracking (`CsvExportItem.item_id`, `PlatformCsvOutcome.exported_item_ids`, `CsvExportResult.exported_item_ids`) so `_cleanup_verified_originals()` unlinks an original strictly when that item was written to at least one verified on-disk CSV, and suppressed source cleanup completely whenever `runtime.stop_mode == "force"` or `runtime.force_cancel_event.is_set()`.
   - Split `FATAL_AI_ERROR_CODES` (`backend/app/core/errors.py`) into `JOB_FATAL_AI_ERROR_CODES` (`FATAL_AI_ERROR_CODES` alias) vs `ITEM_FATAL_AI_ERROR_CODES` (`MODEL_REFUSAL`, `IMAGE_NOT_FOUND`, `UNSUPPORTED_IMAGE_FORMAT`), wrapped `build_vision_messages()` inside `AiClientError` handling with `is_item_fatal` on `PipelineItemResult` (`backend/app/services/pipeline_service.py`), isolated item-fatal errors from auto-retry and batch-wide circuit breaking in `queue_service.py`, and added `active=True` mid-run rollup preservation (`backend/app/db/models.py`, `queue_service.py`) so single-worker jobs do not prematurely flash terminal statuses between items.
   - Moved `format_mismatch`, `read_only_or_locked`, and `corrupted_container` out of `_EXIF_STATUS_LABELS` into `_EXIF_ERROR_CATEGORY_LABELS`, propagated `exif_error_category` on `PipelineItemResult`, and wired `_humanize_exif_status(exif_status, error_category)`.
   - Added backend unit and integration regression tests (`tests/backend/unit/test_queue_and_pipeline.py`, `tests/backend/integration/test_phase4_api_and_ws.py`) and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `176` backend `pytest`, Ruff & Electron `tsc` clean).
+- **Sub-Phase 6.2 *(this commit)***:
+  - Added `sanitize_manual_keywords()` in `backend/app/core/sanitizer.py` applying Unicode NFC + whitespace/punctuation normalization, case-insensitive deduplication preserving first-seen casing, and platform/50-tag caps without AI trademark/general blocklists or 2-word caps (with optional `strip_filetype_keywords=True` for Vecteezy).
+  - Updated `backend/app/api/jobs.py` (`_mutate_item_fields`, `_re_embed_item_exif`, `bulk_reembed_exif_endpoint`), `backend/app/services/exif_service.py` (`ExifMetadata.preserve_manual_keywords`, `format_exif_keywords`), and `backend/app/services/csv_service.py` so manual edits (`PATCH /api/assets/{id}`, `POST /api/assets/bulk-patch`), single/bulk EXIF re-embed (`inject_keywords=""`, `keyword_count=50`, `preserve_manual_keywords=True`), and CSV exports preserve user-entered stock/Editorial keywords verbatim without global-settings drift.
+  - Updated stale backend user-facing navigation strings across `backend/app/core/ai_client.py`, `backend/app/api/jobs.py`, `backend/app/services/queue_service.py`, `backend/app/api/folders.py`, `backend/app/services/exif_service.py`, and `backend/app/services/media_prep_service.py` to reference `Workspace -> AI Engine` and `Settings -> External CLI Dependencies`.
+  - Added unit and API integration regression tests across `tests/backend/unit/{test_ai_prompt_and_sanitizer,test_exif_service,test_category_and_csv_service}.py` and `tests/backend/integration/test_phase5_studio_api.py`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `180` backend `pytest`, Ruff & Electron `tsc` clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Proceed to **Sub-Phase 6.2** (`fix(metadata): preserve manual keywords and exact EXIF re-embed`) on `task/packaging-release`.
+- Proceed to **Sub-Phase 6.3** (`fix(electron): upgrade runtime, align shutdown, and harden secrets`) on `task/packaging-release`.

@@ -705,7 +705,7 @@ class QueueService:
             return (
                 False,
                 "MODEL_SELECTION_REQUIRED",
-                "Model selection is required. Fetch and select a model in Settings.",
+                "Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
             )
 
         if not config.api_keys and not is_allowed_local_llm_url(resolved_base):

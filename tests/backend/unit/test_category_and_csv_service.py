@@ -627,3 +627,35 @@ def test_mark_job_csvs_dirty_targeted_vs_all_and_empty(tmp_path: Path) -> None:
     state_all = json.loads(job.csv_export_state_json)
     assert state_all["adobe_stock"]["needs_reexport"] is True
     assert state_all["shutterstock"]["needs_reexport"] is True
+
+
+def test_csv_export_preserves_manual_editorial_and_multiword_keywords(tmp_path: Path) -> None:
+    item = CsvExportItem(
+        filename="editorial_product.jpg",
+        title="Fresh Apple and Editorial Sneakers",
+        description="Studio shot on clean white background.",
+        keywords=(
+            "apple",
+            "white background",
+            "copy space",
+            "Nike Air Max",
+            "New York City skyline",
+            "vector",
+        ),
+        adobe_category="7",
+        shutterstock_category="Editorial",
+    )
+    res = export_items_to_csvs(tmp_path, [item])
+    assert res.ok is True
+
+    ss_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["shutterstock"])
+    ss_tags = [t.strip() for t in ss_rows[1][2].split(",")]
+    for expected in ("apple", "white background", "copy space", "Nike Air Max", "New York City skyline"):
+        assert expected in ss_tags
+
+    vz_rows = _read_csv(tmp_path / PLATFORM_FILENAMES["vecteezy"])
+    vz_tags = [t.strip() for t in vz_rows[1][3].split(",")]
+    assert "apple" in vz_tags
+    assert "white background" in vz_tags
+    assert "new york city skyline" in vz_tags
+    assert "vector" not in vz_tags
