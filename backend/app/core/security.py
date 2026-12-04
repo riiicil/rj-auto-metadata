@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextvars
 import copy
@@ -686,4 +687,49 @@ def assert_safe_redirect(
         location,
         allow_local_llm=allow_local_llm,
         resolve_dns=resolve_dns,
+    )
+
+
+async def validate_ai_base_url_async(
+    base_url: str,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str:
+    """Validate an OpenAI-compatible or download URL without blocking the asyncio loop on DNS."""
+    if not resolve_dns:
+        return validate_ai_base_url(
+            base_url,
+            allow_local_llm=allow_local_llm,
+            resolve_dns=False,
+        )
+    return await asyncio.to_thread(
+        validate_ai_base_url,
+        base_url,
+        allow_local_llm=allow_local_llm,
+        resolve_dns=True,
+    )
+
+
+async def assert_safe_redirect_async(
+    response: Any,
+    *,
+    allow_local_llm: bool = True,
+    resolve_dns: bool = False,
+) -> str | None:
+    """Async redirect SSRF check offloading blocking DNS resolution off the event loop."""
+    status = getattr(response, "status_code", 0)
+    if status not in (301, 302, 303, 307, 308):
+        return None
+    if not resolve_dns:
+        return assert_safe_redirect(
+            response,
+            allow_local_llm=allow_local_llm,
+            resolve_dns=False,
+        )
+    return await asyncio.to_thread(
+        assert_safe_redirect,
+        response,
+        allow_local_llm=allow_local_llm,
+        resolve_dns=True,
     )

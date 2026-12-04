@@ -20,7 +20,7 @@ flowchart LR
     Media["MediaPrepService + ThumbnailService (1024px/q82 + .psd, cache/thumbs 560px, resvg-py, Ghostscript -dSAFER, Video Frames)"]
     Meta["ExifService + CategoryService + CsvService (Declarative Profiles, 6 Platforms)"]
     DB["SQLite WAL (%LOCALAPPDATA%/.rjautometadata/metadata.sqlite3 — jobs, job_items, job_logs, settings)"]
-    Tools["On-Demand Tools (%LOCALAPPDATA%/RJ Auto Metadata/tools/ via dependency_service.py)"]
+    Tools["On-Demand Tools (%LOCALAPPDATA%/.rjautometadata/tools/ via dependency_service.py)"]
     Logs["Date-Foldered Logs (logs/YYYY-MM-DD/ with secret redaction)"]
   end
 

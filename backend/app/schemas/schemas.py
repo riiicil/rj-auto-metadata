@@ -83,6 +83,7 @@ class AppSettingsSchema(BaseModel):
     embedding: Literal["Enable", "Disable"] = "Enable"
     embed_png_xmp: bool = False
     move_processed_originals: bool = False
+    skip_move_originals_confirm: bool = False
     country_123rf: str = Field(default="ID", max_length=10)
     auto_export_csv: bool = True
     csv_export_platforms: list[str] = Field(
@@ -218,6 +219,23 @@ class SettingsSaveResponse(BaseModel):
     saved_keys: list[str] = Field(default_factory=list)
     dropped_keys: list[str] = Field(default_factory=list)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class SettingsResetResponse(BaseModel):
+    """Response payload for POST /api/settings/reset."""
+
+    status: str = "ok"
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class FactoryResetResponse(BaseModel):
+    """Response payload for POST /api/system/factory-reset."""
+
+    status: str = "ok"
+    settings: dict[str, Any] = Field(default_factory=dict)
+    dependencies: dict[str, Any] = Field(default_factory=dict)
+    downloads: dict[str, Any] = Field(default_factory=dict)
+    wiped_dirs: list[str] = Field(default_factory=list)
 
 
 class RevealKeysRequest(BaseModel):

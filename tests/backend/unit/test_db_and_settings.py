@@ -630,3 +630,154 @@ def test_removed_legacy_providers_normalize_gracefully_and_key_lengths_are_read_
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+def test_subphase67_settings_reset_factory_reset_and_tools_path_consolidation(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import sys
+
+    from app.core.config import (
+        get_legacy_windows_tools_dir,
+        get_settings,
+        migrate_legacy_tools_dir,
+        reset_settings_cache,
+    )
+    from app.services import dependency_service
+    from app.services.queue_service import reset_queue_service
+
+    # 1. Consolidated tools_dir resolves to app_data_dir/tools and honors RJ_TOOLS_DIR + legacy migration
+    local_root = tmp_path / "localappdata_root"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_root))
+    monkeypatch.delenv("RJ_APP_DATA_DIR", raising=False)
+    monkeypatch.delenv("RJ_TOOLS_DIR", raising=False)
+    reset_settings_cache()
+    if sys.platform == "win32":
+        assert get_settings().tools_dir == local_root / ".rjautometadata" / "tools"
+        legacy_dir = get_legacy_windows_tools_dir()
+        assert legacy_dir == local_root / "RJ Auto Metadata" / "tools"
+        assert legacy_dir is not None
+        (legacy_dir / "exiftool").mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "exiftool" / "exiftool.exe").write_bytes(b"legacy-exif")
+        assert migrate_legacy_tools_dir() is True
+        assert (get_settings().tools_dir / "exiftool" / "exiftool.exe").is_file()
+        assert not legacy_dir.exists()
+
+    custom_tools = tmp_path / "custom_tools_override"
+    monkeypatch.setenv("RJ_TOOLS_DIR", str(custom_tools))
+    reset_settings_cache()
+    assert get_settings().tools_dir == custom_tools
+
+    # 2. skip_move_originals_confirm persistence + POST /api/settings/reset + POST /api/system/factory-reset
+    try:
+        data_root = _isolated_db_env(monkeypatch, tmp_path)
+        tools_dir = data_root / "tools"
+        monkeypatch.setenv("RJ_TOOLS_DIR", str(tools_dir))
+        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "subphase67-reset-master-key")
+        reset_settings_cache()
+        tools_dir.mkdir(parents=True, exist_ok=True)
+        (tools_dir / "exiftool").mkdir(parents=True, exist_ok=True)
+        (tools_dir / "exiftool" / "exiftool.exe").write_bytes(b"dummy-exif")
+
+        # Sentinel files outside wiped dirs (safe_storage.bin + user output file) must remain intact
+        safe_bin = data_root / "safe_storage.bin"
+        safe_bin.write_bytes(b"sealed-key-sentinel")
+        user_out_dir = tmp_path / "user_output"
+        user_out_dir.mkdir(parents=True, exist_ok=True)
+        user_asset = user_out_dir / "keep_me.jpg"
+        user_asset.write_bytes(b"keep-user-media")
+
+        # Cache & temp & logs sentinels inside AppData
+        (data_root / "cache" / "thumbs").mkdir(parents=True, exist_ok=True)
+        (data_root / "cache" / "thumbs" / "abc.jpg").write_bytes(b"thumb")
+        (data_root / "temp" / "old_run").mkdir(parents=True, exist_ok=True)
+        (data_root / "temp" / "old_run" / "scratch.jpg").write_bytes(b"tmp")
+
+        assert client.get("/api/settings").json()["skip_move_originals_confirm"] is False
+        save_resp = client.put(
+            "/api/settings",
+            json={
+                "provider": "OpenAI",
+                "model": "gpt-5-mini",
+                "api_keys_by_provider": {"OpenAI": ["sk-reset-me-123456"]},
+                "move_processed_originals": True,
+                "skip_move_originals_confirm": True,
+                "vision_max_edge_px": 1536,
+            },
+        )
+        assert save_resp.status_code == 200
+        assert save_resp.json()["settings"]["skip_move_originals_confirm"] is True
+
+        # Seed a job so reset-settings preserves history while factory-reset wipes it
+        with Session(get_engine()) as session:
+            job = Job(
+                job_uid="reset-check-job",
+                label="keep-during-settings-reset",
+                status=JobStatus.COMPLETED,
+                total_items=1,
+                completed_items=1,
+            )
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            assert job.id is not None
+            saved_job_id = job.id
+
+            # Active DB job blocks both /api/settings/reset and /api/system/factory-reset with 409
+            job.status = JobStatus.RUNNING
+            session.add(job)
+            session.commit()
+
+        assert client.post("/api/settings/reset").status_code == 409
+        assert client.post("/api/system/factory-reset").status_code == 409
+
+        with Session(get_engine()) as session:
+            rec = session.get(Job, saved_job_id)
+            assert rec is not None
+            rec.status = JobStatus.COMPLETED
+            session.add(rec)
+            session.commit()
+
+        # Reset Settings restores defaults & clears keys, while keeping jobs & tools intact
+        reset_resp = client.post("/api/settings/reset")
+        assert reset_resp.status_code == 200
+        reset_data = reset_resp.json()["settings"]
+        assert reset_data["provider"] == "Gemini"
+        assert reset_data["model"] == ""
+        assert reset_data["api_keys_by_provider"] == {}
+        assert reset_data["move_processed_originals"] is False
+        assert reset_data["skip_move_originals_confirm"] is False
+        assert reset_data["vision_max_edge_px"] == 1024
+        with Session(get_engine()) as session:
+            assert session.get(Job, saved_job_id) is not None
+        assert (tools_dir / "exiftool" / "exiftool.exe").is_file()
+
+        # Active download blocks factory-reset with 409
+        monkeypatch.setattr(dependency_service, "_DOWNLOAD_STATUS", {"ffmpeg": {"status": "downloading"}})
+        # system.py imported is_download_active, which checks dependency_service._DOWNLOAD_STATUS
+        assert client.post("/api/system/factory-reset").status_code == 409
+        dependency_service.reset_download_state()
+
+        # Factory Reset wipes SQLite, cache, temp, logs, and AppData tools cleanly while preserving safe_storage.bin & user files
+        factory_resp = client.post("/api/system/factory-reset")
+        assert factory_resp.status_code == 200
+        f_body = factory_resp.json()
+        assert f_body["status"] == "ok"
+        assert f_body["settings"]["provider"] == "Gemini"
+        assert f_body["settings"]["skip_move_originals_confirm"] is False
+
+        with Session(get_engine()) as session:
+            assert session.exec(select(Job)).all() == []
+            assert session.exec(select(AppSetting)).all() == []
+
+        assert not (data_root / "cache" / "thumbs" / "abc.jpg").exists()
+        assert not (data_root / "temp" / "old_run").exists()
+        assert not (tools_dir / "exiftool" / "exiftool.exe").exists()
+        assert safe_bin.is_file()
+        assert user_asset.is_file()
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

@@ -117,8 +117,29 @@ def get_download_lock() -> threading.Lock:
     return _DOWNLOAD_LOCK
 
 
+def is_download_active() -> bool:
+    """Return True when a runtime tool download/installation is actively in progress."""
+    if _DOWNLOAD_LOCK.locked():
+        return True
+    active_states = {
+        "connecting",
+        "starting",
+        "pending",
+        "downloading",
+        "extracting",
+        "installing",
+        "verifying",
+        "running",
+    }
+    with _STATUS_LOCK:
+        return any(
+            str(entry.get("status") or "").strip().lower() in active_states
+            for entry in _DOWNLOAD_STATUS.values()
+        )
+
+
 def get_tools_root() -> Path:
-    """Return `%LOCALAPPDATA%/RJ Auto Metadata/tools` (or `RJ_TOOLS_DIR`)."""
+    """Return `%LOCALAPPDATA%/.rjautometadata/tools` (or `RJ_TOOLS_DIR`)."""
     return get_settings().tools_dir
 
 

@@ -6,9 +6,11 @@ so environment variable overrides in tests and Electron launches always apply cl
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -102,10 +104,56 @@ class Settings(BaseSettings):
         override = (os.environ.get("RJ_TOOLS_DIR") or "").strip()
         if override:
             return Path(override)
-        if sys.platform == "win32":
-            base = (os.environ.get("LOCALAPPDATA") or "").strip() or str(Path.home())
-            return Path(base) / "RJ Auto Metadata" / "tools"
         return self.app_data_dir / "tools"
+
+
+def get_legacy_windows_tools_dir() -> Path | None:
+    """Return the pre-consolidation Windows tools directory when RJ_TOOLS_DIR is unset."""
+    if sys.platform != "win32":
+        return None
+    if (os.environ.get("RJ_TOOLS_DIR") or "").strip():
+        return None
+    base = (os.environ.get("LOCALAPPDATA") or "").strip() or str(Path.home())
+    return Path(base) / "RJ Auto Metadata" / "tools"
+
+
+def migrate_legacy_tools_dir() -> bool:
+    """Migrate tools from legacy %LOCALAPPDATA%/RJ Auto Metadata/tools/ into app_data_dir/tools/."""
+    legacy_dir = get_legacy_windows_tools_dir()
+    if legacy_dir is None or not legacy_dir.is_dir():
+        return False
+
+    target_dir = get_settings().tools_dir
+    try:
+        if legacy_dir.resolve() == target_dir.resolve():
+            return False
+    except OSError:
+        return False
+
+    tool_names = ("exiftool", "ghostscript", "ffmpeg")
+    if any((target_dir / name).exists() for name in tool_names):
+        return False
+
+    moved_any = False
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for name in tool_names:
+        src = legacy_dir / name
+        dst = target_dir / name
+        if src.exists() and not dst.exists():
+            try:
+                shutil.move(str(src), str(dst))
+                moved_any = True
+            except OSError:
+                continue
+
+    with contextlib.suppress(OSError):
+        if legacy_dir.is_dir() and not any(legacy_dir.iterdir()):
+            legacy_dir.rmdir()
+            parent = legacy_dir.parent
+            if parent.name == "RJ Auto Metadata" and parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+
+    return moved_any
 
 
 settings = Settings()

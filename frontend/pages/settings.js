@@ -1,5 +1,6 @@
 import { renderIcon } from '../components/icons.js';
 import { escapeHtml, mountStepper } from '../components/custom_controls.js';
+import { openConfirmDialog } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
 import { NUMERIC_BOUNDS } from '../services/validators.js';
 
@@ -52,6 +53,7 @@ export function mountSettingsPage(container, ctx) {
   let disposed = false;
   let pollTimer = null;
   let pendingToolId = null;
+  let resetBusy = false;
 
   container.innerHTML = `
     <div class="page-shell">
@@ -88,7 +90,7 @@ export function mountSettingsPage(container, ctx) {
             <div class="rc-settings-section-head">
               <div>
                 <div class="rc-settings-section-title">External CLI Dependencies</div>
-                <div class="rc-settings-section-desc">On-demand local tools installed into %LOCALAPPDATA%\\RJ Auto Metadata\\tools\\</div>
+                <div class="rc-settings-section-desc">On-demand local tools installed into %LOCALAPPDATA%\\.rjautometadata\\tools\\</div>
               </div>
               <button type="button" class="btn btn--sm" id="setRefreshDepsBtn">
                 ${renderIcon('refresh')}<span>Refresh Status</span>
@@ -121,8 +123,8 @@ export function mountSettingsPage(container, ctx) {
           <section class="rc-settings-section">
             <div class="rc-settings-section-head">
               <div>
-                <div class="rc-settings-section-title">App Data &amp; Diagnostic Logs</div>
-                <div class="rc-settings-section-desc">Open the rotating diagnostic log directory in Explorer (%LOCALAPPDATA%\\.rjautometadata\\logs)</div>
+                <div class="rc-settings-section-title">Maintenance &amp; Reset</div>
+                <div class="rc-settings-section-desc">Open diagnostic logs, restore default settings, or wipe all local app data</div>
               </div>
             </div>
 
@@ -130,11 +132,35 @@ export function mountSettingsPage(container, ctx) {
               <div class="rc-settings-row">
                 <div class="rc-settings-row-info">
                   <span class="rc-settings-row-label">Diagnostic Logs Directory</span>
-                  <span class="rc-settings-row-desc">Inspect local session logs and backend diagnostics</span>
+                  <span class="rc-settings-row-desc">Inspect local session logs and backend diagnostics (%LOCALAPPDATA%\\.rjautometadata\\logs)</span>
                 </div>
                 <div class="rc-settings-row-control">
                   <button type="button" class="btn btn--sm" id="setOpenLogsBtn">
                     ${renderIcon('folderOpen')}<span>Open Logs Folder</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="rc-settings-row">
+                <div class="rc-settings-row-info">
+                  <span class="rc-settings-row-label">Reset Settings</span>
+                  <span class="rc-settings-row-desc">Restore AI providers, API keys, Workspace parameters, and Vision defaults back to factory values</span>
+                </div>
+                <div class="rc-settings-row-control">
+                  <button type="button" class="btn btn--sm" id="setResetSettingsBtn">
+                    ${renderIcon('rotateCcw')}<span>Reset Settings</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="rc-settings-row">
+                <div class="rc-settings-row-info">
+                  <span class="rc-settings-row-label">Factory Reset</span>
+                  <span class="rc-settings-row-desc">Wipe all persisted jobs, results, logs, settings, caches, and AppData tools (keeps source media and output folders)</span>
+                </div>
+                <div class="rc-settings-row-control">
+                  <button type="button" class="btn btn--sm btn--danger" id="setFactoryResetBtn">
+                    ${renderIcon('trash')}<span>Factory Reset</span>
                   </button>
                 </div>
               </div>
@@ -446,6 +472,115 @@ export function mountSettingsPage(container, ctx) {
         showToast(err?.detail || err?.message || 'Failed to open logs folder', 'error');
       }
     }
+  });
+
+  container.querySelector('#setResetSettingsBtn')?.addEventListener('click', () => {
+    if (disposed || resetBusy) {
+      return;
+    }
+    openConfirmDialog({
+      title: 'Reset All Settings?',
+      message:
+        'All saved AI provider keys, Workspace Inspector parameters, prompt bounds, and Vision Media Prep defaults will be restored to default values. Job history, results, and AppData tools are preserved.',
+      tone: 'warning',
+      iconName: 'rotateCcw',
+      confirmLabel: 'Reset Settings',
+      confirmVariant: 'warning',
+      cancelLabel: 'Cancel',
+      onConfirm: async () => {
+        resetBusy = true;
+        try {
+          await autosave?.cancel?.();
+          const res = await api.resetSettings();
+          store.resetUiPreferences?.();
+          if (res?.settings) {
+            store.setSettings(res.settings);
+          }
+          if (!disposed && typeof api.getProviders === 'function') {
+            const provRes = await api.getProviders().catch(() => null);
+            if (!disposed && Array.isArray(provRes?.providers)) {
+              store.patch({ providers: provRes.providers });
+            }
+          }
+          if (!disposed) {
+            showToast('Settings restored to defaults', 'success');
+          }
+        } catch (err) {
+          if (!disposed) {
+            showToast(err?.detail || err?.message || 'Failed to reset settings', 'error');
+          }
+          throw err;
+        } finally {
+          resetBusy = false;
+        }
+      }
+    });
+  });
+
+  container.querySelector('#setFactoryResetBtn')?.addEventListener('click', () => {
+    if (disposed || resetBusy) {
+      return;
+    }
+    openConfirmDialog({
+      title: 'Factory Reset All App Data?',
+      message:
+        'This permanently deletes all job history, generated metadata, diagnostic logs, saved settings, API keys, thumbnail caches, and AppData-installed CLI tools. Your original media files, output folders, and system PATH binaries remain untouched.',
+      detailsHtml: `
+        <div class="rc-inline-note rc-inline-note--warning">
+          ${renderIcon('alertTriangle')}
+          <span>This action cannot be undone.</span>
+        </div>
+      `,
+      tone: 'danger',
+      iconName: 'alertTriangle',
+      confirmLabel: 'Wipe All App Data',
+      confirmVariant: 'danger',
+      cancelLabel: 'Cancel',
+      onConfirm: async () => {
+        resetBusy = true;
+        try {
+          await autosave?.cancel?.();
+          const res = await api.factoryReset();
+          ctx.thumbnailLoader?.clear?.();
+          store.resetAllState?.(res?.settings);
+          if (!disposed) {
+            const resetPatch = {};
+            if (res?.dependencies && typeof res.dependencies === 'object') {
+              resetPatch.dependencies = res.dependencies;
+            }
+            if (res?.downloads && typeof res.downloads === 'object') {
+              resetPatch.downloadStatus = res.downloads;
+            }
+            if (Object.keys(resetPatch).length > 0) {
+              store.patch(resetPatch);
+            }
+            if (typeof ctx.refreshAll === 'function') {
+              await ctx.refreshAll().catch(() => {});
+            } else {
+              const [provRes] = await Promise.all([
+                typeof api.getProviders === 'function'
+                  ? api.getProviders().catch(() => null)
+                  : Promise.resolve(null),
+                pollDownloadProgress()
+              ]);
+              if (!disposed && Array.isArray(provRes?.providers)) {
+                store.patch({ providers: provRes.providers });
+              }
+            }
+            if (!disposed) {
+              showToast('Factory reset complete', 'success');
+            }
+          }
+        } catch (err) {
+          if (!disposed) {
+            showToast(err?.detail || err?.message || 'Failed to factory reset app data', 'error');
+          }
+          throw err;
+        } finally {
+          resetBusy = false;
+        }
+      }
+    });
   });
 
   function renderAll(state) {

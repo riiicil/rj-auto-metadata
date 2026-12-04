@@ -527,6 +527,7 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(job_items)").fetchall()
             }
         assert "platform_meta_json" in item_cols
+        assert "size_bytes" in item_cols
     finally:
         reset_engine()
         reset_settings_cache()
@@ -611,8 +612,19 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 assert db_item is not None
                 saved_out = db_item.output_path
                 saved_src = db_item.source_path
+                saved_size = db_item.size_bytes
                 db_item.output_path = str(tmp_path / "missing_out.svg")
                 db_item.source_path = str(tmp_path / "missing_src.svg")
+                session.add(db_item)
+                session.commit()
+            # Persisted size_bytes avoids disk stat() even if source/output moved; legacy size_bytes=0 falls back to 0 when missing
+            persisted_get = tc.get(f"/api/assets/{third_item['id']}")
+            assert persisted_get.status_code == 200
+            assert persisted_get.json()["size_bytes"] == saved_size
+            with Session(get_engine()) as session:
+                db_item = session.get(JobItem, third_item["id"])
+                assert db_item is not None
+                db_item.size_bytes = 0
                 session.add(db_item)
                 session.commit()
             missing_get = tc.get(f"/api/assets/{third_item['id']}")
@@ -623,6 +635,7 @@ def test_job_item_size_bytes_platform_meta_migration_and_asset_delete_api(
                 assert db_item is not None
                 db_item.output_path = saved_out
                 db_item.source_path = saved_src
+                db_item.size_bytes = saved_size
                 session.add(db_item)
                 session.commit()
 

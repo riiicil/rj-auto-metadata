@@ -1838,6 +1838,16 @@
     line-height: 1.5;
   }
 
+  .dialog-dont-show-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
   .completion-stat-pills {
     display: flex;
     flex-wrap: wrap;

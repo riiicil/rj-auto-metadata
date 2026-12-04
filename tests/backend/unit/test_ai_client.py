@@ -863,3 +863,71 @@ async def test_multi_key_dead_key_failover_expanded_http_errors_and_non_ascii_ke
     assert len(probe_res) == 1
     assert probe_res[0]["valid"] is False
     assert probe_res[0]["status_code"] == "API_KEY_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_subphase67_pooled_client_reuse_and_async_dns_offload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import threading
+
+    from app.core.ai_client import _send_with_safe_redirects
+    from app.core.security import validate_ai_base_url_async
+
+    # 1. AsyncAiClient context manager reuses one pooled httpx.AsyncClient across multiple completions
+    calls = 0
+
+    def pool_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=_chat_ok_response('{"title":"ok"}'), request=request)
+
+    client = AsyncAiClient(
+        provider="OpenAI",
+        model="gpt-5-mini",
+        api_keys=["sk-pool-key"],
+        transport=httpx.MockTransport(pool_handler),
+    )
+    async with client:
+        pooled_ref = client._pooled_client
+        assert pooled_ref is not None
+        assert pooled_ref.is_closed is False
+        for _ in range(3):
+            res = await client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+            assert res["raw_content"] == '{"title":"ok"}'
+            assert client._pooled_client is pooled_ref
+
+    assert calls == 3
+    assert client._pooled_client is None
+    assert pooled_ref.is_closed is True
+
+    # 2. Async DNS SSRF validation offloads socket.getaddrinfo off the event loop thread
+    loop_thread_id = threading.get_ident()
+    dns_thread_ids: list[int] = []
+
+    def fake_public_getaddrinfo(host, port, type=0):
+        dns_thread_ids.append(threading.get_ident())
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_public_getaddrinfo)
+    validated = await validate_ai_base_url_async("https://api.example.com/v1", resolve_dns=True)
+    assert validated == "https://api.example.com/v1"
+    assert len(dns_thread_ids) == 1
+    assert dns_thread_ids[0] != loop_thread_id
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"ok": True}, request=req)
+        )
+    ) as mock_http:
+        resp = await _send_with_safe_redirects(
+            mock_http,
+            "GET",
+            "https://api.example.com/v1/models",
+            headers={},
+            resolve_dns=True,
+        )
+        assert resp.status_code == 200
+    assert len(dns_thread_ids) == 2
+    assert dns_thread_ids[1] != loop_thread_id

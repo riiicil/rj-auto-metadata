@@ -332,6 +332,22 @@ test('electron bridge shutdown budget waits cleanly before taskkill fallback and
     assert.deepEqual(mainMod.getSafeStorageStatus(), rotated.status);
     const backups = fs.readdirSync(tempRoot).filter((f) => f.startsWith('safe_storage.bin.bak.'));
     assert.equal(backups.length, 1);
+
+    // Sub-Phase 6.7: getToolsDir consolidates under getAppDataRoot()/tools and honors RJ_TOOLS_DIR
+    const prevToolsDir = process.env.RJ_TOOLS_DIR;
+    try {
+      delete process.env.RJ_TOOLS_DIR;
+      assert.equal(mainMod.getToolsDir(), path.join(mainMod.getAppDataRoot(), 'tools'));
+      const customTools = path.join(tempRoot, 'custom-tools-override');
+      process.env.RJ_TOOLS_DIR = customTools;
+      assert.equal(mainMod.getToolsDir(), path.resolve(customTools));
+    } finally {
+      if (prevToolsDir === undefined) {
+        delete process.env.RJ_TOOLS_DIR;
+      } else {
+        process.env.RJ_TOOLS_DIR = prevToolsDir;
+      }
+    }
   } finally {
     if (prevAppDataDir === undefined) {
       delete process.env.RJ_APP_DATA_DIR;

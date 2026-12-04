@@ -146,6 +146,26 @@ export class SettingsAutosave {
     return run;
   }
 
+  async cancel() {
+    this._clearSavedResetTimer();
+    if (this._timer !== null) {
+      clearTimeout(this._timer);
+      this._timer = null;
+    }
+    this._pendingPatch = {};
+    this._needsProviderRefresh = false;
+    this._resolveWaiters(null);
+    if (this._inFlight) {
+      try {
+        await this._inFlight;
+      } catch {
+        // Ignore errors from in-flight save interrupted by reset
+      }
+    }
+    this._clearSavedResetTimer();
+    this._store.patch({ autosaveStatus: 'idle', autosaveError: '' });
+  }
+
   dispose() {
     this._clearSavedResetTimer();
     if (this._timer !== null) {

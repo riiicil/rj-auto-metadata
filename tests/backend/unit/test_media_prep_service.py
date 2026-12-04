@@ -532,7 +532,10 @@ async def test_media_prep_semaphores_ffmpeg_threads_and_one_pass_video_thumbs(
     assert thumb_cmd[thumb_cmd.index("-threads") + 1] == "2"
     assert thumb_cmd[thumb_cmd.index("-ss") + 1] == "0.500"
     assert thumb_cmd[thumb_cmd.index("-frames:v") + 1] == "1"
-    assert thumb_cmd[thumb_cmd.index("-vf") + 1] == "scale=320:-2"
+    assert (
+        thumb_cmd[thumb_cmd.index("-vf") + 1]
+        == "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease"
+    )
 
     from app.core.config import reset_settings_cache
 
@@ -779,4 +782,56 @@ async def test_addendum10_psd_composite_prep_thumbnail_and_no_composite_error(
         assert exc_psd.value.code == "PSD_PREP_FAILED"
         assert "maximize compatibility" in str(exc_psd.value).lower()
     finally:
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase67_thumbnail_bounding_box_and_throttled_offloaded_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    from app.core.config import reset_settings_cache
+    from app.services import thumbnail_service
+    from app.services.thumbnail_service import (
+        build_ffmpeg_thumbnail_args,
+        get_or_create_thumbnail,
+        reset_thumbnail_eviction_state,
+    )
+
+    cmd = build_ffmpeg_thumbnail_args(
+        "C:/tools/ffmpeg.exe",
+        tmp_path / "portrait_9_16.mp4",
+        tmp_path / "thumb.jpg",
+        560,
+    )
+    assert (
+        cmd[cmd.index("-vf") + 1]
+        == "scale='min(560,iw)':'min(560,ih)':force_original_aspect_ratio=decrease"
+    )
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "thumb_throttle_data"))
+    reset_settings_cache()
+    reset_thumbnail_eviction_state()
+    try:
+        evict_threads: list[int] = []
+        loop_thread = threading.get_ident()
+
+        def fake_evict(cache_dir=None, **_kwargs) -> int:
+            evict_threads.append(threading.get_ident())
+            return 0
+
+        monkeypatch.setattr(thumbnail_service, "evict_thumbnail_cache_if_needed", fake_evict)
+
+        for idx in range(3):
+            img_path = tmp_path / f"src_{idx}.png"
+            _write_solid_png(img_path, size=(120 + idx * 10, 120))
+            await get_or_create_thumbnail(img_path, max_size=560)
+
+        # Only the first write triggers eviction (initial timestamp 0.0); subsequent writes are throttled.
+        assert len(evict_threads) == 1
+        assert evict_threads[0] != loop_thread
+    finally:
+        reset_thumbnail_eviction_state()
         reset_settings_cache()

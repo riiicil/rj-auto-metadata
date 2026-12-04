@@ -1074,6 +1074,18 @@ export function mountWorkspacePage(container, ctx) {
           void persistSettingPatch({ move_processed_originals: false });
           return;
         }
+        const skipConfirm = Boolean(
+          draft.skip_move_originals_confirm ?? store.getState().settings?.skip_move_originals_confirm
+        );
+        if (skipConfirm) {
+          switches.move_processed_originals.setChecked(true, true);
+          draft.move_processed_originals = true;
+          if (moveWarnEl) {
+            moveWarnEl.hidden = false;
+          }
+          void persistSettingPatch({ move_processed_originals: true });
+          return;
+        }
         switches.move_processed_originals.setChecked(false, true);
         const handle = openConfirmDialog({
           title: 'Enable Destructive Source Cleanup?',
@@ -1085,12 +1097,13 @@ export function mountWorkspacePage(container, ctx) {
               <span>This setting persists across sessions and removes only files verified in at least one exported CSV.</span>
             </div>
           `,
+          dontShowAgainLabel: "Don't show this dialog again",
           tone: 'danger',
           iconName: 'alertTriangle',
           confirmLabel: 'Enable Deletion',
           confirmVariant: 'danger',
           cancelLabel: 'Keep Originals',
-          onConfirm: () => {
+          onConfirm: (dontShowAgain) => {
             if (disposed) {
               return;
             }
@@ -1099,7 +1112,12 @@ export function mountWorkspacePage(container, ctx) {
             if (moveWarnEl) {
               moveWarnEl.hidden = false;
             }
-            void persistSettingPatch({ move_processed_originals: true });
+            const patchPayload = { move_processed_originals: true };
+            if (dontShowAgain) {
+              draft.skip_move_originals_confirm = true;
+              patchPayload.skip_move_originals_confirm = true;
+            }
+            void persistSettingPatch(patchPayload);
           }
         });
         if (!handle) {
@@ -2477,6 +2495,12 @@ export function mountWorkspacePage(container, ctx) {
     actionLabel = 'Start & Delete Originals',
     itemCount = 0
   } = {}) {
+    const skipConfirm = Boolean(
+      draft.skip_move_originals_confirm ?? store.getState().settings?.skip_move_originals_confirm
+    );
+    if (skipConfirm) {
+      return Promise.resolve(true);
+    }
     const countLabel =
       itemCount > 0 ? `${itemCount} file(s)` : 'verified exported files in this batch';
     return new Promise((resolve) => {
@@ -2497,12 +2521,19 @@ export function mountWorkspacePage(container, ctx) {
             <span>You can turn this off under Pipeline &amp; Concurrency. Source deletion is skipped if Force Stop is triggered.</span>
           </div>
         `,
+        dontShowAgainLabel: "Don't show this dialog again",
         tone: 'danger',
         iconName: 'alertTriangle',
         confirmLabel: actionLabel,
         confirmVariant: 'danger',
         cancelLabel: 'Cancel',
-        onConfirm: () => finish(true),
+        onConfirm: (dontShowAgain) => {
+          if (dontShowAgain && !disposed) {
+            draft.skip_move_originals_confirm = true;
+            void persistSettingPatch({ skip_move_originals_confirm: true });
+          }
+          finish(true);
+        },
         onCancel: () => finish(false)
       });
       if (!handle) {

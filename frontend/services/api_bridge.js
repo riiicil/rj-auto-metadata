@@ -151,6 +151,10 @@ export class ApiBridge {
     return this.request('POST', '/api/system/open-logs');
   }
 
+  factoryReset() {
+    return this.request('POST', '/api/system/factory-reset');
+  }
+
   getLogs(params = {}) {
     return this.request('GET', '/api/logs', { query: params });
   }
@@ -165,6 +169,10 @@ export class ApiBridge {
 
   saveSettings(settings) {
     return this.request('PUT', '/api/settings', { body: settings });
+  }
+
+  resetSettings() {
+    return this.request('POST', '/api/settings/reset');
   }
 
   revealProviderKeys(provider) {

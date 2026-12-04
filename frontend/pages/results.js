@@ -311,6 +311,8 @@ export function mountResultsPage(container, ctx) {
         </div>
       </div>
 
+      <div class="rc-inline-note rc-inline-note--warning res-truncation-notice" id="resTruncationNotice" hidden></div>
+
       <div class="page-scroll" id="resGalleryViewHost" style="padding:0;"></div>
 
       <div class="results-csv-layout" id="resCsvViewHost" hidden>
@@ -1726,6 +1728,17 @@ export function mountResultsPage(container, ctx) {
         dirtyCount > 0
           ? `<span class="badge badge--amber tabular-nums">${dirtyCount} Needs Re-export</span>`
           : '';
+    }
+
+    const truncationEl = container.querySelector('#resTruncationNotice');
+    if (truncationEl) {
+      const loadedCount = (state.results?.items || []).length;
+      const totalCount = Number(state.results?.total ?? loadedCount);
+      const truncated = Boolean(job) && totalCount > loadedCount;
+      truncationEl.hidden = !truncated;
+      truncationEl.innerHTML = truncated
+        ? `${renderIcon('alertTriangle')}<span>Showing first ${loadedCount.toLocaleString('en-US')} of ${totalCount.toLocaleString('en-US')} items in this job. Use search or filters to narrow results; CSV export includes all completed items.</span>`
+        : '';
     }
 
     const summaryEl = container.querySelector('#resFooterSummary');

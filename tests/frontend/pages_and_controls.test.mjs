@@ -1041,7 +1041,7 @@ test('mountSettingsPage renders single consolidated page without tabs or migrati
     assert.deepEqual(sectionTitles, [
       'Vision Media Prep & Global Defaults',
       'External CLI Dependencies',
-      'App Data & Diagnostic Logs'
+      'Maintenance & Reset'
     ]);
 
     const stepperIncBtn = doc.querySelectorAll('#setMaxEdgeHost .stepper-btn')[1];
@@ -5471,6 +5471,229 @@ test('Sub-Phase 6.6: IPC path-open failures show warning toasts, CSV inputs/acco
     } finally {
       unmountRes();
       ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.7: Results truncation notice, destructive confirm Dont-show-again, and Settings Maintenance & Reset flows', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    // 1. Results truncation notice displays when total > items.length and hides otherwise
+    const resItems = [
+      { id: 1, job_id: 90, filename: 'a.jpg', extension: '.jpg', media_type: 'image', status: 'completed', title: 'Alpha', keywords: ['sky'] },
+      { id: 2, job_id: 90, filename: 'b.jpg', extension: '.jpg', media_type: 'image', status: 'completed', title: 'Beta', keywords: ['tree'] }
+    ];
+    let currentTotal = 5120;
+    const resCtx = createMockCtx(dom, {
+      api: {
+        async listJobs() {
+          return { jobs: [{ id: 90, job_uid: 'uid-90', status: 'completed', output_dir: 'C:\\Out', total_items: currentTotal, completed_items: currentTotal }] };
+        },
+        async listJobItems() {
+          return { items: resItems, total: currentTotal };
+        },
+        async getJobExports() {
+          return { files: [] };
+        }
+      }
+    });
+    resCtx.store.patch({ jobs: [{ id: 90, job_uid: 'uid-90', status: 'completed', output_dir: 'C:\\Out', total_items: currentTotal }] });
+    resCtx.store.patchResults({ selectedJobId: 90, activeTab: 'gallery' });
+
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), resCtx);
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      const notice = doc.getElementById('resTruncationNotice');
+      assert.equal(notice.hidden, false);
+      assert.ok(notice.textContent.includes('2') && notice.textContent.includes('5,120'));
+
+      currentTotal = 2;
+      resCtx.store.patchResults({ total: 2 });
+      assert.equal(notice.hidden, true);
+    } finally {
+      unmountRes();
+      resCtx.autosave.dispose();
+    }
+
+    // 2. Destructive confirm "Don't show this dialog again" checkbox & persistence
+    const wsStartPayloads = [];
+    const wsCtx = createMockCtx(dom, {
+      api: {
+        async inspectSources() {
+          return {
+            files: [{ path: 'C:\\In\\shot.jpg', filename: 'shot.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1234 }],
+            inventory: { total_files: 1 },
+            errors: [],
+            warnings: []
+          };
+        },
+        async createJob(body) {
+          wsStartPayloads.push(body);
+          return {
+            job: { id: 91, job_uid: 'uid-91', status: 'pending', output_dir: 'C:\\Out', total_items: 1 },
+            items: [{ id: 911, job_id: 91, filename: 'shot.jpg', source_path: 'C:\\In\\shot.jpg', status: 'pending' }]
+          };
+        }
+      }
+    });
+    wsCtx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Gemini',
+      model: 'gemini-vision',
+      api_keys_by_provider: { Gemini: ['AIzaTestKey1234567890'] },
+      move_processed_originals: false,
+      skip_move_originals_confirm: false
+    });
+    wsCtx.store.patchWorkspace({
+      sourcePaths: ['C:\\In\\shot.jpg'],
+      stagedFiles: [{ path: 'C:\\In\\shot.jpg', filename: 'shot.jpg', extension: '.jpg', media_type: 'image', size_bytes: 1234, status: 'ready' }]
+    });
+
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), wsCtx);
+    try {
+      const moveSwitch = doc.getElementById('wsMoveOriginalsSwitch');
+      const moveWarn = doc.getElementById('wsMoveOriginalsWarning');
+
+      // Cancel with checkbox checked must NOT persist skip_move_originals_confirm or enable toggle
+      moveSwitch.click();
+      const cb1 = doc.getElementById('dialogDontShowAgainCheckbox');
+      assert.ok(cb1);
+      cb1.checked = true;
+      doc.getElementById('dialogCancelBtn').click();
+      await wsCtx.autosave.flush();
+      assert.equal(wsCtx.store.getState().settings.skip_move_originals_confirm, false);
+      assert.equal(wsCtx.store.getState().settings.move_processed_originals, false);
+
+      // Confirm with checkbox checked persists skip_move_originals_confirm: true and keeps warning visible
+      moveSwitch.click();
+      doc.getElementById('dialogDontShowAgainCheckbox').checked = true;
+      doc.getElementById('dialogConfirmBtn').click();
+      await wsCtx.autosave.flush();
+      assert.equal(wsCtx.store.getState().settings.move_processed_originals, true);
+      assert.equal(wsCtx.store.getState().settings.skip_move_originals_confirm, true);
+      assert.equal(moveWarn.hidden, false);
+
+      // Subsequent Start skips popup completely while keeping move_processed_originals: true
+      doc.getElementById('wsStartBtn').click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(wsStartPayloads.length, 1);
+      assert.equal(wsStartPayloads[0].settings_override.move_processed_originals, true);
+    } finally {
+      unmountWs();
+      wsCtx.autosave.dispose();
+    }
+
+    // 3. Settings Maintenance & Reset card order, Reset Settings, and Factory Reset
+    const storageMap = new Map([['rjam.ui.session.v1', '{"workspace":{"viewMode":"grid"}}']]);
+    const mockStorage = {
+      getItem: (k) => storageMap.get(k) ?? null,
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k)
+    };
+    const storeWithStorage = new AppStore({ storage: mockStorage });
+    storeWithStorage.setSettings({
+      provider: 'OpenAI',
+      vision_max_edge_px: 1536,
+      skip_move_originals_confirm: true
+    });
+    storeWithStorage.patch({
+      jobs: [{ id: 5, status: 'completed' }],
+      activeJob: { id: 5, status: 'completed' }
+    });
+
+    let resetSettingsCalled = 0;
+    let factoryResetCalled = 0;
+    let thumbCacheCleared = 0;
+    let saveCalls = 0;
+    const setAutosave = new SettingsAutosave({
+      api: {
+        saveSettings: async () => {
+          saveCalls += 1;
+          return { settings: storeWithStorage.getState().settings };
+        }
+      },
+      store: storeWithStorage,
+      delayMs: 30
+    });
+    const setCtx = {
+      store: storeWithStorage,
+      autosave: setAutosave,
+      thumbnailLoader: {
+        clear() {
+          thumbCacheCleared += 1;
+        }
+      },
+      api: {
+        async getDependencies() {
+          return { exiftool: { installed: false }, ghostscript: { installed: false }, ffmpeg: { installed: false } };
+        },
+        async getDownloadStatus() {
+          return { exiftool: { status: 'idle' }, ghostscript: { status: 'idle' }, ffmpeg: { status: 'idle' } };
+        },
+        async getProviders() {
+          return { providers: [{ name: 'Gemini', has_saved_keys: false }] };
+        },
+        async resetSettings() {
+          resetSettingsCalled += 1;
+          return {
+            status: 'ok',
+            settings: { provider: 'Gemini', vision_max_edge_px: 1024, skip_move_originals_confirm: false }
+          };
+        },
+        async factoryReset() {
+          factoryResetCalled += 1;
+          return {
+            status: 'ok',
+            settings: { provider: 'Gemini', vision_max_edge_px: 1024, skip_move_originals_confirm: false },
+            dependencies: { exiftool: { installed: false }, ghostscript: { installed: false }, ffmpeg: { installed: false } },
+            downloads: { exiftool: { status: 'idle' }, ghostscript: { status: 'idle' }, ffmpeg: { status: 'idle' } }
+          };
+        }
+      }
+    };
+
+    const unmountSet = mountSettingsPage(doc.getElementById('appViewRoot'), setCtx);
+    try {
+      assert.ok(doc.body.textContent.includes('%LOCALAPPDATA%\\.rjautometadata\\tools\\'));
+      const maintIds = doc
+        .querySelectorAll('.rc-settings-section')[2]
+        .querySelectorAll('.rc-settings-panel button')
+        .map((b) => b.id);
+      assert.deepEqual(maintIds, ['setOpenLogsBtn', 'setResetSettingsBtn', 'setFactoryResetBtn']);
+
+      // Queue an autosave edit and immediately trigger Reset Settings -> cancels pending save
+      void setAutosave.queuePatch({ vision_max_edge_px: 2048 });
+      doc.getElementById('setResetSettingsBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogConfirmBtn').click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.equal(resetSettingsCalled, 1);
+      assert.equal(saveCalls, 0);
+      assert.equal(storageMap.has('rjam.ui.session.v1'), false);
+      assert.equal(storeWithStorage.getState().settings.provider, 'Gemini');
+      assert.equal(storeWithStorage.getState().settings.skip_move_originals_confirm, false);
+      assert.equal(storeWithStorage.getState().jobs.length, 1);
+
+      // Factory Reset clears jobs, activeJob, storage, thumbnail cache, and refreshes dependencies
+      storageMap.set('rjam.ui.session.v1', '{"workspace":{"viewMode":"grid"}}');
+      doc.getElementById('setFactoryResetBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('dialogConfirmBtn').click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(factoryResetCalled, 1);
+      assert.equal(thumbCacheCleared, 1);
+      assert.equal(storageMap.has('rjam.ui.session.v1'), false);
+      assert.deepEqual(storeWithStorage.getState().jobs, []);
+      assert.equal(storeWithStorage.getState().activeJob, null);
+    } finally {
+      unmountSet();
+      setAutosave.dispose();
     }
   } finally {
     dom.cleanup();

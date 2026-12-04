@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import email.utils
 import inspect
@@ -23,10 +24,11 @@ from app.core.logger import emit_raw_debug_log
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import (
     LOCAL_LLM_ALLOWED_PORTS,
-    assert_safe_redirect,
+    assert_safe_redirect_async,
     is_blocked_hostname,
     mask_secret_value,
     validate_ai_base_url,
+    validate_ai_base_url_async,
 )
 
 # Tier 1 Global Denylist synchronized with RJ_AIO_Metadata
@@ -810,7 +812,7 @@ async def _send_with_safe_redirects(
 
     for _ in range(_MAX_REDIRECTS + 1):
         try:
-            validate_ai_base_url(current_url, resolve_dns=resolve_dns)
+            await validate_ai_base_url_async(current_url, resolve_dns=resolve_dns)
         except ValueError as exc:
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
@@ -821,7 +823,7 @@ async def _send_with_safe_redirects(
             json=current_body if current_method != "GET" else None,
         )
         try:
-            next_url = assert_safe_redirect(resp, resolve_dns=resolve_dns)
+            next_url = await assert_safe_redirect_async(resp, resolve_dns=resolve_dns)
         except ValueError as exc:
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
@@ -848,10 +850,16 @@ def _build_async_client(
         if isinstance(timeout, (int, float))
         else timeout
     )
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=20)
     return httpx.AsyncClient(
         timeout=eff_timeout,
         follow_redirects=False,
-        transport=transport if transport is not None else httpx.AsyncHTTPTransport(retries=0),
+        limits=limits,
+        transport=(
+            transport
+            if transport is not None
+            else httpx.AsyncHTTPTransport(retries=0, limits=limits)
+        ),
     )
 
 
@@ -867,7 +875,10 @@ async def fetch_provider_models(
     """Fetch and filter models from an OpenAI-compatible or Gemini ``/models`` endpoint."""
     resolved_base = resolve_provider_base_url(provider, base_url)
     use_dns = transport is None
-    endpoint = resolve_models_endpoint(resolved_base, resolve_dns=use_dns)
+    if use_dns:
+        endpoint = await asyncio.to_thread(resolve_models_endpoint, resolved_base, resolve_dns=True)
+    else:
+        endpoint = resolve_models_endpoint(resolved_base, resolve_dns=False)
 
     keys = parse_api_keys(api_keys)
     if not keys and not is_allowed_local_llm_url(resolved_base):
@@ -1014,8 +1025,12 @@ async def verify_provider_api_keys(
     """Verify one or more API keys concurrently via lightweight ``/models`` probe (or minimal chat fallback)."""
     resolved_base = resolve_provider_base_url(provider, base_url)
     use_dns = transport is None
-    models_url = resolve_models_endpoint(resolved_base, resolve_dns=use_dns)
-    chat_url = resolve_chat_endpoint(resolved_base, resolve_dns=use_dns)
+    if use_dns:
+        models_url = await asyncio.to_thread(resolve_models_endpoint, resolved_base, resolve_dns=True)
+        chat_url = await asyncio.to_thread(resolve_chat_endpoint, resolved_base, resolve_dns=True)
+    else:
+        models_url = resolve_models_endpoint(resolved_base, resolve_dns=False)
+        chat_url = resolve_chat_endpoint(resolved_base, resolve_dns=False)
 
     keys = parse_api_keys(api_keys)
     is_local = is_allowed_local_llm_url(resolved_base)
@@ -1142,6 +1157,36 @@ class AsyncAiClient:
         self.transport = transport
         self.sleep_fn = sleep_fn
         self.on_retry = on_retry
+        self._pooled_client: httpx.AsyncClient | None = None
+        self._pooled_loop: asyncio.AbstractEventLoop | None = None
+
+    async def __aenter__(self) -> AsyncAiClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._pooled_client is None
+            or self._pooled_client.is_closed
+            or self._pooled_loop is not loop
+        ):
+            if self._pooled_client is not None and not self._pooled_client.is_closed:
+                with contextlib.suppress(Exception):
+                    await self._pooled_client.aclose()
+            self._pooled_client = _build_async_client(
+                timeout=self.timeout,
+                transport=self.transport,
+            )
+            self._pooled_loop = loop
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the pooled ``httpx.AsyncClient`` if currently open."""
+        client = self._pooled_client
+        self._pooled_client = None
+        self._pooled_loop = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
     async def _wait(self, delay_seconds: float, cancel_event: asyncio.Event | None) -> None:
         if delay_seconds <= 0:
@@ -1174,7 +1219,12 @@ class AsyncAiClient:
             )
 
         use_dns = self.transport is None
-        endpoint_url = resolve_chat_endpoint(self.base_url, resolve_dns=use_dns)
+        if use_dns:
+            endpoint_url = await asyncio.to_thread(
+                resolve_chat_endpoint, self.base_url, resolve_dns=True
+            )
+        else:
+            endpoint_url = resolve_chat_endpoint(self.base_url, resolve_dns=False)
         is_local = is_allowed_local_llm_url(self.base_url)
 
         if not self.rotator.keys and not is_local:
@@ -1229,7 +1279,22 @@ class AsyncAiClient:
         retry_cb = on_retry or self.on_retry
         attempt = 0
 
-        async with _build_async_client(timeout=self.timeout, transport=self.transport) as client:
+        running_loop = asyncio.get_running_loop()
+        reused_client = (
+            self._pooled_client
+            if (
+                self._pooled_client is not None
+                and not self._pooled_client.is_closed
+                and self._pooled_loop is running_loop
+            )
+            else None
+        )
+        client_cm = (
+            contextlib.nullcontext(reused_client)
+            if reused_client is not None
+            else _build_async_client(timeout=self.timeout, transport=self.transport)
+        )
+        async with client_cm as client:
             while attempt <= self.max_retries:
                 if cancel_event is not None and cancel_event.is_set():
                     raise AiClientError("Request cancelled by user.", code="ABORTED")

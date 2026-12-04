@@ -55,7 +55,7 @@ Before doing any work, read these documents strictly in order (the repository an
 ### C. Media Prep, ExifTool, CSV & Non-Destructive Queue Safety
 - **Non-Destructive Default**: Never delete or move original source media files by default. Any future opt-in move/delete option must execute strictly after copy, EXIF write, SQLite DB commit, and CSV verification succeed.
 - **Subprocess Safety**: Invoke ExifTool with `-@` UTF-8 argfiles or `--` end-of-options guards and bounded timeouts (`communicate(timeout=...)` / process-tree kill on cancel), invoke Ghostscript strictly with `-dSAFER` and `--`, and block external network/file URI fetches during `resvg-py` SVG rasterization.
-- **On-Demand External Tools**: Do not bundle ExifTool, Ghostscript, FFmpeg, or GTK3 installers in the v4 package; resolve user-installed `PATH` or `%LOCALAPPDATA%/RJ Auto Metadata/tools/` via `dependency_service.py`.
+- **On-Demand External Tools**: Do not bundle ExifTool, Ghostscript, FFmpeg, or GTK3 installers in the v4 package; resolve user-installed `PATH` or `%LOCALAPPDATA%/.rjautometadata/tools/` via `dependency_service.py`.
 - **Authoritative Queue & Circuit Breaker**: Drive state via SQLite `jobs` / `job_items` with typed `ItemStatus` enums, partial failed-item retry, Graceful vs Force Stop cancellation tokens, and 3-consecutive / fatal-auth circuit breaking.
 
 ### D. Icon Policy & Design System Compliance

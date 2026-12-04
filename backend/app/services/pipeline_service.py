@@ -133,6 +133,7 @@ class PipelineItemResult:
 
     status: ItemStatus
     output_path: str | None = None
+    size_bytes: int = 0
     title: str = ""
     description: str = ""
     keywords: tuple[str, ...] = ()
@@ -146,6 +147,18 @@ class PipelineItemResult:
     http_status: int | None = None
     is_fatal: bool = False
     is_item_fatal: bool = False
+
+
+def _safe_file_size(path: Path | str | None) -> int:
+    if path is None:
+        return 0
+    try:
+        candidate = Path(path)
+        if candidate.is_file():
+            return int(candidate.stat().st_size)
+    except OSError:
+        pass
+    return 0
 
 
 def _to_int(val: Any, default: int, low: int, high: int) -> int:
@@ -654,9 +667,11 @@ async def process_single_asset(
     )
 
     if exif_res.status == ExifStatus.CANCELLED:
+        out_size = await asyncio.to_thread(_safe_file_size, dest_path)
         return PipelineItemResult(
             status=ItemStatus.CANCELLED,
             output_path=str(dest_path),
+            size_bytes=out_size,
             title=sanitized["title"],
             description=sanitized["description"],
             keywords=tuple(sanitized["keywords"]),
@@ -672,11 +687,13 @@ async def process_single_asset(
         with contextlib.suppress(Exception):
             await asyncio.to_thread(seed_thumbnail_from_preview, dest_path, seeded_thumb_path)
 
+    out_size = await asyncio.to_thread(_safe_file_size, dest_path)
     exif_warning_code = None if exif_res.ok else exif_res.status.value
     exif_warning_msg = None if exif_res.ok else (exif_res.error or exif_res.stderr or None)
     return PipelineItemResult(
         status=ItemStatus.COMPLETED,
         output_path=str(dest_path),
+        size_bytes=out_size,
         title=sanitized["title"],
         description=sanitized["description"],
         keywords=tuple(sanitized["keywords"]),

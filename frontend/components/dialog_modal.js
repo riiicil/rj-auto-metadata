@@ -16,6 +16,7 @@ export function openConfirmDialog({
   title = 'Confirm Action',
   message = '',
   detailsHtml = '',
+  dontShowAgainLabel = '',
   tone = 'warning',
   iconName = '',
   confirmLabel = 'Confirm',
@@ -70,6 +71,15 @@ export function openConfirmDialog({
         ? 'btn btn--warning'
         : 'btn btn--primary';
 
+  const dontShowHtml = dontShowAgainLabel
+    ? `
+      <label class="dialog-dont-show-label">
+        <input type="checkbox" class="rj-checkbox" id="dialogDontShowAgainCheckbox" />
+        <span>${escapeHtml(dontShowAgainLabel)}</span>
+      </label>
+    `
+    : '';
+
   modalRoot.innerHTML = `
     <div class="modal-dialog modal-dialog--sm modal-dialog--confirm" role="dialog" aria-modal="true" aria-labelledby="dialogModalTitle">
       <div class="modal-header">
@@ -84,6 +94,7 @@ export function openConfirmDialog({
       <div class="modal-body modal-body--dialog">
         ${message ? `<p class="dialog-confirm-message">${escapeHtml(message)}</p>` : ''}
         ${detailsHtml}
+        ${dontShowHtml}
       </div>
       <div class="modal-footer ${hideCancel ? 'modal-footer--single' : ''}">
         ${hideCancel ? '' : `<button type="button" class="btn" id="dialogCancelBtn">${escapeHtml(cancelLabel)}</button>`}
@@ -104,6 +115,9 @@ export function openConfirmDialog({
 
   const confirmBtn = modalRoot.querySelector('#dialogConfirmBtn');
   confirmBtn?.addEventListener('click', async () => {
+    const dontShowAgain = Boolean(
+      modalRoot.querySelector('#dialogDontShowAgainCheckbox')?.checked
+    );
     if (typeof onConfirm !== 'function') {
       confirmed = true;
       close();
@@ -111,7 +125,7 @@ export function openConfirmDialog({
     }
     confirmBtn.disabled = true;
     try {
-      await onConfirm();
+      await onConfirm(dontShowAgain);
       confirmed = true;
       close();
     } catch {

@@ -31,17 +31,19 @@ from app.core.security import (
     encrypt_settings_secrets,
     get_safe_storage_status,
     mask_settings_secrets,
+    reset_safe_storage_runtime_state,
     unmask_preserved_secrets,
     validate_ai_base_url,
 )
 from app.db.database import get_session
-from app.db.models import AppSetting, utc_now
+from app.db.models import AppSetting, Job, JobStatus, utc_now
 from app.schemas.schemas import (
     DEAD_LEGACY_SETTING_KEYS,
     DEFAULT_SETTINGS,
     AppSettingsSchema,
     RevealKeysRequest,
     RevealKeysResponse,
+    SettingsResetResponse,
     SettingsSaveResponse,
 )
 
@@ -321,4 +323,38 @@ def update_settings_endpoint(
         saved_keys=saved_keys,
         dropped_keys=dropped_keys,
         settings=masked,
+    )
+
+
+@router.post("/reset", response_model=SettingsResetResponse)
+def reset_settings_endpoint(db: Annotated[Session, Depends(get_session)]) -> SettingsResetResponse:
+    """Reset all persisted app_settings rows back to DEFAULT_SETTINGS."""
+    from app.services.queue_service import get_queue_service
+
+    queue = get_queue_service()
+    if queue.active_job_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot reset settings while a batch job is active.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+        )
+    running_job = db.exec(
+        select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
+    ).first()
+    if running_job is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot reset settings while a batch job is running or stopping.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+        )
+
+    for record in db.exec(select(AppSetting)).all():
+        db.delete(record)
+    db.commit()
+    reset_safe_storage_runtime_state()
+    emit_system_log("Application settings reset to defaults.", level="INFO")
+    merged = load_merged_settings(db, decrypt=True)
+    return SettingsResetResponse(
+        status="ok",
+        settings=_serialize_masked_settings(merged),
     )

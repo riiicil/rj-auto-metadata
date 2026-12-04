@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-04*  
 *Active Branch: `task/packaging-release`*  
-*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.6` Complete — Format Copy, IPC Toasts, Hotkeys, WS Replay & A11y)*
+*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.7` Complete — SQL Rollups, Pooling, Async DNS, Bounded WS, Maintenance Reset & Tools Path Consolidation)*
 
 ---
 
@@ -14,7 +14,7 @@
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
-- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1`-`6.6` `[COMPLETE]`; `6.7`-`6.10` `[PLANNED]`)
+- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1`-`6.7` `[COMPLETE]`; `6.8`-`6.10` `[PLANNED]`)
 
 ---
 
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`153cea4`) | Integration branch with Phases 0, 1, 2, 3, 4, and 5 merged `--no-ff` |
-| `task/packaging-release` | Active (`6.1`-`6.6` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
+| `task/packaging-release` | Active (`6.1`-`6.7` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -34,11 +34,11 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`; legacy `src/` & `assets/` removed | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01`..`04.md` updated through Sub-Phase `6.6` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11 & Phase 6 specs | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01`..`04.md` updated through Sub-Phase `6.7` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11 & Phase 6 specs | `[COMPLETE]` |
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py}`, `THIRD_PARTY_LICENSES.md`, PyInstaller `--onedir` `backend/run.py`, and `electron-builder` NSIS/Portable/ZIP verified; `sync_version.py --check` gated in `check.ps1` & `build.ps1` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
-| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-11 + Sub-Phases `6.1`-`6.5`: fail-closed secret storage (`SafeStorageUnavailableError` -> HTTP `503 SAFE_STORAGE_UNAVAILABLE`), `GET /api/system/security-status`, `/health` `safe_storage_ok`, `settings.safe_storage_status`, decrypt-failure tracking, and dropped `POST /api/settings/import-legacy` dead code removed | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience | `[COMPLETE]` |
-| **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ async `safeStorage` (`isAsyncEncryptionAvailable`/`encryptStringAsync`/`decryptStringAsync`) & `app:getSafeStorageStatus`, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, async DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.6`: Bulk PNG EXIF (`embed_png_xmp`) + dirty-edit re-embed guard, 5-key `VALID_RESULT_SORTS`, WS `null` error clearing + reconnect replay/resync, `#appSystemBanners`, async race guards, `dialog_modal.js` cleanup + `onCancel`, destructive confirm, `#wsRetryFailedBtn` (`btn--teal`), clean 22-format copy, IPC path-open warning toasts, modal `Ctrl+1..5` hotkey guard, `modal_focus.js` trap/restore, CSV/accordion a11y, and 3 variable `.woff2` fonts | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[COMPLETE]` |
+| **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-11 + Sub-Phases `6.1`-`6.7`: SQL `GROUP BY` rollups & batched `list_jobs`, persisted `JobItem.size_bytes`, throttled/offloaded thumbnail eviction & non-upscaling video filter, pooled `httpx.AsyncClient`, worker-thread async DNS validation, bounded WS queues (`1000`), `POST /api/settings/reset`, `POST /api/system/factory-reset`, and consolidated `.rjautometadata/tools/` | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience | `[COMPLETE]` |
+| **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ async `safeStorage`, consolidated `getToolsDir()` under `getAppDataRoot()/tools`, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, async DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.7`: Results `#resTruncationNotice`, `"Don't show this dialog again"` (`skip_move_originals_confirm`) on destructive cleanup, `Settings -> Maintenance & Reset` (`Open Logs Folder`, `Reset Settings`, `Factory Reset`), `SettingsAutosave.cancel()`, `AppStore.resetUiPreferences`/`resetAllState`, Bulk PNG EXIF, 5-key sorts, offline/safeStorage banners, and accessible modals/tables | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[COMPLETE]` |
 
 ---
 
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Phase 6 (`6.7`-`6.10`)**: Remaining pre-release audit hardening sub-phases (backend scalability optimizations, FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
+- **Phase 6 (`6.8`-`6.10`)**: Remaining pre-release audit hardening sub-phases (FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
 
 ---
 
@@ -220,14 +220,21 @@
   - Added post-run selective `Retry Failed` UI (`#wsRetryFailedBtn` + `handleRetryFailed()`) in `frontend/pages/workspace.js` wired to `POST /api/jobs/{id}/retry-failed` (`apiBridge.retryFailed`) so failed/cancelled items reset cleanly to `pending` while preserving completed items.
   - Removed intentionally dropped v3 legacy config import dead code (`POST /api/settings/import-legacy` and helpers in `backend/app/api/settings.py`, `LegacyImportRequest`/`LegacyImportResponse` in `backend/app/schemas/{schemas,__init__}.py`, `importLegacySettings` in `frontend/services/api_bridge.js`, legacy import doc mention in `docs/ARCHITECTURE.md`, and `test_opt_in_legacy_config_importer`).
   - Added regression suites across `tests/backend/unit/test_db_and_settings.py`, `tests/backend/integration/test_phase4_api_and_ws.py`, and `tests/frontend/{pages_and_controls,state_and_bridge,ui_contracts_and_lint}.test.mjs`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, Electron `tsc` + build, `64` frontend `node --test`, `181` backend `pytest`, Ruff lint clean, git hygiene clean).
-- **Sub-Phase 6.6 *(this commit)***:
+- **Sub-Phase 6.6 (`9563d72`)**:
   - Migrated Electron `safeStorage` startup and master-key resolution in `electron/src/main.ts` (`resolveSafeStorageKeyWithStatus()`, `getOrCreateSafeStorageKey()`, and dev/prod startup checks) to async `isAsyncEncryptionAvailable()` / `encryptStringAsync()` / `decryptStringAsync()` (handling `shouldReEncrypt` re-sealing with sync-only mock fallback) and restyled `#wsRetryFailedBtn` (`frontend/pages/workspace.js`) to `btn--teal`.
   - Removed unsupported `WebP`/`WebM` copy from `frontend/pages/about.js` and `.webm` from `VIDEO_EXTENSIONS` (`frontend/services/validators.js`) and `CSV_ONLY_EXIF_EXTENSIONS` (`frontend/components/item_detail_modal.js`); awaited `window.rjMeta.openPath()`/`showItemInFolder()` boolean returns across `workspace.js`, `results.js`, and `item_detail_modal.js` with warning toasts on `false`.
   - Added global `Ctrl+1..5` modal open guard (`!modalRoot.hidden`) and WS reconnect active-job `getJob`/`listJobItems` resync in `frontend/app.js`, matching non-log `recent_events` replay in `frontend/state.js`, CSV inline text input `aria-label`s (`frontend/pages/results.js`), Workspace accordion `aria-expanded` sync (`frontend/pages/workspace.js`), and reusable modal focus-trap/focus-restore (`frontend/components/modal_focus.js`) across `dialog_modal.js`, `workspace_preview_modal.js`, and `item_detail_modal.js`.
   - Verified true variable `fvar` tables on the 3 used `.woff2` fonts (`inter-500.woff2`, `jetbrains-mono-600.woff2`, `plus-jakarta-sans-700.woff2`), pruned the 4 byte-identical unused `.woff2` duplicates and legacy `assets/{icon1.ico,qr.jpg,qr.png}`, expanded `tests/frontend/*.test.mjs` (`67` passing), and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, Electron `tsc` + build, `67` frontend `node --test`, `181` backend `pytest`, Ruff clean, git hygiene clean).
+- **Sub-Phase 6.7 *(this commit)***:
+  - Replaced full ORM `JobItem` loads with SQL `GROUP BY status` aggregations (`compute_job_rollup_from_counts()` in `backend/app/db/models.py`, `recompute_job_rollup()` in `queue_service.py`, `recover_interrupted_jobs()` in `database.py`, and `_fetch_status_counts_by_job_ids()`/`_job_to_out()` in `jobs.py`) eliminating per-job N+1 queries.
+  - Added persisted `JobItem.size_bytes` (`models.py`, additive column migration in `database.py`, populated in `create_job()`, `process_single_asset()`, and EXIF re-embed) so `_compute_item_size_bytes()` avoids disk `stat()` syscalls, and added `#resTruncationNotice` in `frontend/pages/results.js` (`en-US` formatted counts) when `total > items.length`.
+  - Throttled and offloaded `evict_thumbnail_cache_if_needed()` via `asyncio.to_thread()` and replaced FFmpeg `scale={safe_size}:-2` with `scale='min({safe_size},iw)':'min({safe_size},ih)':force_original_aspect_ratio=decrease` in `backend/app/services/thumbnail_service.py`.
+  - Pooled `httpx.AsyncClient` across batch completions (`AsyncAiClient.__aenter__`/`__aexit__`/`aclose()` wired in `QueueService.run_job()`), offloaded SSRF DNS checks (`validate_ai_base_url_async()`, `assert_safe_redirect_async()`, `resolve_*_endpoint` via `asyncio.to_thread()`), and bounded WS subscriber queues (`WS_SUBSCRIBER_QUEUE_MAXSIZE = 1000` with drop-oldest on `queue.Full` in `backend/app/core/logger.py`).
+  - Added owner-confirmed `"Don't show this dialog again"` (`skip_move_originals_confirm`) on destructive cleanup dialogs (`dialog_modal.js`, `workspace.js`, `schemas.py`, `validators.js`), `Settings -> Maintenance & Reset` (`Open Logs Folder`, `Reset Settings` via `POST /api/settings/reset`, `Factory Reset` via Windows-safe `POST /api/system/factory-reset`, `SettingsAutosave.cancel()`, `AppStore.resetUiPreferences`/`resetAllState`), and consolidated `%LOCALAPPDATA%\.rjautometadata\tools\` path (`config.py` + `migrate_legacy_tools_dir()`, `electron/src/main.ts`, `dependency_service.py`, `tests/backend/conftest.py`, `AGENTS.md`, `docs/ARCHITECTURE.md`).
+  - Expanded backend & frontend regression suites (`70` frontend `node --test`, `186` backend `pytest`) and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, Electron `tsc` + build, `70` frontend `node --test`, `186` backend `pytest`, Ruff clean, git hygiene clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Proceed to **Sub-Phase 6.7** (`perf(backend): optimize rollups, DNS checks, pooling, and queues`) on `task/packaging-release`.
+- Proceed to **Sub-Phase 6.8** (`build(tools): pin FFmpeg hash, add lockfile, CI, and dev safety`) on `task/packaging-release`.

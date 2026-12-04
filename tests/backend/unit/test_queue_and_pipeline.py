@@ -1432,3 +1432,95 @@ async def test_item_fatal_errors_isolated_from_circuit_breaker_and_exif_category
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase67_sql_rollup_constant_queries_and_size_bytes_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+
+    from app.api import jobs as jobs_api
+    from app.core.security import get_bridge_token
+    from app.db.models import compute_job_rollup, compute_job_rollup_from_counts
+    from app.main import app
+
+    st_a, cnt_a = compute_job_rollup([ItemStatus.COMPLETED, ItemStatus.FAILED, ItemStatus.COMPLETED])
+    st_b, cnt_b = compute_job_rollup_from_counts(
+        {ItemStatus.COMPLETED: 2, ItemStatus.FAILED: 1}
+    )
+    assert st_a == st_b == JobStatus.PARTIAL_FAILED
+    assert cnt_a == cnt_b
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"auto_export_csv": False, "embedding": "Disable"})
+
+        queue = QueueService(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    json=_chat_completion_payload("Sample Stock Asset"),
+                    request=req,
+                )
+            )
+        )
+
+        created_job_ids: list[int] = []
+        for idx in range(4):
+            in_dir = tmp_path / f"in_sql_{idx}"
+            out_dir = tmp_path / f"out_sql_{idx}"
+            _create_sample_jpg(in_dir / f"pic_{idx}.jpg")
+            job = queue.create_job(str(in_dir), str(out_dir))
+            assert job.id is not None
+            created_job_ids.append(job.id)
+            with Session(get_engine()) as session:
+                staged_item = session.exec(
+                    select(JobItem).where(JobItem.job_id == job.id)
+                ).one()
+                assert staged_item.size_bytes > 0
+
+        finished = await queue.run_job(created_job_ids[0])
+        assert finished.status == JobStatus.COMPLETED
+
+        with Session(get_engine()) as session:
+            done_item = session.exec(
+                select(JobItem).where(JobItem.job_id == created_job_ids[0])
+            ).one()
+            assert done_item.output_path
+            assert done_item.size_bytes == Path(done_item.output_path).stat().st_size
+
+            # _compute_item_size_bytes uses persisted DB size_bytes without disk stat()
+            def fail_stat(*_args, **_kwargs):
+                raise AssertionError("Disk stat() should not be called when size_bytes > 0")
+
+            monkeypatch.setattr(Path, "stat", fail_stat)
+            assert jobs_api._compute_item_size_bytes(done_item) == done_item.size_bytes
+
+        monkeypatch.undo()
+        _setup_isolated_env(monkeypatch, tmp_path)
+        # Re-query list_jobs with SQL query listener attached to assert zero N+1 job_items queries
+        job_item_queries: list[str] = []
+
+        def _count_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+            low = statement.lower()
+            if "from job_items" in low:
+                job_item_queries.append(statement)
+
+        with TestClient(app, headers={"X-Bridge-Token": get_bridge_token()}) as tc:
+            engine = get_engine()
+            event.listen(engine, "before_cursor_execute", _count_sql)
+            try:
+                resp = tc.get("/api/jobs?limit=50")
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["total"] >= 4
+                assert len(job_item_queries) == 1
+                assert "group by" in job_item_queries[0].lower()
+            finally:
+                event.remove(engine, "before_cursor_execute", _count_sql)
+    finally:
+        reset_engine()
+        reset_settings_cache()

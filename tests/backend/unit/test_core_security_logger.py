@@ -524,3 +524,31 @@ def test_secret_storage_fails_closed_without_safe_key_and_exposes_security_statu
     finally:
         reset_safe_storage_runtime_state()
         reset_engine()
+
+
+def test_subphase67_ws_subscriber_queue_bounded_and_drops_oldest() -> None:
+    from app.core.logger import (
+        WS_SUBSCRIBER_QUEUE_MAXSIZE,
+        clear_event_history,
+        emit_job_event,
+        register_listener,
+        unregister_listener,
+    )
+
+    assert WS_SUBSCRIBER_QUEUE_MAXSIZE == 1000
+    default_q = register_listener("jobs")
+    small_q = register_listener("jobs", maxsize=3)
+    try:
+        assert default_q.maxsize == 1000
+        assert small_q.maxsize == 3
+
+        for seq in range(5):
+            emit_job_event("jobs", {"type": "log", "seq": seq, "message": f"evt-{seq}"})
+
+        assert small_q.qsize() == 3
+        retained = [small_q.get_nowait()["seq"] for _ in range(3)]
+        assert retained == [2, 3, 4]
+    finally:
+        unregister_listener("jobs", default_q)
+        unregister_listener("jobs", small_q)
+        clear_event_history("jobs")

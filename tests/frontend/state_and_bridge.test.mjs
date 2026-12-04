@@ -1136,3 +1136,80 @@ test('Sub-Phase 6.6: WS connected replays matching active-job events, blocks Ctr
     dom.cleanup();
   }
 });
+
+test('Sub-Phase 6.7: ApiBridge reset endpoints, SettingsAutosave.cancel, and AppStore reset helpers', async () => {
+  const calls = [];
+  const bridge = new ApiBridge({
+    tokenOverride: 'tok-67',
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, method: opts.method });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : '') },
+        json: async () => ({ status: 'ok', settings: { provider: 'Gemini', skip_move_originals_confirm: false } })
+      };
+    }
+  });
+
+  await bridge.resetSettings();
+  await bridge.factoryReset();
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${new URL(c.url).pathname}`),
+    ['POST /api/settings/reset', 'POST /api/system/factory-reset']
+  );
+
+  // SettingsAutosave.cancel aborts pending debounced saves without calling saveSettings
+  let saveCalls = 0;
+  const memMap = new Map();
+  const mockStorage = {
+    getItem: (k) => memMap.get(k) ?? null,
+    setItem: (k, v) => memMap.set(k, String(v)),
+    removeItem: (k) => memMap.delete(k)
+  };
+  const store = new AppStore({ storage: mockStorage });
+  const autosave = new SettingsAutosave({
+    api: {
+      saveSettings: async () => {
+        saveCalls += 1;
+        return { settings: store.getState().settings };
+      }
+    },
+    store,
+    delayMs: 30
+  });
+  void autosave.queuePatch({ vision_max_edge_px: 1536 });
+  assert.equal(autosave.hasPending(), true);
+  await autosave.cancel();
+  assert.equal(autosave.hasPending(), false);
+  assert.equal(store.getState().autosaveStatus, 'idle');
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(saveCalls, 0);
+
+  // AppStore.resetUiPreferences removes storage & restores UI prefs while preserving jobs
+  store.patch({ jobs: [{ id: 1, status: 'completed' }], appVersion: '4.0.0-dev.0', bridgeStatus: 'connected' });
+  store.patchWorkspace({ viewMode: 'grid', pageSize: 100 });
+  store.patchResults({ sortBy: 'size', activeTab: 'csv' });
+  assert.ok(mockStorage.getItem(UI_SESSION_STORAGE_KEY));
+
+  store.resetUiPreferences();
+  assert.equal(mockStorage.getItem(UI_SESSION_STORAGE_KEY), null);
+  assert.equal(store.getState().workspace.viewMode, 'list');
+  assert.equal(store.getState().workspace.pageSize, 50);
+  assert.equal(store.getState().results.sortBy, 'order');
+  assert.equal(store.getState().results.activeTab, 'gallery');
+  assert.equal(store.getState().jobs.length, 1);
+
+  // AppStore.resetAllState clears jobs, activeJob, activeItems, logs, storage & resets settings
+  store.setActiveJob({ id: 1, status: 'completed' }, [{ id: 10, filename: 'a.jpg' }]);
+  store.mergeLogs([{ id: 1, message: 'log entry', level: 'INFO', timestamp: '2026-12-04 12:00:00' }]);
+  store.resetAllState({ provider: 'Gemini', vision_max_edge_px: 1024, skip_move_originals_confirm: false });
+  assert.equal(mockStorage.getItem(UI_SESSION_STORAGE_KEY), null);
+  assert.deepEqual(store.getState().jobs, []);
+  assert.equal(store.getState().activeJob, null);
+  assert.deepEqual(store.getState().activeItems, []);
+  assert.deepEqual(store.getState().logs, []);
+  assert.equal(store.getState().bridgeStatus, 'connected');
+  assert.equal(store.getState().appVersion, '4.0.0-dev.0');
+  assert.equal(store.getState().settings.skip_move_originals_confirm, false);
+});

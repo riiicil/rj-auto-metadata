@@ -466,6 +466,76 @@ export class AppStore {
     this._notify();
   }
 
+  resetUiPreferences() {
+    if (this._storage && typeof this._storage.removeItem === 'function') {
+      try {
+        this._storage.removeItem(this._storageKey);
+      } catch {
+        // Ignore storage removal errors
+      }
+    }
+    const defaults = createInitialState(null);
+    this._state = {
+      ...this._state,
+      workspace: {
+        ...this._state.workspace,
+        openSections: { ...defaults.workspace.openSections },
+        viewMode: defaults.workspace.viewMode,
+        pageSize: defaults.workspace.pageSize,
+        page: 1,
+        search: '',
+        recursive: false
+      },
+      results: {
+        ...this._state.results,
+        activeTab: defaults.results.activeTab,
+        viewMode: defaults.results.viewMode,
+        sortBy: defaults.results.sortBy,
+        sortDir: defaults.results.sortDir,
+        page: 1,
+        pageSize: defaults.results.pageSize,
+        csvPlatform: defaults.results.csvPlatform,
+        selectedPlatforms: [...defaults.results.selectedPlatforms],
+        filters: { ...defaults.results.filters }
+      }
+    };
+    this._notify();
+  }
+
+  resetAllState(nextSettings = DEFAULT_SETTINGS) {
+    if (this._storage && typeof this._storage.removeItem === 'function') {
+      try {
+        this._storage.removeItem(this._storageKey);
+      } catch {
+        // Ignore storage removal errors
+      }
+    }
+    this._seenFinishedPopupKeys.clear();
+    const fresh = createInitialState(null);
+    const mergedSettings = { ...DEFAULT_SETTINGS, ...(nextSettings || {}) };
+    this._state = {
+      ...fresh,
+      route: this._state.route,
+      appVersion: this._state.appVersion,
+      platform: this._state.platform,
+      bridgeStatus: this._state.bridgeStatus,
+      bridgeMessage: this._state.bridgeMessage,
+      safeStorageStatus: this._state.safeStorageStatus,
+      wsStatus: this._state.wsStatus,
+      dependencies: { ...(this._state.dependencies || {}) },
+      downloadStatus: { ...(this._state.downloadStatus || {}) },
+      providers: Array.isArray(this._state.providers) ? [...this._state.providers] : [],
+      settings: mergedSettings,
+      results: {
+        ...fresh.results,
+        selectedPlatforms: Array.isArray(mergedSettings.csv_export_platforms)
+          ? [...mergedSettings.csv_export_platforms]
+          : fresh.results.selectedPlatforms
+      }
+    };
+    this._notify();
+  }
+
   _normalizeLogEntry(entry) {
     return {
       ...(entry || {}),

@@ -7,6 +7,8 @@ import contextlib
 import hashlib
 import os
 import shutil
+import threading
+import time
 import uuid
 from pathlib import Path
 from weakref import WeakKeyDictionary
@@ -34,6 +36,13 @@ THUMB_JPEG_QUALITY = 80
 VIDEO_THUMB_CONCURRENCY = 4
 THUMB_CACHE_MAX_FILES = 1500
 THUMB_CACHE_MAX_BYTES = 150 * 1024 * 1024
+THUMB_EVICTION_MIN_INTERVAL_SECONDS = 30.0
+THUMB_EVICTION_WRITE_THRESHOLD = 25
+
+_EVICTION_LOCK = threading.Lock()
+_eviction_writes_since_last = 0
+_last_eviction_monotonic = 0.0
+_eviction_running = False
 
 _VIDEO_THUMB_SEMAPHORES: WeakKeyDictionary[
     asyncio.AbstractEventLoop, asyncio.Semaphore
@@ -75,7 +84,7 @@ def build_ffmpeg_thumbnail_args(
         "-frames:v",
         "1",
         "-vf",
-        f"scale={safe_size}:-2",
+        f"scale='min({safe_size},iw)':'min({safe_size},ih)':force_original_aspect_ratio=decrease",
         "-q:v",
         "5",
         "-y",
@@ -111,6 +120,44 @@ def _thumbs_cache_dir() -> Path:
     cache_dir = (get_settings().cache_dir / "thumbs").resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
+
+
+def reset_thumbnail_eviction_state() -> None:
+    """Reset thumbnail cache eviction throttle state (for tests and factory reset)."""
+    global _eviction_writes_since_last, _last_eviction_monotonic, _eviction_running
+    with _EVICTION_LOCK:
+        _eviction_writes_since_last = 0
+        _last_eviction_monotonic = 0.0
+        _eviction_running = False
+
+
+def _should_run_throttled_eviction(now: float | None = None) -> bool:
+    global _eviction_writes_since_last, _eviction_running
+    current = time.monotonic() if now is None else float(now)
+    with _EVICTION_LOCK:
+        _eviction_writes_since_last += 1
+        if _eviction_running:
+            return False
+        due_by_count = _eviction_writes_since_last >= THUMB_EVICTION_WRITE_THRESHOLD
+        due_by_time = (
+            _last_eviction_monotonic <= 0.0
+            or (current - _last_eviction_monotonic) >= THUMB_EVICTION_MIN_INTERVAL_SECONDS
+        )
+        if not (due_by_count or due_by_time):
+            return False
+        _eviction_running = True
+        return True
+
+
+def _run_throttled_eviction(cache_dir: Path) -> int:
+    global _eviction_writes_since_last, _last_eviction_monotonic, _eviction_running
+    try:
+        return evict_thumbnail_cache_if_needed(cache_dir)
+    finally:
+        with _EVICTION_LOCK:
+            _eviction_writes_since_last = 0
+            _last_eviction_monotonic = time.monotonic()
+            _eviction_running = False
 
 
 def evict_thumbnail_cache_if_needed(
@@ -198,7 +245,8 @@ def seed_thumbnail_from_preview(
             tmp_path.unlink(missing_ok=True)
             return None
         os.replace(tmp_path, cache_path)
-        evict_thumbnail_cache_if_needed(cache_dir)
+        if _should_run_throttled_eviction():
+            _run_throttled_eviction(cache_dir)
         return cache_path
     except (OSError, ValueError):
         tmp_path.unlink(missing_ok=True)
@@ -348,7 +396,8 @@ async def get_or_create_thumbnail(
                 status_code=422,
             )
         os.replace(tmp_out, cache_path)
-        evict_thumbnail_cache_if_needed(cache_dir)
+        if _should_run_throttled_eviction():
+            await asyncio.to_thread(_run_throttled_eviction, cache_dir)
         return cache_path
     except ThumbnailError:
         raise

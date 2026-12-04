@@ -6,12 +6,20 @@ import logging
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import event
+from sqlalchemy import event, func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
-from app.db.models import ItemStatus, Job, JobItem, JobLog, JobStatus, utc_now
+from app.db.models import (
+    ItemStatus,
+    Job,
+    JobItem,
+    JobLog,
+    JobStatus,
+    compute_job_rollup_from_counts,
+    utc_now,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,13 +145,19 @@ def recover_interrupted_jobs(target_engine=None) -> dict[str, int]:
                     job.finished_at = job.finished_at or now
                     recovered_jobs += 1
 
-                items = session.exec(select(JobItem).where(JobItem.job_id == job_id)).all()
-                if items:
-                    job.total_items = len(items)
-                    job.completed_items = sum(1 for it in items if it.status == ItemStatus.COMPLETED)
-                    job.failed_items = sum(1 for it in items if it.status == ItemStatus.FAILED)
-                    job.skipped_items = sum(1 for it in items if it.status == ItemStatus.SKIPPED)
-                    job.cancelled_items = sum(1 for it in items if it.status == ItemStatus.CANCELLED)
+                grouped_rows = session.exec(
+                    select(JobItem.status, func.count())
+                    .where(JobItem.job_id == job_id)
+                    .group_by(JobItem.status)
+                ).all()
+                if grouped_rows:
+                    counts_map = {st: int(cnt or 0) for st, cnt in grouped_rows}
+                    _, rollup_counts = compute_job_rollup_from_counts(counts_map)
+                    job.total_items = rollup_counts["total_items"]
+                    job.completed_items = rollup_counts["completed_items"]
+                    job.failed_items = rollup_counts["failed_items"]
+                    job.skipped_items = rollup_counts["skipped_items"]
+                    job.cancelled_items = rollup_counts["cancelled_items"]
                 job.updated_at = now
                 session.add(job)
 
@@ -180,10 +194,15 @@ def _ensure_schema_columns(target_engine) -> None:
 
         item_rows = conn.exec_driver_sql("PRAGMA table_info(job_items)").fetchall()
         existing_item_cols = {row[1] for row in item_rows}
-        if existing_item_cols and "platform_meta_json" not in existing_item_cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE job_items ADD COLUMN platform_meta_json TEXT NOT NULL DEFAULT '{}'"
-            )
+        if existing_item_cols:
+            if "platform_meta_json" not in existing_item_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE job_items ADD COLUMN platform_meta_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "size_bytes" not in existing_item_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE job_items ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0"
+                )
 
 
 def init_db(target_engine=None) -> dict[str, int]:

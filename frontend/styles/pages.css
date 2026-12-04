@@ -578,6 +578,11 @@
     font-size: 12px;
   }
 
+  .res-truncation-notice {
+    margin: 10px 16px 0;
+    flex-shrink: 0;
+  }
+
   .gallery-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));

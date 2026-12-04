@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.api.settings import load_merged_settings
@@ -26,7 +27,14 @@ from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_s
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import mask_settings_secrets, validate_ai_base_url
 from app.db.database import get_engine
-from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
+from app.db.models import (
+    ItemStatus,
+    Job,
+    JobItem,
+    JobStatus,
+    compute_job_rollup_from_counts,
+    utc_now,
+)
 from app.schemas.schemas import AppSettingsSchema, format_utc_iso
 from app.services.csv_service import (
     CsvExportResult,
@@ -351,10 +359,14 @@ def recompute_job_rollup(
     job = session.get(Job, job_id)
     if job is None:
         return None
-    items = session.exec(select(JobItem).where(JobItem.job_id == job_id)).all()
-    statuses = [it.status for it in items]
-    rollup_status, counts = compute_job_rollup(
-        statuses,
+    grouped = session.exec(
+        select(JobItem.status, func.count())
+        .where(JobItem.job_id == job_id)
+        .group_by(JobItem.status)
+    ).all()
+    status_counts = {st: int(cnt or 0) for st, cnt in grouped}
+    rollup_status, counts = compute_job_rollup_from_counts(
+        status_counts,
         active=active,
         stopping=stopping,
         stopped=stopped,
@@ -541,6 +553,10 @@ class QueueService:
 
             for asset_path in discovered:
                 media_type = classify_media_type(asset_path)
+                try:
+                    staged_size = int(asset_path.stat().st_size) if asset_path.is_file() else 0
+                except OSError:
+                    staged_size = 0
                 session.add(
                     JobItem(
                         job_id=job.id,
@@ -548,6 +564,7 @@ class QueueService:
                         filename=asset_path.name,
                         extension=asset_path.suffix.lower(),
                         media_type=media_type,
+                        size_bytes=staged_size,
                         status=ItemStatus.PENDING,
                     )
                 )
@@ -678,6 +695,7 @@ class QueueService:
                 "filename": item.filename,
                 "output_path": item.output_path,
                 "media_type": item.media_type,
+                "size_bytes": int(getattr(item, "size_bytes", 0) or 0),
                 "status": item.status.value,
                 "pipeline_step": pipeline_step,
                 "exif_status": item.exif_status,
@@ -829,6 +847,7 @@ class QueueService:
             db_job_id=job_id,
         )
 
+        ai_client: Any = None
         exif_worker: ExifToolWorker | None = None
         try:
             preflight_ok, pre_code, pre_msg = self._preflight_runtime_config(config)
@@ -893,6 +912,8 @@ class QueueService:
                 raise JobNotFoundError(job_id)
 
             ai_client = self._build_ai_client(config)
+            if hasattr(ai_client, "__aenter__"):
+                await ai_client.__aenter__()
             if ai_client.on_retry is None:
                 ai_client.on_retry = lambda msg: emit_log(
                     job_uid,
@@ -938,6 +959,7 @@ class QueueService:
                         filename = item.filename
                         item_output_path = item.output_path
                         item_media_type = item.media_type
+                        item_size_bytes = int(getattr(item, "size_bytes", 0) or 0)
                         item_exif_status = item.exif_status
                         item_retry_count = item.retry_count
                         item_title = item.title
@@ -956,6 +978,7 @@ class QueueService:
                                 "filename": filename,
                                 "output_path": item_output_path,
                                 "media_type": item_media_type,
+                                "size_bytes": item_size_bytes,
                                 "status": ItemStatus.RUNNING.value,
                                 "pipeline_step": step_name,
                                 "exif_status": item_exif_status,
@@ -1105,6 +1128,8 @@ class QueueService:
                             now = utc_now()
                             item.status = result.status
                             item.output_path = result.output_path
+                            if result.size_bytes > 0:
+                                item.size_bytes = result.size_bytes
                             item.title = result.title
                             item.description = result.description
                             item.keywords_json = json.dumps(list(result.keywords))
@@ -1521,6 +1546,13 @@ class QueueService:
                 return job_final
 
         finally:
+            if ai_client is not None:
+                if hasattr(ai_client, "aclose"):
+                    with contextlib.suppress(Exception):
+                        await ai_client.aclose()
+                elif hasattr(ai_client, "__aexit__"):
+                    with contextlib.suppress(Exception):
+                        await ai_client.__aexit__(None, None, None)
             if exif_worker is not None:
                 with contextlib.suppress(Exception):
                     await exif_worker.close()

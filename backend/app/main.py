@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import exports, folders, health, jobs, logs, providers, system
 from app.api import settings as settings_router
-from app.core.config import ensure_app_dirs, get_settings
+from app.core.config import ensure_app_dirs, get_settings, migrate_legacy_tools_dir
 from app.core.logger import emit_raw_debug_log, emit_system_log, flush_db_log_queue
 from app.core.security import BridgeAuthMiddleware
 from app.db.database import init_db, reset_engine
@@ -59,6 +59,7 @@ async def lifespan(_app: FastAPI):
     """Ensure runtime folders exist, initialize SQLite WAL DB, and emit lifecycle logs."""
     active = get_settings()
     ensure_app_dirs()
+    migrate_legacy_tools_dir()
     cleaned_temp = cleanup_stale_temp_dirs()
     recovery = init_db()
     health.register_shutdown_hook(_shutdown_runtime)

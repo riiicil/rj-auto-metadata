@@ -526,3 +526,28 @@ test('Sub-Phase 6.6 contracts: zero WebP/WebM copy, modal hotkey guard, btn--tea
   assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'qr.jpg')), false);
   assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'qr.png')), false);
 });
+
+test('Sub-Phase 6.7 contracts: consolidated tools path, Dont-show-again, Maintenance & Reset, and Results truncation notice', () => {
+  const settingsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'settings.js'), 'utf-8');
+  assert.equal(settingsSrc.includes('RJ Auto Metadata\\\\tools'), false);
+  assert.ok(settingsSrc.includes('.rjautometadata\\\\tools\\\\'));
+  assert.ok(settingsSrc.includes('Maintenance &amp; Reset'));
+  assert.ok(settingsSrc.includes('setResetSettingsBtn'));
+  assert.ok(settingsSrc.includes('setFactoryResetBtn'));
+
+  const validatorsSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'validators.js'), 'utf-8');
+  assert.ok(validatorsSrc.includes('skip_move_originals_confirm: false'));
+
+  const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
+  assert.ok(dialogSrc.includes('dontShowAgainLabel'));
+  assert.ok(dialogSrc.includes('dialogDontShowAgainCheckbox'));
+
+  const resultsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'results.js'), 'utf-8');
+  assert.ok(resultsSrc.includes('resTruncationNotice'));
+
+  const mainTs = fs.readFileSync(path.join(repoRoot, 'electron', 'src', 'main.ts'), 'utf-8');
+  const toolsDirMatch = mainTs.match(/export function getToolsDir\(\): string \{([\s\S]*?)\n\}/);
+  assert.ok(toolsDirMatch, 'Expected getToolsDir() in electron/src/main.ts');
+  assert.ok(toolsDirMatch[1].includes("path.join(getAppDataRoot(), 'tools')"));
+  assert.equal(toolsDirMatch[1].includes('EXPECTED_APP_NAME'), false);
+});

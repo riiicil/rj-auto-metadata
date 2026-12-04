@@ -243,10 +243,6 @@ export function getToolsDir(): string {
   if (override) {
     return path.resolve(override);
   }
-  if (process.platform === 'win32') {
-    const localAppData = (process.env.LOCALAPPDATA || '').trim() || os.homedir();
-    return path.join(localAppData, EXPECTED_APP_NAME, 'tools');
-  }
   return path.join(getAppDataRoot(), 'tools');
 }
 

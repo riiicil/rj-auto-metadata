@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Annotated, Any
@@ -27,7 +27,14 @@ from app.core.provider_presets import resolve_provider_base_url
 from app.core.sanitizer import sanitize_description, sanitize_manual_keywords, sanitize_title
 from app.core.security import unmask_preserved_secrets, validate_ai_base_url
 from app.db.database import get_session
-from app.db.models import ItemStatus, Job, JobItem, JobStatus, compute_job_rollup, utc_now
+from app.db.models import (
+    ItemStatus,
+    Job,
+    JobItem,
+    JobStatus,
+    compute_job_rollup_from_counts,
+    utc_now,
+)
 from app.schemas.schemas import (
     AppSettingsSchema,
     AssetListResponse,
@@ -105,6 +112,9 @@ def _decode_platform_meta(raw_json: str | None) -> dict[str, str]:
 
 
 def _compute_item_size_bytes(item: JobItem) -> int:
+    persisted = int(getattr(item, "size_bytes", 0) or 0)
+    if persisted > 0:
+        return persisted
     for raw in (item.output_path, item.source_path):
         raw_str = str(raw or "").strip()
         if not raw_str:
@@ -147,29 +157,64 @@ def _item_to_out(item: JobItem) -> JobItemOut:
     )
 
 
-def _job_to_out(session: Session, job: Job) -> JobOut:
+def _fetch_status_counts_by_job_ids(
+    session: Session,
+    job_ids: Sequence[int],
+) -> dict[int, dict[ItemStatus | str, int]]:
+    clean_ids = [int(jid) for jid in job_ids if jid is not None]
+    if not clean_ids:
+        return {}
+    grouped = session.exec(
+        select(JobItem.job_id, JobItem.status, func.count())
+        .where(JobItem.job_id.in_(clean_ids))
+        .group_by(JobItem.job_id, JobItem.status)
+    ).all()
+    counts_by_job: dict[int, dict[ItemStatus | str, int]] = {jid: {} for jid in clean_ids}
+    for jid, st, cnt in grouped:
+        if jid is not None:
+            counts_by_job.setdefault(int(jid), {})[st] = int(cnt or 0)
+    return counts_by_job
+
+
+def _job_to_out(
+    session: Session,
+    job: Job,
+    *,
+    status_counts: Mapping[ItemStatus | str, int] | None = None,
+) -> JobOut:
     assert job.id is not None
-    statuses = list(
-        session.exec(select(JobItem.status).where(JobItem.job_id == job.id)).all()
-    )
-    _, counts_dict = compute_job_rollup(statuses) if statuses else (
-        job.status,
-        {
-            "total_items": job.total_items,
-            "pending_items": max(
-                0,
-                job.total_items
-                - job.completed_items
-                - job.failed_items
-                - job.skipped_items
-                - job.cancelled_items,
-            ),
-            "running_items": 0,
-            "completed_items": job.completed_items,
-            "failed_items": job.failed_items,
-            "skipped_items": job.skipped_items,
-            "cancelled_items": job.cancelled_items,
-        },
+    if status_counts is None:
+        grouped = session.exec(
+            select(JobItem.status, func.count())
+            .where(JobItem.job_id == job.id)
+            .group_by(JobItem.status)
+        ).all()
+        resolved_counts: dict[ItemStatus | str, int] = {st: int(cnt or 0) for st, cnt in grouped}
+    else:
+        resolved_counts = dict(status_counts)
+
+    _, counts_dict = (
+        compute_job_rollup_from_counts(resolved_counts)
+        if resolved_counts
+        else (
+            job.status,
+            {
+                "total_items": job.total_items,
+                "pending_items": max(
+                    0,
+                    job.total_items
+                    - job.completed_items
+                    - job.failed_items
+                    - job.skipped_items
+                    - job.cancelled_items,
+                ),
+                "running_items": 0,
+                "completed_items": job.completed_items,
+                "failed_items": job.failed_items,
+                "skipped_items": job.skipped_items,
+                "cancelled_items": job.cancelled_items,
+            },
+        )
     )
     try:
         parsed_sources = json.loads(getattr(job, "source_paths_json", "[]") or "[]")
@@ -532,6 +577,13 @@ async def _re_embed_item_exif(
         embed_png_xmp=embed_png_xmp,
     )
     _apply_exif_result_to_item(item, exif_res)
+    if exif_res.ok:
+        try:
+            out_path = Path(out_path_str)
+            if out_path.is_file():
+                item.size_bytes = int(out_path.stat().st_size)
+        except OSError:
+            pass
     db.add(item)
     db.commit()
     db.refresh(item)
@@ -713,9 +765,16 @@ def list_jobs_endpoint(
 
     total = int(db.exec(count_stmt).one() or 0)
     rows = db.exec(stmt.order_by(Job.id.desc()).offset(offset).limit(limit)).all()
+    counts_by_job = _fetch_status_counts_by_job_ids(
+        db,
+        [row.id for row in rows if row.id is not None],
+    )
     response.headers["X-Total-Count"] = str(total)
     return JobListResponse(
-        jobs=[_job_to_out(db, row) for row in rows],
+        jobs=[
+            _job_to_out(db, row, status_counts=counts_by_job.get(row.id, {}))
+            for row in rows
+        ],
         total=total,
         limit=limit,
         offset=offset,
@@ -1179,6 +1238,13 @@ async def bulk_reembed_exif_endpoint(
                 worker=exif_worker,
             )
             bucket = _apply_exif_result_to_item(item, exif_res)
+            if exif_res.ok:
+                try:
+                    out_path = Path(out_path_str)
+                    if out_path.is_file():
+                        item.size_bytes = int(out_path.stat().st_size)
+                except OSError:
+                    pass
             db.add(item)
             processed_items.append(item)
             if bucket == "embedded":

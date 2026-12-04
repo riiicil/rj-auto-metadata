@@ -685,6 +685,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   embedding: 'Enable',
   embed_png_xmp: false,
   move_processed_originals: false,
+  skip_move_originals_confirm: false,
   auto_detect_mature_nudity: false,
   editorial_content: false,
   editorial_location: '',
