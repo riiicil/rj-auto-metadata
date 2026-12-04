@@ -65,8 +65,7 @@ export const VIDEO_EXTENSIONS = new Set([
   '.m2ts',
   '.asf',
   '.dv',
-  '.3gp',
-  '.webm'
+  '.3gp'
 ]);
 
 export const VECTEEZY_LICENSES = Object.freeze(['pro', 'free', 'editorial']);

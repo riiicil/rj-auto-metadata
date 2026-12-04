@@ -489,3 +489,40 @@ test('Sub-Phase 6.5 contracts: destructive confirm, post-run Retry Failed UI, an
   const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
   assert.ok(dialogSrc.includes('onCancel'));
 });
+
+test('Sub-Phase 6.6 contracts: zero WebP/WebM copy, modal hotkey guard, btn--teal retry button, aria-expanded, 3 variable fonts, and zero legacy assets', () => {
+  const aboutSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'about.js'), 'utf-8');
+  assert.equal(/\bWebP\b|\bWebM\b/i.test(aboutSrc), false, 'about.js must not advertise unsupported WebP/WebM');
+
+  const validatorsSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'validators.js'), 'utf-8');
+  const videoExtsMatch = validatorsSrc.match(/VIDEO_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(videoExtsMatch, 'Expected VIDEO_EXTENSIONS in validators.js');
+  assert.equal(videoExtsMatch[1].includes('.webm'), false, 'VIDEO_EXTENSIONS must not include .webm');
+
+  const modalSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'item_detail_modal.js'), 'utf-8');
+  const csvOnlyMatch = modalSrc.match(/CSV_ONLY_EXIF_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(csvOnlyMatch, 'Expected CSV_ONLY_EXIF_EXTENSIONS in item_detail_modal.js');
+  assert.equal(csvOnlyMatch[1].includes('.webm'), false, 'CSV_ONLY_EXIF_EXTENSIONS must not include .webm');
+
+  const appSrc = fs.readFileSync(path.join(frontendRoot, 'app.js'), 'utf-8');
+  assert.match(appSrc, /modalRoot\s*&&\s*!modalRoot\.hidden/);
+
+  const wsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'workspace.js'), 'utf-8');
+  assert.match(wsSrc, /class="btn btn--teal btn--sm" id="wsRetryFailedBtn"/);
+  assert.equal(wsSrc.includes('class="btn btn--primary btn--sm" id="wsRetryFailedBtn"'), false);
+  assert.ok(wsSrc.includes('aria-expanded'));
+
+  const modalFocusPath = path.join(frontendRoot, 'components', 'modal_focus.js');
+  assert.ok(fs.existsSync(modalFocusPath), 'Expected modal_focus.js accessibility helper');
+
+  const fontFiles = fs.readdirSync(path.join(frontendRoot, 'assets', 'fonts')).sort();
+  assert.deepEqual(fontFiles, [
+    'inter-500.woff2',
+    'jetbrains-mono-600.woff2',
+    'plus-jakarta-sans-700.woff2'
+  ]);
+
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'icon1.ico')), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'qr.jpg')), false);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'qr.png')), false);
+});

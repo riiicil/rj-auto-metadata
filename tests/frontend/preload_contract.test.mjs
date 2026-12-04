@@ -93,6 +93,9 @@ test('electron package pins supported non-EOL runtime and main process removes u
   assert.match(mainSrc, /sandbox\s*:\s*true/);
   assert.match(mainSrc, /contextIsolation\s*:\s*true/);
   assert.match(mainSrc, /nodeIntegration\s*:\s*false/);
+  assert.match(mainSrc, /isAsyncEncryptionAvailable/);
+  assert.match(mainSrc, /encryptStringAsync/);
+  assert.match(mainSrc, /decryptStringAsync/);
 });
 
 test('electron main process supports all expanded Addendum 5 and PSD media extensions and dynamic SemVer', () => {
@@ -245,25 +248,33 @@ test('electron bridge shutdown budget waits cleanly before taskkill fallback and
     assert.equal(mainMod.getSafeStorageMasterKeyPath(false), mainMod.getSafeStorageMasterKeyPath(true));
     assert.equal(path.basename(mainMod.getSafeStorageMasterKeyPath(false)), 'safe_storage.bin');
 
-    const unavailRes = mainMod.resolveSafeStorageKeyWithStatus({
-      isEncryptionAvailable: () => false,
-      encryptString: () => Buffer.alloc(0),
-      decryptString: () => ''
+    const unavailRes = await mainMod.resolveSafeStorageKeyWithStatus({
+      isAsyncEncryptionAvailable: async () => false,
+      encryptStringAsync: async () => Buffer.alloc(0),
+      decryptStringAsync: async () => ({ result: '', shouldReEncrypt: false })
     });
     assert.equal(unavailRes.key, '');
     assert.equal(unavailRes.status.available, false);
     assert.equal(unavailRes.status.reason, 'os_encryption_unavailable');
     assert.equal(fs.existsSync(mainMod.getSafeStorageMasterKeyPath()), false);
 
-    const mockSafeStorage = {
-      isEncryptionAvailable: () => true,
-      encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
-      decryptString: (buf) => {
+    let forceShouldReEncrypt = false;
+    let encryptAsyncCalls = 0;
+    const mockSafeStorageAsync = {
+      isAsyncEncryptionAvailable: async () => true,
+      encryptStringAsync: async (plain) => {
+        encryptAsyncCalls += 1;
+        return Buffer.from(`sealed:${plain}`, 'utf8');
+      },
+      decryptStringAsync: async (buf) => {
         const text = buf.toString('utf8');
         if (!text.startsWith('sealed:')) {
           throw new Error('DPAPI decrypt mismatch');
         }
-        return text.slice('sealed:'.length);
+        return {
+          result: text.slice('sealed:'.length),
+          shouldReEncrypt: forceShouldReEncrypt
+        };
       }
     };
 
@@ -271,10 +282,10 @@ test('electron bridge shutdown budget waits cleanly before taskkill fallback and
     const legacyDevPath = mainMod.getLegacyDevSafeStorageMasterKeyPath();
     fs.writeFileSync(
       legacyDevPath,
-      mockSafeStorage.encryptString('legacy-dev-master-key-hex').toString('base64'),
+      (await mockSafeStorageAsync.encryptStringAsync('legacy-dev-master-key-hex')).toString('base64'),
       'utf8'
     );
-    const migrated = mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorage);
+    const migrated = await mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorageAsync);
     assert.equal(migrated.key, 'legacy-dev-master-key-hex');
     assert.equal(migrated.status.available, true);
     assert.equal(migrated.status.migratedFromDevKey, true);
@@ -282,12 +293,29 @@ test('electron bridge shutdown budget waits cleanly before taskkill fallback and
     assert.equal(migrated.status.reason, 'migrated_legacy_dev_key');
     assert.equal(fs.existsSync(mainMod.getSafeStorageMasterKeyPath()), true);
 
-    // Subsequent resolution reads shared safe_storage.bin cleanly
-    const reloaded = mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorage);
+    // Subsequent resolution reads shared safe_storage.bin cleanly via async API
+    const reloaded = await mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorageAsync);
     assert.equal(reloaded.key, 'legacy-dev-master-key-hex');
     assert.equal(reloaded.status.migratedFromDevKey, false);
     assert.equal(reloaded.status.keyReset, false);
     assert.equal(reloaded.status.reason, 'ok');
+
+    // shouldReEncrypt=true triggers best-effort async re-encryption on disk
+    const callsBeforeReEncrypt = encryptAsyncCalls;
+    forceShouldReEncrypt = true;
+    const reEncrypted = await mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorageAsync);
+    assert.equal(reEncrypted.key, 'legacy-dev-master-key-hex');
+    assert.equal(encryptAsyncCalls, callsBeforeReEncrypt + 1);
+    forceShouldReEncrypt = false;
+
+    // Sync-only mock fallback continues to resolve for compatibility
+    const syncFallback = await mainMod.resolveSafeStorageKeyWithStatus({
+      isEncryptionAvailable: () => true,
+      encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+      decryptString: (buf) => buf.toString('utf8').replace(/^sealed:/, '')
+    });
+    assert.equal(syncFallback.key, 'legacy-dev-master-key-hex');
+    assert.equal(syncFallback.status.reason, 'ok');
 
     // Active master key is scrubbed from bridge debug log text
     const redactedActive = mainMod.redactBridgeLogText(`key=${reloaded.key}`);
@@ -295,7 +323,7 @@ test('electron bridge shutdown budget waits cleanly before taskkill fallback and
 
     // Corrupt safe_storage.bin triggers backup, key rotation, and surfaces keyReset=true
     fs.writeFileSync(mainMod.getSafeStorageMasterKeyPath(), Buffer.from('corrupt-blob').toString('base64'), 'utf8');
-    const rotated = mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorage);
+    const rotated = await mainMod.resolveSafeStorageKeyWithStatus(mockSafeStorageAsync);
     assert.notEqual(rotated.key, '');
     assert.notEqual(rotated.key, 'legacy-dev-master-key-hex');
     assert.equal(rotated.status.available, true);

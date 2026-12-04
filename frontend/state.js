@@ -46,6 +46,14 @@ const DEFAULT_OPEN_SECTIONS = Object.freeze({
 });
 export const VALID_RESULT_SORTS = new Set(['order', 'filename', 'title_len', 'kw_count', 'size']);
 const VALID_EXPORT_PLATFORMS = new Set(EXPORT_PLATFORMS.map((p) => p.id));
+const REPLAYABLE_WS_EVENT_TYPES = new Set([
+  'job_stopping',
+  'item_update',
+  'job_progress',
+  'circuit_breaker',
+  'csv_export',
+  'job_finished'
+]);
 
 function resolveDefaultStorage() {
   try {
@@ -565,10 +573,11 @@ export class AppStore {
     this._notify();
   }
 
-  applyWsEvent(evt) {
+  applyWsEvent(evt, options = {}) {
     if (!evt || typeof evt !== 'object') {
       return;
     }
+    const replayingConnected = Boolean(options?.replayingConnected);
     const type = evt.type;
     if (type === 'connected') {
       if (Array.isArray(evt.recent_events)) {
@@ -585,6 +594,36 @@ export class AppStore {
           }));
         if (recentLogs.length > 0) {
           this.mergeLogs(recentLogs);
+        }
+
+        const replayEvents = evt.recent_events.filter(
+          (item) => item && REPLAYABLE_WS_EVENT_TYPES.has(item.type)
+        );
+        for (const replayEvt of replayEvents) {
+          const active = this._state.activeJob;
+          const selectedResultsJobId = this._state.results?.selectedJobId ?? null;
+          const matchesActive = Boolean(
+            active &&
+              ((replayEvt.job_id !== undefined &&
+                replayEvt.job_id !== null &&
+                Number(replayEvt.job_id) === Number(active.id)) ||
+                (replayEvt.job_uid && active.job_uid && replayEvt.job_uid === active.job_uid))
+          );
+          const matchesSelectedResults = Boolean(
+            selectedResultsJobId !== null &&
+              (replayEvt.type === 'item_update' ||
+                replayEvt.type === 'csv_export' ||
+                replayEvt.type === 'job_finished') &&
+              replayEvt.job_id !== undefined &&
+              replayEvt.job_id !== null &&
+              Number(replayEvt.job_id) === Number(selectedResultsJobId)
+          );
+          if (matchesActive || matchesSelectedResults) {
+            this.applyWsEvent(replayEvt, {
+              replayingConnected: true,
+              allowResultsOnlyReplay: !matchesActive && matchesSelectedResults
+            });
+          }
         }
       }
       return;
@@ -640,11 +679,18 @@ export class AppStore {
 
     if (type === 'item_update') {
       const active = this._state.activeJob;
-      const matchesActive =
-        !active ||
-        evt.job_id === undefined ||
-        evt.job_id === active.id ||
-        evt.job_uid === active.job_uid;
+      const matchesActive = replayingConnected
+        ? Boolean(
+            active &&
+              ((evt.job_id !== undefined &&
+                evt.job_id !== null &&
+                Number(evt.job_id) === Number(active.id)) ||
+                (evt.job_uid && active.job_uid && evt.job_uid === active.job_uid))
+          )
+        : !active ||
+          evt.job_id === undefined ||
+          evt.job_id === active.id ||
+          evt.job_uid === active.job_uid;
 
       let nextActiveItems = this._state.activeItems;
       if (matchesActive) {
@@ -788,6 +834,9 @@ export class AppStore {
     }
 
     if (type === 'csv_export') {
+      if (options?.allowResultsOnlyReplay) {
+        return;
+      }
       this._state = { ...this._state, lastCsvExport: { ...evt } };
       this._notify();
       return;
@@ -825,17 +874,21 @@ export class AppStore {
         ...this._state,
         activeJob: nextActive,
         jobs: nextJobs,
-        lastJobFinished: {
-          job_id: finishedJobId,
-          status: evt.status ?? nextActive?.status ?? '',
-          timestamp: evt.timestamp || '',
-          finished_at: evt.finished_at || evt.timestamp || '',
-          total_items: evt.total_items ?? nextActive?.total_items ?? 0,
-          completed_items: evt.completed_items ?? nextActive?.completed_items ?? 0,
-          failed_items: evt.failed_items ?? nextActive?.failed_items ?? 0,
-          skipped_items: evt.skipped_items ?? nextActive?.skipped_items ?? 0,
-          cancelled_items: evt.cancelled_items ?? nextActive?.cancelled_items ?? 0
-        }
+        ...(options?.allowResultsOnlyReplay
+          ? {}
+          : {
+              lastJobFinished: {
+                job_id: finishedJobId,
+                status: evt.status ?? nextActive?.status ?? '',
+                timestamp: evt.timestamp || '',
+                finished_at: evt.finished_at || evt.timestamp || '',
+                total_items: evt.total_items ?? nextActive?.total_items ?? 0,
+                completed_items: evt.completed_items ?? nextActive?.completed_items ?? 0,
+                failed_items: evt.failed_items ?? nextActive?.failed_items ?? 0,
+                skipped_items: evt.skipped_items ?? nextActive?.skipped_items ?? 0,
+                cancelled_items: evt.cancelled_items ?? nextActive?.cancelled_items ?? 0
+              }
+            })
       };
       this._notify();
     }

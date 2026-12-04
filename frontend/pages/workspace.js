@@ -240,7 +240,7 @@ export function mountWorkspacePage(container, ctx) {
         <aside class="workspace-inspector" id="wsInspector">
           <div class="hud-sidebar-scroll">
           <div class="hud-section-box ${openSections.output ? 'is-open' : ''}" data-section="output">
-            <button type="button" class="hud-section-header" data-toggle-section="output">
+            <button type="button" class="hud-section-header" data-toggle-section="output" aria-expanded="${openSections.output ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('folderOpen')}
                 <span class="eyebrow-label">Output Setting</span>
@@ -263,7 +263,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.ai ? 'is-open' : ''}" data-section="ai">
-            <button type="button" class="hud-section-header" data-toggle-section="ai">
+            <button type="button" class="hud-section-header" data-toggle-section="ai" aria-expanded="${openSections.ai ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('cpu')}
                 <span class="eyebrow-label">AI Engine</span>
@@ -336,7 +336,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.prompt ? 'is-open' : ''}" data-section="prompt">
-            <button type="button" class="hud-section-header" data-toggle-section="prompt">
+            <button type="button" class="hud-section-header" data-toggle-section="prompt" aria-expanded="${openSections.prompt ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('sparkles')}
                 <span class="eyebrow-label">Prompt & Length Bounds</span>
@@ -382,7 +382,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.pipeline ? 'is-open' : ''}" data-section="pipeline">
-            <button type="button" class="hud-section-header" data-toggle-section="pipeline">
+            <button type="button" class="hud-section-header" data-toggle-section="pipeline" aria-expanded="${openSections.pipeline ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('sliders')}
                 <span class="eyebrow-label">Pipeline & Concurrency</span>
@@ -428,7 +428,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="hud-section-box ${openSections.csv ? 'is-open' : ''}" data-section="csv">
-            <button type="button" class="hud-section-header" data-toggle-section="csv">
+            <button type="button" class="hud-section-header" data-toggle-section="csv" aria-expanded="${openSections.csv ? 'true' : 'false'}">
               <div class="hud-section-title-wrap">
                 ${renderIcon('table')}
                 <span class="eyebrow-label">CSV Settings</span>
@@ -754,6 +754,7 @@ export function mountWorkspacePage(container, ctx) {
       openSections = { ...openSections, [key]: !openSections[key] };
       const box = container.querySelector(`.hud-section-box[data-section="${key}"]`);
       box?.classList.toggle('is-open', openSections[key]);
+      btn.setAttribute('aria-expanded', openSections[key] ? 'true' : 'false');
       store.patchWorkspace({ openSections });
     });
   });
@@ -2354,7 +2355,7 @@ export function mountWorkspacePage(container, ctx) {
         </button>
         ${
           retryableCount > 0
-            ? `<button type="button" class="btn btn--primary btn--sm" id="wsRetryFailedBtn" title="${escapeHtml(retryTooltip)}" ${canRetryFailed ? '' : 'disabled'}>
+            ? `<button type="button" class="btn btn--teal btn--sm" id="wsRetryFailedBtn" title="${escapeHtml(retryTooltip)}" ${canRetryFailed ? '' : 'disabled'}>
                 ${renderIcon('refresh')}<span>${escapeHtml(retryLabel)}</span>
               </button>`
             : ''
@@ -3334,13 +3335,23 @@ export function mountWorkspacePage(container, ctx) {
     renderFooter(store.getState());
   });
 
-  const openOutputHandler = () => {
+  const openOutputHandler = async () => {
     const target = (outputDirEl?.value || store.getState().activeJob?.output_dir || '').trim();
-    if (target) {
-      void globalThis.window?.rjMeta?.openPath?.(target);
+    if (!target || typeof globalThis.window?.rjMeta?.openPath !== 'function') {
+      return;
+    }
+    try {
+      const opened = await globalThis.window.rjMeta.openPath(target);
+      if (opened === false) {
+        showToast('Unable to open output folder on disk', 'warning');
+      }
+    } catch {
+      showToast('Unable to open output folder on disk', 'warning');
     }
   };
-  container.querySelector('#wsOpenOutputBtn')?.addEventListener('click', openOutputHandler);
+  container.querySelector('#wsOpenOutputBtn')?.addEventListener('click', () => {
+    void openOutputHandler();
+  });
 
   injectKwInputEl?.addEventListener('input', () => {
     draft.inject_keywords = injectKwInputEl.value;

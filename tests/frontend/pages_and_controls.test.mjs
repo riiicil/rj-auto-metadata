@@ -5225,6 +5225,8 @@ test('Sub-Phase 6.5: Workspace post-run footer renders Retry Failed only on fail
       assert.ok(retryBtn1);
       assert.equal(retryBtn1.disabled, false);
       assert.ok(retryBtn1.textContent.includes('Retry Failed (1)'));
+      assert.ok(retryBtn1.classList.contains('btn--teal'));
+      assert.equal(retryBtn1.classList.contains('btn--primary'), false);
 
       retryBtn1.click();
       await new Promise((r) => setTimeout(r, 30));
@@ -5284,6 +5286,190 @@ test('Sub-Phase 6.5: Workspace post-run footer renders Retry Failed only on fail
       assert.equal(ctx.store.getState().activeItems[2].status, 'pending');
     } finally {
       unmount();
+      ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.6: IPC path-open failures show warning toasts, CSV inputs/accordions expose a11y attributes, and modals trap & restore focus', async () => {
+  const dom = installDomGlobals({
+    rjMeta: {
+      openPath: async () => false,
+      showItemInFolder: async () => false
+    }
+  });
+
+  try {
+    const doc = dom.document;
+    const jobItems = [
+      {
+        id: 801,
+        job_id: 80,
+        filename: 'mountain.jpg',
+        source_path: 'C:\\In\\mountain.jpg',
+        output_path: 'C:\\Out\\mountain.jpg',
+        media_type: 'image',
+        extension: '.jpg',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        title: 'Alpine Peak',
+        description: 'Snowy ridge at dawn',
+        keywords: ['mountain', 'dawn'],
+        adobe_category_id: '10',
+        shutterstock_category: 'Nature',
+        platform_meta: {
+          adobe_releases: '',
+          shutterstock_editorial: 'no',
+          shutterstock_mature: 'no',
+          shutterstock_illustration: 'no',
+          country_123rf: 'US',
+          vecteezy_license: 'pro',
+          depositphotos_nudity: 'no',
+          depositphotos_editorial: 'no',
+          miricanvas_tier: 'Premium',
+          miricanvas_content_type: 'Photo'
+        }
+      }
+    ];
+    const ctx = createMockCtx(dom, {
+      api: {
+        async listJobs() {
+          return {
+            jobs: [
+              {
+                id: 80,
+                job_uid: 'uid-80',
+                status: 'completed',
+                output_dir: 'C:\\Out',
+                total_items: 1,
+                completed_items: 1,
+                failed_items: 0,
+                skipped_items: 0,
+                cancelled_items: 0
+              }
+            ]
+          };
+        },
+        async listJobItems() {
+          return { items: jobItems, total: 1 };
+        },
+        async getJobExports() {
+          return { files: [] };
+        },
+        async exportJobCsvs() {
+          return {
+            ok: true,
+            output_dir: 'C:\\Out\\output_csv',
+            exported_files: { adobe_stock: 'C:\\Out\\output_csv\\adobe_stock_export.csv' },
+            failed_platforms: []
+          };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      output_dir: 'C:\\Out',
+      csv_export_platforms: ['adobe_stock', 'shutterstock', '123rf', 'vecteezy', 'depositphotos', 'miricanvas']
+    });
+    ctx.store.patch({
+      jobs: [{ id: 80, job_uid: 'uid-80', status: 'completed', output_dir: 'C:\\Out', total_items: 1, completed_items: 1 }]
+    });
+
+    // 1. Workspace: aria-expanded sync + openPath false toast + WorkspacePreviewModal focus trap/restore
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      const aiHeader = doc.querySelector('[data-toggle-section="ai"]');
+      assert.equal(aiHeader.getAttribute('aria-expanded'), 'true');
+      aiHeader.click();
+      assert.equal(aiHeader.getAttribute('aria-expanded'), 'false');
+      aiHeader.click();
+      assert.equal(aiHeader.getAttribute('aria-expanded'), 'true');
+
+      const wsOpenOutBtn = doc.getElementById('wsOpenOutputBtn');
+      wsOpenOutBtn.click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(doc.getElementById('toastContainer').textContent.includes('Unable to open output folder on disk'));
+
+      // Focus trap + restore on openConfirmDialog
+      wsOpenOutBtn.focus();
+      const confirmHandle = openConfirmDialog({ title: 'Trap Check', message: 'Check focus cycle' });
+      const confirmFirst = doc.getElementById('dialogCloseBtn');
+      const confirmLast = doc.getElementById('dialogConfirmBtn');
+      assert.equal(doc.activeElement, confirmFirst);
+      confirmLast.focus();
+      doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, preventDefault: () => {} });
+      assert.equal(doc.activeElement, confirmFirst);
+      doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: true, preventDefault: () => {} });
+      assert.equal(doc.activeElement, confirmLast);
+      confirmHandle.close();
+      assert.equal(doc.activeElement, wsOpenOutBtn);
+
+      // Focus trap + restore on Workspace Preview Modal
+      ctx.store.setActiveJob(
+        { id: 80, job_uid: 'uid-80', status: 'completed', output_dir: 'C:\\Out', total_items: 1, completed_items: 1 },
+        jobItems
+      );
+      const row = doc.querySelector('#wsQueueHost .hud-queue-row');
+      row.setAttribute('tabindex', '0');
+      row.focus();
+      row.dispatchEvent({ type: 'dblclick', bubbles: true });
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      assert.equal(doc.activeElement, doc.getElementById('wsPreviewCloseBtn'));
+      doc.getElementById('wsPreviewCloseBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(doc.activeElement, row);
+    } finally {
+      unmountWs();
+    }
+
+    // 2. Results: CSV input aria-labels across platforms + openPath false toasts + ItemDetailModal IPC toasts & focus restore
+    ctx.store.patchResults({ selectedJobId: 80, activeTab: 'csv' });
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      for (const plat of ['adobe_stock', 'shutterstock', '123rf', 'vecteezy', 'depositphotos', 'miricanvas']) {
+        ctx.store.patchResults({ previewPlatform: plat });
+        const inputs = doc.querySelectorAll('.csv-cell-input');
+        assert.ok(inputs.length >= 2, `Expected inline CSV inputs for ${plat}`);
+        for (const inp of inputs) {
+          assert.ok(
+            String(inp.getAttribute('aria-label') || '').includes('mountain.jpg'),
+            `Expected aria-label naming filename on ${plat} input`
+          );
+        }
+      }
+
+      doc.getElementById('resOpenOutBtn').click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(doc.getElementById('toastContainer').textContent.includes('Unable to open output folder on disk'));
+
+      doc.getElementById('resExportCsvBtn').click();
+      await new Promise((r) => setTimeout(r, 20));
+      doc.getElementById('dialogOpenOutputBtn')?.click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(doc.getElementById('toastContainer').textContent.includes('Unable to open export folder on disk'));
+
+      const editTrigger = doc.querySelector('[data-csv-open-modal="801"]');
+      editTrigger.focus();
+      const modalHandle = openItemDetailModal({
+        item: jobItems[0],
+        settings: ctx.store.getState().settings,
+        api: ctx.api,
+        thumbnailLoader: ctx.thumbnailLoader
+      });
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      doc.getElementById('modalOpenFileBtn').click();
+      doc.getElementById('modalRevealFileBtn').click();
+      await new Promise((r) => setTimeout(r, 15));
+      const toastText = doc.getElementById('toastContainer').textContent;
+      assert.ok(toastText.includes('Unable to open file on disk'));
+      assert.ok(toastText.includes('Unable to reveal file on disk'));
+      await modalHandle.close();
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+      assert.equal(doc.activeElement, editTrigger);
+    } finally {
+      unmountRes();
       ctx.autosave.dispose();
     }
   } finally {

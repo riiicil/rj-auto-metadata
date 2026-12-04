@@ -313,12 +313,62 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function resolveSafeStorageKeyWithStatus(
-  safeStorageApi:
-    | Pick<typeof safeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString'>
-    | undefined = safeStorage,
+export interface SafeStorageLike {
+  isAsyncEncryptionAvailable?: () => Promise<boolean>;
+  encryptStringAsync?: (plainText: string) => Promise<Buffer>;
+  decryptStringAsync?: (encrypted: Buffer) => Promise<{ result: string; shouldReEncrypt: boolean }>;
+  isEncryptionAvailable?: () => boolean;
+  encryptString?: (plainText: string) => Buffer;
+  decryptString?: (encrypted: Buffer) => string;
+}
+
+async function isSafeStorageAvailable(api?: SafeStorageLike): Promise<boolean> {
+  if (!api) {
+    return false;
+  }
+  if (typeof api.isAsyncEncryptionAvailable === 'function') {
+    return Boolean(await api.isAsyncEncryptionAvailable());
+  }
+  if (typeof api.isEncryptionAvailable === 'function') {
+    return Boolean(api.isEncryptionAvailable());
+  }
+  return false;
+}
+
+async function encryptSafeStorageString(api: SafeStorageLike, plainText: string): Promise<Buffer> {
+  if (typeof api.encryptStringAsync === 'function') {
+    return await api.encryptStringAsync(plainText);
+  }
+  if (typeof api.encryptString === 'function') {
+    return api.encryptString(plainText);
+  }
+  throw new Error('safeStorage encryption API is unavailable.');
+}
+
+async function decryptSafeStorageString(
+  api: SafeStorageLike,
+  encrypted: Buffer
+): Promise<{ result: string; shouldReEncrypt: boolean }> {
+  if (typeof api.decryptStringAsync === 'function') {
+    const out = await api.decryptStringAsync(encrypted);
+    return {
+      result: String(out?.result ?? ''),
+      shouldReEncrypt: Boolean(out?.shouldReEncrypt)
+    };
+  }
+  if (typeof api.decryptString === 'function') {
+    return {
+      result: String(api.decryptString(encrypted) ?? ''),
+      shouldReEncrypt: false
+    };
+  }
+  throw new Error('safeStorage decryption API is unavailable.');
+}
+
+export async function resolveSafeStorageKeyWithStatus(
+  safeStorageApi: SafeStorageLike | undefined = safeStorage,
   keyFileOverride?: string
-): SafeStorageKeyResolution {
+): Promise<SafeStorageKeyResolution> {
   const envKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
   if (envKey) {
     activeSafeStorageKey = envKey;
@@ -330,11 +380,7 @@ export function resolveSafeStorageKeyWithStatus(
     };
     return { key: envKey, status: getSafeStorageStatus() };
   }
-  if (
-    !safeStorageApi ||
-    typeof safeStorageApi.isEncryptionAvailable !== 'function' ||
-    !safeStorageApi.isEncryptionAvailable()
-  ) {
+  if (!safeStorageApi || !(await isSafeStorageAvailable(safeStorageApi))) {
     activeSafeStorageKey = '';
     lastSafeStorageStatus = {
       available: false,
@@ -355,8 +401,22 @@ export function resolveSafeStorageKeyWithStatus(
     try {
       const encoded = fs.readFileSync(keyFile, 'utf8').trim();
       if (encoded) {
-        const decrypted = safeStorageApi.decryptString(Buffer.from(encoded, 'base64')).trim();
+        const { result, shouldReEncrypt } = await decryptSafeStorageString(
+          safeStorageApi,
+          Buffer.from(encoded, 'base64')
+        );
+        const decrypted = result.trim();
         if (decrypted) {
+          if (shouldReEncrypt) {
+            try {
+              const reSealed = (await encryptSafeStorageString(safeStorageApi, decrypted)).toString(
+                'base64'
+              );
+              fs.writeFileSync(keyFile, reSealed, { encoding: 'utf8', mode: 0o600 });
+            } catch {
+              // Best-effort re-encryption when OS keychain indicates key upgrade
+            }
+          }
           activeSafeStorageKey = decrypted;
           lastSafeStorageStatus = {
             available: true,
@@ -386,10 +446,14 @@ export function resolveSafeStorageKeyWithStatus(
       try {
         const encoded = fs.readFileSync(legacyDevKeyFile, 'utf8').trim();
         if (encoded) {
-          const decrypted = safeStorageApi.decryptString(Buffer.from(encoded, 'base64')).trim();
+          const { result } = await decryptSafeStorageString(
+            safeStorageApi,
+            Buffer.from(encoded, 'base64')
+          );
+          const decrypted = result.trim();
           if (decrypted) {
             fs.mkdirSync(path.dirname(keyFile), { recursive: true });
-            const sealed = safeStorageApi.encryptString(decrypted).toString('base64');
+            const sealed = (await encryptSafeStorageString(safeStorageApi, decrypted)).toString('base64');
             fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
             appendDailyDebugLog(
               'electron:security',
@@ -424,7 +488,7 @@ export function resolveSafeStorageKeyWithStatus(
   try {
     const generated = crypto.randomBytes(32).toString('hex');
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
-    const sealed = safeStorageApi.encryptString(generated).toString('base64');
+    const sealed = (await encryptSafeStorageString(safeStorageApi, generated)).toString('base64');
     fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
     activeSafeStorageKey = generated;
     lastSafeStorageStatus = {
@@ -449,13 +513,11 @@ export function resolveSafeStorageKeyWithStatus(
   }
 }
 
-export function getOrCreateSafeStorageKey(
-  safeStorageApi:
-    | Pick<typeof safeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString'>
-    | undefined = safeStorage,
+export async function getOrCreateSafeStorageKey(
+  safeStorageApi: SafeStorageLike | undefined = safeStorage,
   keyFileOverride?: string
-): string {
-  return resolveSafeStorageKeyWithStatus(safeStorageApi, keyFileOverride).key;
+): Promise<string> {
+  return (await resolveSafeStorageKeyWithStatus(safeStorageApi, keyFileOverride)).key;
 }
 
 export function buildContentSecurityPolicy(): string {
@@ -1124,11 +1186,7 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
 
   if (await checkBridgeHealth()) {
     const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
-    const osSafeAvailable = Boolean(
-      safeStorage &&
-        typeof safeStorage.isEncryptionAvailable === 'function' &&
-        safeStorage.isEncryptionAvailable()
-    );
+    const osSafeAvailable = await isSafeStorageAvailable(safeStorage);
     activeSafeStorageKey = envSafeKey;
     lastSafeStorageStatus = {
       available: Boolean(envSafeKey || osSafeAvailable),
@@ -1153,7 +1211,7 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
   setActiveBridgePort(selectedPort);
 
   const venvScripts = path.join(repositoryRoot, '.venv', 'Scripts');
-  const safeStorageResolution = resolveSafeStorageKeyWithStatus();
+  const safeStorageResolution = await resolveSafeStorageKeyWithStatus();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${venvScripts}${path.delimiter}${process.env.PATH || ''}`,
@@ -1202,11 +1260,7 @@ async function startFastApiBridgeForProduction(): Promise<void> {
 
   if (await checkBridgeHealth()) {
     const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
-    const osSafeAvailable = Boolean(
-      safeStorage &&
-        typeof safeStorage.isEncryptionAvailable === 'function' &&
-        safeStorage.isEncryptionAvailable()
-    );
+    const osSafeAvailable = await isSafeStorageAvailable(safeStorage);
     activeSafeStorageKey = envSafeKey;
     lastSafeStorageStatus = {
       available: Boolean(envSafeKey || osSafeAvailable),
@@ -1229,7 +1283,7 @@ async function startFastApiBridgeForProduction(): Promise<void> {
     return;
   }
 
-  const safeStorageResolution = resolveSafeStorageKeyWithStatus();
+  const safeStorageResolution = await resolveSafeStorageKeyWithStatus();
   const bridgeProcess = spawn(productionBackendPath, [], {
     cwd: path.dirname(productionBackendPath),
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -997,3 +997,142 @@ test('Sub-Phase 6.4: bootstrapApp renders offline recovery banner with Retry Con
     dom.cleanup();
   }
 });
+
+test('Sub-Phase 6.6: WS connected replays matching active-job events, blocks Ctrl+1..5 behind open modals, and resyncs active job on reconnect', async () => {
+  // 1. AppStore connected event replay for matching activeJob vs null/unrelated isolation
+  const replayStore = new AppStore({ storage: null });
+  replayStore.setActiveJob(
+    { id: 15, job_uid: 'uid-15', status: 'running', total_items: 2, completed_items: 0 },
+    [{ id: 151, job_id: 15, filename: 'a.jpg', status: 'running', pipeline_step: 'prepare_media' }]
+  );
+  replayStore.applyWsEvent({
+    type: 'connected',
+    recent_events: [
+      { type: 'job_started', job_id: 99, job_uid: 'uid-99', total_items: 5 },
+      { type: 'item_update', job_id: 99, item_id: 991, status: 'completed', title: 'Ignore Me' },
+      { type: 'log', timestamp: '2026-12-04 12:00:00.000', level: 'INFO', job_id: 'uid-15', db_job_id: 15, message: 'Replayed log' },
+      { type: 'item_update', job_id: 15, item_id: 151, status: 'completed', exif_status: 'exif_ok', title: 'Replayed Title' },
+      { type: 'job_progress', job_id: 15, status: 'running', total_items: 2, completed_items: 1 },
+      { type: 'circuit_breaker', job_id: 15, fatal: false, error_code: 'RATE_LIMIT', reason: 'Transient' },
+      { type: 'csv_export', job_id: 15, ok: true },
+      { type: 'job_finished', job_id: 15, status: 'partial_failed', total_items: 2, completed_items: 1, failed_items: 1 }
+    ]
+  });
+
+  assert.equal(replayStore.getState().activeItems.length, 1);
+  assert.equal(replayStore.getState().activeItems[0].title, 'Replayed Title');
+  assert.equal(replayStore.getState().activeItems[0].status, 'completed');
+  assert.equal(replayStore.getState().activeJob.status, 'partial_failed');
+  assert.equal(replayStore.getState().activeJob.completed_items, 1);
+  assert.equal(replayStore.getState().circuitBreaker?.error_code, 'RATE_LIMIT');
+  assert.equal(replayStore.getState().lastCsvExport?.job_id, 15);
+  assert.equal(replayStore.getState().lastJobFinished?.job_id, 15);
+  assert.equal(replayStore.getState().logs.length, 1);
+
+  // Cleared workspace (activeJob === null) ignores buffered non-log events
+  replayStore.clearWorkspaceQueue();
+  replayStore.applyWsEvent({
+    type: 'connected',
+    recent_events: [
+      { type: 'job_started', job_id: 15, total_items: 2 },
+      { type: 'item_update', job_id: 15, item_id: 152, status: 'completed', title: 'Ghost' },
+      { type: 'job_finished', job_id: 15, status: 'completed', completed_items: 2 }
+    ]
+  });
+  assert.equal(replayStore.getState().activeJob, null);
+  assert.equal(replayStore.getState().activeItems.length, 0);
+  assert.equal(replayStore.getState().lastJobFinished, null);
+
+  // 2. bootstrapApp blocks Ctrl+1..5 while modal is visible and resyncs active job on WS reconnect
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  const win = dom.window;
+  const store = new AppStore({ storage: null });
+  let boot = null;
+  try {
+    const wsHandlers = new Map();
+    const fakeWs = {
+      status: 'disconnected',
+      on(eventName, fn) {
+        if (!wsHandlers.has(eventName)) {
+          wsHandlers.set(eventName, new Set());
+        }
+        wsHandlers.get(eventName).add(fn);
+      },
+      emit(eventName, payload) {
+        if (eventName === 'status') {
+          fakeWs.status = payload;
+        }
+        for (const fn of wsHandlers.get(eventName) || []) {
+          fn(payload);
+        }
+      },
+      connect: async () => {
+        fakeWs.emit('status', 'connected');
+      },
+      disconnect() {
+        fakeWs.status = 'disconnected';
+      },
+      getStatus: () => fakeWs.status
+    };
+
+    const getJobCalls = [];
+    const listItemCalls = [];
+    const fakeApi = {
+      buildWsUrl: async () => 'ws://127.0.0.1:8777/ws/jobs?token=test',
+      health: async () => ({ status: 'ok', version: '4.0.0-dev.0', safe_storage_ok: true }),
+      getSettings: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['adobe_stock'] }),
+      getProviders: async () => ({ providers: [{ name: 'Gemini', has_key: false }] }),
+      getDependencies: async () => ({}),
+      getDownloadStatus: async () => ({}),
+      listJobs: async () => ({
+        jobs: [{ id: 88, job_uid: 'uid-88', status: 'running', total_items: 1, completed_items: 0 }]
+      }),
+      getJob: async (id) => {
+        getJobCalls.push(id);
+        return { id, job_uid: 'uid-88', status: 'completed', total_items: 1, completed_items: 1 };
+      },
+      listJobItems: async (id) => {
+        listItemCalls.push(id);
+        return { items: [{ id: 881, job_id: id, filename: 'synced.jpg', status: 'completed', title: 'Synced After Reconnect' }] };
+      },
+      getJobExports: async () => ({ files: [] })
+    };
+
+    boot = await bootstrapApp({
+      api: fakeApi,
+      store,
+      wsClient: fakeWs,
+      healthCheckOptions: { maxAttempts: 1, intervalMs: 0 }
+    });
+
+    // Initial connect must not redundantly call getJob beyond bootstrap
+    assert.equal(getJobCalls.length, 0);
+    assert.equal(store.getState().route, 'workspace');
+
+    // Open modal -> Ctrl+2 / Ctrl+4 must NOT navigate away
+    const modalRoot = doc.getElementById('modalRoot');
+    modalRoot.hidden = false;
+    win.dispatchEvent({ type: 'keydown', key: '2', ctrlKey: true, altKey: false, shiftKey: false, preventDefault: () => {} });
+    assert.equal(store.getState().route, 'workspace');
+
+    // Close modal -> Ctrl+2 navigates normally
+    modalRoot.hidden = true;
+    win.dispatchEvent({ type: 'keydown', key: '2', ctrlKey: true, altKey: false, shiftKey: false, preventDefault: () => {} });
+    assert.equal(store.getState().route, 'results');
+
+    // Simulate WS drop + reconnect while activeJob (88) is still marked running -> triggers resync
+    const listCallsBeforeReconnect = listItemCalls.length;
+    fakeWs.emit('status', 'reconnecting');
+    fakeWs.emit('status', 'connected');
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.deepEqual(getJobCalls, [88]);
+    assert.equal(listItemCalls.length, listCallsBeforeReconnect + 1);
+    assert.equal(store.getState().activeJob.status, 'completed');
+    assert.equal(store.getState().activeItems[0].title, 'Synced After Reconnect');
+  } finally {
+    boot?.destroy?.();
+    dom.cleanup();
+  }
+});

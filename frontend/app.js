@@ -487,40 +487,32 @@ export async function bootstrapApp(options = {}) {
           .catch(() => null)
       : Promise.resolve(null);
 
-  wsClient.on('status', (wsStatus) => {
-    store.patch({ wsStatus });
-  });
-  wsClient.on('message', (evt) => {
-    store.applyWsEvent(evt);
-    if (evt?.type === 'csv_export' && evt.job_id) {
-      const curState = store.getState();
-      if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
-        void api
-          .getJobExports(evt.job_id)
-          .then((expRes) => {
-            if (store.getState().results?.selectedJobId === evt.job_id && Array.isArray(expRes?.files)) {
-              store.patchResults({ exports: expRes.files });
-            }
-          })
-          .catch(() => {});
-      }
-    } else if (evt?.type === 'job_finished' && evt.job_id) {
+  let hasConnectedWsOnce = false;
+  let resyncSeq = 0;
+
+  function refreshResultsAndJobsForEvent(jobId, { includeItems = false } = {}) {
+    if (destroyed || !jobId) {
+      return;
+    }
+    if (includeItems && typeof api.listJobs === 'function') {
       void api
         .listJobs({ limit: 50, offset: 0 })
         .then((jobsRes) => {
-          if (Array.isArray(jobsRes?.jobs)) {
+          if (!destroyed && Array.isArray(jobsRes?.jobs)) {
             store.patch({ jobs: jobsRes.jobs });
           }
         })
         .catch(() => {});
-      const curState = store.getState();
-      if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
+    }
+    const curState = store.getState();
+    if (curState.route !== 'results' && Number(curState.results?.selectedJobId) === Number(jobId)) {
+      if (includeItems && typeof api.listJobItems === 'function') {
         void Promise.all([
-          api.listJobItems(evt.job_id, { limit: 5000, offset: 0 }),
-          api.getJobExports(evt.job_id).catch(() => null)
+          api.listJobItems(jobId, { limit: 5000, offset: 0 }),
+          api.getJobExports(jobId).catch(() => null)
         ])
           .then(([itemsRes, expRes]) => {
-            if (store.getState().results?.selectedJobId !== evt.job_id) {
+            if (destroyed || Number(store.getState().results?.selectedJobId) !== Number(jobId)) {
               return;
             }
             const patch = {};
@@ -536,6 +528,106 @@ export async function bootstrapApp(options = {}) {
             }
           })
           .catch(() => {});
+      } else if (typeof api.getJobExports === 'function') {
+        void api
+          .getJobExports(jobId)
+          .then((expRes) => {
+            if (
+              !destroyed &&
+              Number(store.getState().results?.selectedJobId) === Number(jobId) &&
+              Array.isArray(expRes?.files)
+            ) {
+              store.patchResults({ exports: expRes.files });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  async function resyncActiveJobOnReconnect(jobId) {
+    if (destroyed || !jobId || typeof api.getJob !== 'function') {
+      return;
+    }
+    const seq = ++resyncSeq;
+    try {
+      const [freshJob, itemsRes] = await Promise.all([
+        api.getJob(jobId).catch(() => null),
+        typeof api.listJobItems === 'function'
+          ? api.listJobItems(jobId, { limit: 5000, offset: 0 }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      if (destroyed || seq !== resyncSeq || !freshJob) {
+        return;
+      }
+      const curState = store.getState();
+      if (Number(curState.activeJob?.id) !== Number(jobId)) {
+        return;
+      }
+      const nextItems = Array.isArray(itemsRes?.items) ? itemsRes.items : curState.activeItems;
+      store.setActiveJob(freshJob, nextItems);
+      const existingJobs = store.getState().jobs || [];
+      if (existingJobs.some((j) => Number(j.id) === Number(freshJob.id))) {
+        store.patch({
+          jobs: existingJobs.map((j) => (Number(j.id) === Number(freshJob.id) ? freshJob : j))
+        });
+      }
+      if (
+        Number(store.getState().results?.selectedJobId) === Number(jobId) &&
+        !isActiveJobStatus(freshJob.status)
+      ) {
+        refreshResultsAndJobsForEvent(jobId, { includeItems: true });
+      }
+    } catch {
+      // Non-fatal resync failure; live WS/next refresh will recover
+    }
+  }
+
+  wsClient.on('status', (wsStatus) => {
+    store.patch({ wsStatus });
+    if (wsStatus === 'connected') {
+      const activeJob = store.getState().activeJob;
+      if (hasConnectedWsOnce && activeJob?.id && isActiveJobStatus(activeJob.status)) {
+        void resyncActiveJobOnReconnect(activeJob.id);
+      }
+      hasConnectedWsOnce = true;
+    }
+  });
+  wsClient.on('message', (evt) => {
+    store.applyWsEvent(evt);
+    if (evt?.type === 'csv_export' && evt.job_id) {
+      refreshResultsAndJobsForEvent(evt.job_id, { includeItems: false });
+    } else if (evt?.type === 'job_finished' && evt.job_id) {
+      refreshResultsAndJobsForEvent(evt.job_id, { includeItems: true });
+    } else if (evt?.type === 'connected' && Array.isArray(evt.recent_events)) {
+      const activeId = store.getState().activeJob?.id ?? null;
+      const selectedId = store.getState().results?.selectedJobId ?? null;
+      const finishedJobIds = new Set();
+      const csvExportJobIds = new Set();
+      for (const item of evt.recent_events) {
+        const jobId = item?.job_id;
+        if (!jobId) {
+          continue;
+        }
+        const relevant =
+          (activeId !== null && Number(jobId) === Number(activeId)) ||
+          (selectedId !== null && Number(jobId) === Number(selectedId));
+        if (!relevant) {
+          continue;
+        }
+        if (item.type === 'job_finished') {
+          finishedJobIds.add(Number(jobId));
+        } else if (item.type === 'csv_export') {
+          csvExportJobIds.add(Number(jobId));
+        }
+      }
+      for (const id of finishedJobIds) {
+        refreshResultsAndJobsForEvent(id, { includeItems: true });
+      }
+      for (const id of csvExportJobIds) {
+        if (!finishedJobIds.has(id)) {
+          refreshResultsAndJobsForEvent(id, { includeItems: false });
+        }
       }
     }
   });
@@ -575,6 +667,10 @@ export async function bootstrapApp(options = {}) {
   const routeHotkeys = { 1: 'workspace', 2: 'results', 3: 'logs', 4: 'settings', 5: 'about' };
   const onKeyDown = (evt) => {
     if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && routeHotkeys[evt.key]) {
+      const modalRoot = document.getElementById('modalRoot');
+      if (modalRoot && !modalRoot.hidden) {
+        return;
+      }
       evt.preventDefault();
       router.navigate(routeHotkeys[evt.key]);
     }

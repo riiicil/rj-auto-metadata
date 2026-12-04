@@ -1,5 +1,6 @@
 import { renderIcon } from './icons.js';
 import { escapeHtml } from './custom_controls.js';
+import { captureModalTrigger, installModalFocusTrap } from './modal_focus.js';
 import {
   DONATION_URL,
   getDonationVariant,
@@ -30,8 +31,10 @@ export function openConfirmDialog({
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   let closed = false;
   let confirmed = false;
+  let releaseFocusTrap = () => {};
   const onKeyDown = (evt) => {
     if (evt.key === 'Escape') {
       close();
@@ -51,6 +54,7 @@ export function openConfirmDialog({
     modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
+    releaseFocusTrap();
     if (!confirmed && typeof onCancel === 'function') {
       onCancel();
     }
@@ -91,6 +95,7 @@ export function openConfirmDialog({
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
   document.addEventListener('keydown', onKeyDown);
 
   modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);
@@ -171,7 +176,9 @@ function openDismissibleCompletionModal({
     return null;
   }
 
+  const triggerEl = captureModalTrigger(modalRoot);
   let closed = false;
+  let releaseFocusTrap = () => {};
   const onKeyDown = (evt) => {
     if (evt.key === 'Escape') {
       close();
@@ -191,6 +198,7 @@ function openDismissibleCompletionModal({
     modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
+    releaseFocusTrap();
   };
 
   const variant = getDonationVariant(popupDonationSeq++);
@@ -227,6 +235,7 @@ function openDismissibleCompletionModal({
   `;
 
   modalRoot.hidden = false;
+  releaseFocusTrap = installModalFocusTrap(modalRoot, { restoreFocusTo: triggerEl });
   document.addEventListener('keydown', onKeyDown);
 
   modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);

@@ -190,7 +190,7 @@ export function mountAboutPage(container, ctx) {
                 <div class="rc-settings-row">
                   <div class="rc-settings-row-info">
                     <span class="rc-settings-row-label">Media Support (${formatCount} formats)</span>
-                    <span class="rc-settings-row-desc">JPG, PNG, WebP, TIFF, GIF, PSD, SVG, EPS, AI, MP4, MOV, MKV, AVI, WebM, and more.</span>
+                    <span class="rc-settings-row-desc">JPG, PNG, TIFF, GIF, PSD, SVG, EPS, AI, MP4, MOV, MKV, AVI, and more.</span>
                   </div>
                 </div>
                 <div class="rc-settings-row">
