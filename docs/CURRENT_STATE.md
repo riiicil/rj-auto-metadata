@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-04*  
 *Active Branch: `task/packaging-release`*  
-*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.9` Complete — Third-Party License Notices, Dist Bundling & Carryover Fixes)*
+*Current Milestone: Phase 6 Complete (`Sub-Phase 6.10` Complete — `v4.0.0` Release Ready, Awaiting Owner Merge/Tag Approval)*
 
 ---
 
@@ -14,7 +14,7 @@
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
-- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1`-`6.9` `[COMPLETE]`; `6.10` `[PLANNED]`)
+- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[COMPLETE]` (`6.1`-`6.10` `[COMPLETE]`)
 
 ---
 
@@ -24,7 +24,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
 | `dev` | Active Integration (`153cea4`) | Integration branch with Phases 0, 1, 2, 3, 4, and 5 merged `--no-ff` |
-| `task/packaging-release` | Active (`6.1`-`6.9` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
+| `task/packaging-release` | Active (`6.1`-`6.10` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -33,9 +33,9 @@
 
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
-| **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0-dev.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml`, `backend/uv.lock`, `.github/workflows/ci.yml`; legacy `src/` & `assets/` removed | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01`..`04.md` updated through Sub-Phase `6.9` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11 & Phase 6 specs | `[COMPLETE]` |
-| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py,cdp_smoke.mjs}`, complete `THIRD_PARTY_LICENSES.md` (`uvicorn[standard]` extras + `resvg_py` MIT + Electron `45.6.1`, 0 placeholders), `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, PyInstaller `--onedir` `backend/run.py`, `pnpm exec electron-builder`, `uv.lock`, `.github/workflows/ci.yml` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
+| **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml` (`4.0.0`), `backend/uv.lock` (`4.0.0`), `.github/workflows/ci.yml`, `SC.url`, `SUPPORT ME.url`; legacy `src/`, `assets/`, and 17 untracked v3 folders/zips removed | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `README.md`, `CHANGELOG.md` (`[4.0.0]`), `CONTRIBUTING.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01`..`04.md` synchronized through Sub-Phase `6.10` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11 & Phase 6 specs | `[COMPLETE]` |
+| **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py,cdp_smoke.mjs}`, complete `THIRD_PARTY_LICENSES.md` synced to `uv.lock` (`fastapi 0.165.1`, `uvicorn 0.55.0`, `resvg_py 0.5.0` MIT, `electron 45.6.1`, 0 placeholders), `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `SC.url` + `SUPPORT ME.url` bundled in `releases/v4.0.0.zip`, PyInstaller `--onedir` `backend/run.py`, `pnpm exec electron-builder`, `uv.lock`, `.github/workflows/ci.yml` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-4 core + Addendum 4-11 + Sub-Phases `6.1`-`6.9`: pinned FFmpeg `9.1` & fail-closed SHA-256 tool downloads, hardened structural/regex model filtering + token limits + `_supports_low_reasoning_effort()`, SQL `GROUP BY` rollups, persisted `JobItem.size_bytes`, pooled `httpx.AsyncClient`, worker-thread DNS validation, bounded WS queues (`1000`), Maintenance & Reset endpoints, and consolidated `.rjautometadata/tools/` w/ default-override legacy migration | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `pnpm exec electron-builder --win` pack script, `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ async `safeStorage`, consolidated `getToolsDir()`, cleaned allowlist, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, async DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
 | **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.9`: Results `#resTruncationNotice`, `"Don't show this dialog again"` (`skip_move_originals_confirm`), `openConfirmDialog()` mid-flight async lock, `Settings -> Maintenance & Reset` (`Open Logs Folder`, `Reset Settings`, `Factory Reset`), `SettingsAutosave.cancel()`, `AppStore.resetUiPreferences`/`resetAllState`, Bulk PNG EXIF, 5-key sorts, offline/safeStorage banners, and accessible modals/tables | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[COMPLETE]` |
@@ -44,7 +44,7 @@
 
 ## 4. What Exists
 
-- **Root Manifests, CI & Git Config**: `.gitattributes`, `.gitignore`, `.github/workflows/ci.yml`, `package.json`, `pnpm-workspace.yaml`, `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `LICENSE` (MIT), `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `THIRD_PARTY_LICENSES.md`.
+- **Root Manifests, CI & Git Config**: `.gitattributes`, `.gitignore`, `.github/workflows/ci.yml`, `package.json` (`4.0.0`), `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `LICENSE` (MIT), `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `THIRD_PARTY_LICENSES.md`, `SC.url`, `SUPPORT ME.url`.
 - **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md`, `references/`, `agent-logs/2026-11-{28,29,30}.md`, `agent-logs/2026-12-{01,02,03,04}.md`.
 - **Backend (`backend/`)**: `run.py`, `pyproject.toml`, `uv.lock`, `app/{main.py,core/*,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,logs,exports}.py,services/{dependency_service,provider_service,media_prep_service,thumbnail_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}`.
 - **Desktop Shell & UI (`electron/`, `frontend/`)**: `electron/src/{main,preload}.ts`, `resources/icons/`, `frontend/{index.html,app.js,router.js,state.js,styles/*,services/*,pages/*,components/*}` (including `frontend/components/modal_focus.js` and 3 variable `.woff2` fonts in `frontend/assets/fonts/`).
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Phase 6 (`6.10`)**: Final `v4.0.0` release prep (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md` `[4.0.0]`, version bump via `scripts/sync_version.py`, `uv lock --project backend`, full `scripts/build.ps1 -Clean` + clean-Windows NSIS/Portable E2E verification).
+- **None (Phase 0-6 Complete — `v4.0.0` Ready for Owner-Approved Release Cutover)**: All planned v4 rebuild and pre-release hardening work (`0.1`-`6.10`) is implemented and verified on `task/packaging-release`; awaiting owner confirmation for `docs/GIT_POLICY.md` Section 7.C merge (`task/packaging-release` -> `dev` -> `main`), annotated tag `v4.0.0`, and remote push (plus optional clean-Windows VM NSIS/Portable interactive E2E run).
 
 ---
 
@@ -237,14 +237,17 @@
   - Updated `backend/app/core/ai_client.py` per live `/models` audit and owner-confirmed rules: added structural Tier 2C `output_modalities` check, KoboiLLM non-`"chat"` `mode` rejection, `shutdown_date`/`expiration_date` (`30`-day horizon) exclusion, KoboiLLM/Aivene token limit extraction (`max_input_tokens`, `architecture.context_window`/`max_completion_tokens`), updated `MODEL_DENYLIST_REGEX`/`MODEL_ALLOWLIST_REGEX` (allowing `gemma-4-*`, keeping `gemini-2.5-flash-lite` & `gemini-3.5-flash-lite`), and refined `_supports_low_reasoning_effort()` (excluding `gpt-*-pro` and `gemini-3.1/3.5-flash-lite`, adding `gemini-*-latest` and OpenRouter/Aivene default-high vision reasoning models).
   - Switched `electron/package.json` `pack` from `npx --yes` to `pnpm exec electron-builder --win`, removed undeclared `--collect-data tzdata` from `scripts/build.ps1`, generated and committed `backend/uv.lock`, added `.github/workflows/ci.yml` (`windows-latest` running `scripts/check.ps1`), hardened `scripts/dev.ps1` listening-port PID command-line inspection, fixed `backend/app/api/providers.py` docstring (`6` presets), and added `scripts/cdp_smoke.mjs`.
   - Expanded unit/contract tests (`tests/backend/unit/{test_dependency_service,test_ai_client}.py`, `tests/frontend/ui_contracts_and_lint.test.mjs`), passed `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, `71` frontend `node --test`, `188` backend `pytest`, Ruff & Electron clean), and passed `node scripts/cdp_smoke.mjs --mode dev` (`[CDP_SMOKE_OK]`, `0` errors).
-- **Sub-Phase 6.9 *(this commit)***:
-  - Updated `scripts/generate_licenses.py` to traverse declared runtime extras (`uvicorn[standard]` -> `httptools`, `python-dotenv`, `PyYAML`, `watchfiles`, `websockets`, skipping non-win32 `uvloop`) using `packaging.requirements.Requirement` (with stdlib fallback), detect licenses from `License-File` / `.dist-info/licenses/*` (`_detect_license_from_text()`, `_extract_license_from_files()`, resolving `resvg_py 0.5.0` to `MIT`), and emit LF endings cleanly; regenerated `THIRD_PARTY_LICENSES.md` with zero `See package metadata`/`See package.json` placeholders and `electron 45.6.1`.
-  - Added `../LICENSE` -> `LICENSE` and `../THIRD_PARTY_LICENSES.md` -> `THIRD_PARTY_LICENSES.md` to `electron/package.json` `build.extraResources`.
-  - Resolved carryover fixes: updated `get_legacy_windows_tools_dir()` and `migrate_legacy_tools_dir()` (`backend/app/core/config.py`) so Electron's default `RJ_APP_DATA_DIR`/`RJ_TOOLS_DIR` injection still runs legacy per-tool migration and factory-reset cleanup, added a `submitting` async guard locking close/cancel/checkbox controls during `openConfirmDialog()` `onConfirm` (`frontend/components/dialog_modal.js`), and removed leftover `'.webp'` from `ALLOWED_OPEN_FILE_EXTENSIONS` (`electron/src/main.ts`).
-  - Added `tests/backend/unit/test_generate_licenses.py`, expanded `tests/backend/unit/test_db_and_settings.py`, `tests/frontend/pages_and_controls.test.mjs`, and `tests/frontend/ui_contracts_and_lint.test.mjs`, passed Ruff on `scripts/generate_licenses.py`, and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK]`, `73` frontend `node --test`, `192` backend `pytest`, Ruff & Electron clean).
+- **Sub-Phase 6.9 (`b519701`)**:
+  - Updated `scripts/generate_licenses.py` to traverse declared runtime extras (`uvicorn[standard]` -> `httptools`, `python-dotenv`, `PyYAML`, `watchfiles`, `websockets`, skipping non-win32 `uvloop`) and resolve `resvg_py 0.5.0` to `MIT` from its `.dist-info/licenses/LICENSE` notice, regenerated `THIRD_PARTY_LICENSES.md` with zero `See package metadata`/`See package.json` placeholders and `electron 45.6.1`, and bundled `LICENSE` + `THIRD_PARTY_LICENSES.md` in `electron/package.json` `extraResources`.
+  - Resolved carryover fixes (`config.py` legacy tools migration under default `RJ_APP_DATA_DIR`/`RJ_TOOLS_DIR`, `dialog_modal.js` `submitting` async guard, `main.ts` `.webp` allowlist removal) and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `73` frontend `node --test`, `192` backend `pytest`).
+- **Sub-Phase 6.10 *(this commit)***:
+  - Bumped canonical root `package.json` to `4.0.0`, synchronized `electron/package.json` (`4.0.0`) and `backend/pyproject.toml` (`4.0.0`) via `scripts/sync_version.py`, refreshed `backend/uv.lock` (`4.0.0`), synced `.venv` (`--extra dev --extra build --frozen`), and regenerated `THIRD_PARTY_LICENSES.md` matching locked wheel versions (`fastapi 0.165.1`, `idna 3.21`, `opentelemetry-api 1.45.3`, `pydantic-settings 2.16.4`, `uvicorn 0.55.0`).
+  - Rewrote `README.md` for v4.0.0 MIT/Electron/FastAPI, authored `CHANGELOG.md` `[4.0.0]` (including MIT transition, fresh v4 configuration, and Windows SmartScreen notes while removing historical dingbat symbols), updated `CONTRIBUTING.md` (removing broken `Section 13`), synchronized `AGENTS.md`, `DESIGN.md`, `docs/INDEX.md`, `docs/GIT_POLICY.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, and `docs/agent-logs/2026-12-04.md` (with `EMOJI_TOTAL=0`).
+  - Removed 17 untracked/ignored local v3 remnants (`v.3.12.1`, `v3.11.1`..`v3.12.3`, `dist_nuitka`, `installers`, `tools`, 6 `.zip` files, `setup.iss`), added `SC.url` + `SUPPORT ME.url` to root and wired them into `scripts/build.ps1`, consolidated Workspace preflight missing-tool banners + spacing (`frontend/pages/workspace.js`, `frontend/styles/{components,pages}.css`), eliminated the `5% -> 1%` dependency progress jump and fixed Ghostscript `[WinError 740]` via unelevated 7-Zip / `msiexec /a` extraction (`backend/app/services/dependency_service.py`), removed the redundant `Path` column and centered `Status`/`Action` in `.rc-dep-table` (`frontend/pages/settings.js`, `frontend/styles/components.css`), and added `Sub-Phase 6.10` release hygiene + banner + dependency regression tests.
+  - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc` + build, `75` frontend `node --test`, `193` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-x64.exe`, `releases/v4.0.0.zip` with 7 verified entries and `FORBIDDEN_IN_DIST=0`, `dist/win-unpacked/resources/{LICENSE,THIRD_PARTY_LICENSES.md}` verified), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.0 bridge=http://127.0.0.1:8765 routes=5 errors=0`).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Proceed to **Sub-Phase 6.10** (`chore(release): prepare v4.0.0 docs, changelog, and manifests`) on `task/packaging-release`.
+- Await explicit owner approval to execute the `docs/GIT_POLICY.md` Section 7.C release sequence (`task/packaging-release` -> `dev` -> `main`, annotated tag `v4.0.0`, and remote push) plus optional clean-Windows VM NSIS/Portable interactive smoke test.

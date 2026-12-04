@@ -219,7 +219,7 @@ if (-not $SkipElectronPackage) {
 
     try {
         Copy-Item -Path $SetupExe -Destination (Join-Path $ZipStage 'setup.exe') -Force
-        foreach ($extraFile in @('README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_LICENSES.md')) {
+        foreach ($extraFile in @('README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_LICENSES.md', 'SC.url', 'SUPPORT ME.url')) {
             $srcPath = Join-Path $RepoRoot $extraFile
             if (-not (Test-Path $srcPath)) {
                 Write-Error "Required release archive file missing: $srcPath"

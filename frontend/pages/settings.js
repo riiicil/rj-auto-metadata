@@ -100,19 +100,17 @@ export function mountSettingsPage(container, ctx) {
             <div class="rc-dep-table-wrap">
               <table class="rc-dep-table">
                 <colgroup>
-                  <col style="width:28%;" />
-                  <col style="width:30%;" />
-                  <col style="width:12%;" />
-                  <col style="width:15%;" />
-                  <col style="width:15%;" />
+                  <col style="width:50%;" />
+                  <col style="width:16%;" />
+                  <col style="width:17%;" />
+                  <col style="width:17%;" />
                 </colgroup>
                 <thead>
                   <tr>
                     <th>Tool</th>
-                    <th>Path</th>
                     <th>Version</th>
-                    <th>Status</th>
-                    <th>Action</th>
+                    <th class="rc-dep-col-center">Status</th>
+                    <th class="rc-dep-col-center">Action</th>
                   </tr>
                 </thead>
                 <tbody id="setDepsTbody"></tbody>
@@ -244,7 +242,6 @@ export function mountSettingsPage(container, ctx) {
       const isDownloading = isPendingLocal || ACTIVE_DOWNLOAD_STATES.has(dlState);
       const installed = Boolean(info.installed ?? info.available);
       const errorMsg = dl.error || info.error || '';
-      const resolvedPath = String(info.path || info.executable || '').trim() || '-';
       const versionText = String(info.version || '').trim() || '-';
 
       let statusBadge;
@@ -315,10 +312,9 @@ export function mountSettingsPage(container, ctx) {
             <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(tool.purpose)}</div>
             ${errorMsg ? `<div style="font-size:11px;color:var(--status-red);margin-top:2px;">${escapeHtml(errorMsg)}</div>` : ''}
           </td>
-          <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(resolvedPath)}">${escapeHtml(resolvedPath)}</td>
           <td class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(versionText)}">${escapeHtml(versionText)}</td>
-          <td>${statusBadge}</td>
-          <td>${actionHtml}</td>
+          <td class="rc-dep-col-center">${statusBadge}</td>
+          <td class="rc-dep-col-center"><div class="rc-dep-action-cell">${actionHtml}</div></td>
         </tr>
       `;
     }).join('');

@@ -454,28 +454,32 @@ def test_download_tool_verifies_companion_sha256_url(
         )
 
 
-def test_ghostscript_exe_silent_installer_runs_safely(
+def test_ghostscript_exe_extracts_unelevated_with_system_or_msi_7zip(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     exe_payload = b"MZ-fake-ghostscript-installer"
     exe_sha = hashlib.sha256(exe_payload).hexdigest()
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, content=exe_payload, request=request)
+    msi_payload = b"MSI-fake-7zip-payload"
+    expected_msi_sha = hashlib.sha256(msi_payload).hexdigest()
+    monkeypatch.setattr(
+        dependency_service,
+        "_SEVEN_ZIP_MSI_SPEC",
+        dependency_service.ToolDownloadSpec(
+            tool="7zip",
+            url="https://www.7-zip.org/a/7z2409-x64.msi",
+            expected_sha256=expected_msi_sha,
+            archive_type="msi",
+            version="24.09",
+        ),
     )
 
-    recorded_cmds = []
+    def handle_request(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".msi"):
+            return httpx.Response(200, content=msi_payload, request=request)
+        return httpx.Response(200, content=exe_payload, request=request)
 
-    def fake_run_ok(cmd, **kwargs):
-        recorded_cmds.append((cmd, kwargs))
-        dest_bin = tmp_path / "tools" / "ghostscript" / "bin"
-        dest_bin.mkdir(parents=True, exist_ok=True)
-        (dest_bin / "gswin64c.exe").write_bytes(b"installed-gs")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run_ok)
-    monkeypatch.setattr(dependency_service, "probe_tool_version", lambda _t, _p: "10.08.0")
-
+    transport = httpx.MockTransport(handle_request)
     spec = dependency_service.ToolDownloadSpec(
         tool="ghostscript",
         url="https://downloads.example.com/gs10080w64.exe",
@@ -483,24 +487,120 @@ def test_ghostscript_exe_silent_installer_runs_safely(
         archive_type="exe",
         version="10.08.0",
     )
+
+    # 1. System 7z present -> extracts directly without downloading 7z.msi
+    fake_7z = tmp_path / "sys7z" / "7z.exe"
+    fake_7z.parent.mkdir(parents=True, exist_ok=True)
+    fake_7z.write_bytes(b"7z-exe")
+    monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: fake_7z)
+    monkeypatch.setattr(dependency_service, "probe_tool_version", lambda _t, _p: "10.08.0")
+
+    recorded_cmds: list[list[str]] = []
+
+    def fake_run_with_sys_7z(cmd, **_kwargs):
+        recorded_cmds.append(list(cmd))
+        out_arg = next(a for a in cmd if str(a).startswith("-o"))
+        extract_root = Path(str(out_arg)[2:])
+        (extract_root / "bin").mkdir(parents=True, exist_ok=True)
+        (extract_root / "bin" / "gswin64c.exe").write_bytes(b"installed-gs")
+        (extract_root / "bin" / "gsdll64.dll").write_bytes(b"gs-dll")
+        for sub_name in ("lib", "Resource", "iccprofiles"):
+            sub_dir = extract_root / sub_name
+            sub_dir.mkdir(parents=True, exist_ok=True)
+            (sub_dir / "marker.txt").write_text(sub_name, encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_with_sys_7z)
     result = dependency_service.download_tool("ghostscript", spec=spec, transport=transport)
     assert result["status"] == "installed"
     assert result["version"] == "10.08.0"
     assert Path(result["path"]).is_file()
-    cmd_invoked = recorded_cmds[0][0]
-    cmd_text = cmd_invoked if isinstance(cmd_invoked, str) else " ".join(cmd_invoked)
-    assert "/S" in cmd_text
-    assert f"/D={tmp_path / 'tools' / 'ghostscript'}" in cmd_text
-    assert '"/D=' not in cmd_text
+    assert recorded_cmds[0][0] == str(fake_7z)
+    assert recorded_cmds[0][1:3] == ["x", "-y"]
+    gs_root = tmp_path / "tools" / "ghostscript"
+    assert (gs_root / "bin" / "gsdll64.dll").is_file()
+    for sub_name in ("lib", "Resource", "iccprofiles"):
+        assert (gs_root / sub_name / "marker.txt").is_file()
 
-    # Non-zero exit code from NSIS installer raises DownloadVerificationError
+    # 2. System 7z missing -> downloads verified 7z.msi, runs msiexec /a, then extracts Ghostscript
+    monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: None)
+    msi_and_7z_cmds: list[list[str]] = []
+
+    def fake_run_msi_fallback(cmd, **_kwargs):
+        cmd_list = [str(c) for c in cmd]
+        msi_and_7z_cmds.append(cmd_list)
+        if cmd_list[0] == "msiexec":
+            target_arg = next(a for a in cmd_list if a.startswith("TARGETDIR="))
+            target_dir = Path(target_arg.split("=", 1)[1])
+            seven_bin = target_dir / "Files" / "7-Zip" / "7z.exe"
+            seven_bin.parent.mkdir(parents=True, exist_ok=True)
+            seven_bin.write_bytes(b"unpacked-7z")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        out_arg = next(a for a in cmd_list if a.startswith("-o"))
+        extract_root = Path(out_arg[2:])
+        (extract_root / "bin").mkdir(parents=True, exist_ok=True)
+        (extract_root / "bin" / "gswin64c.exe").write_bytes(b"installed-gs-msi")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_msi_fallback)
+    res_msi = dependency_service.download_tool("ghostscript", spec=spec, transport=transport)
+    assert res_msi["status"] == "installed"
+    assert any(c[0] == "msiexec" and "/a" in c and "/qn" in c for c in msi_and_7z_cmds)
+    assert any(Path(c[0]).name.lower() == "7z.exe" and c[1] == "x" for c in msi_and_7z_cmds)
+
+    # 3. Non-zero 7z exit code raises DownloadVerificationError cleanly
+    monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: fake_7z)
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda _cmd, **_kwargs: SimpleNamespace(returncode=2, stdout="", stderr="err"),
+        lambda _cmd, **_kwargs: SimpleNamespace(returncode=2, stdout="", stderr="extract error"),
     )
     with pytest.raises(dependency_service.DownloadVerificationError, match="exited with code 2"):
         dependency_service.download_tool("ghostscript", spec=spec, transport=transport)
+
+
+def test_download_tool_emits_monotonic_progress_without_initial_jump(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("exiftool.exe", b"x" * 160_000)
+    payload = buf.getvalue()
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            headers={"Content-Length": str(len(payload))},
+            content=payload,
+            request=request,
+        )
+    )
+    monkeypatch.setattr(dependency_service, "probe_tool_version", lambda _t, _p: "13.64")
+
+    snapshots: list[tuple[str, float]] = []
+    orig_set = dependency_service._set_download_status
+
+    def spy_set(tool: str, **fields: object) -> None:
+        orig_set(tool, **fields)
+        cur = dependency_service.get_downloads_status()[tool]
+        pct = float(str(cur.get("progress") or "0").rstrip("%") or 0)
+        snapshots.append((str(cur.get("status") or ""), pct))
+
+    monkeypatch.setattr(dependency_service, "_set_download_status", spy_set)
+
+    spec = dependency_service.ToolDownloadSpec(
+        tool="exiftool",
+        url="https://downloads.example.com/exiftool.zip",
+        expected_sha256=expected_sha,
+    )
+    dependency_service.download_tool("exiftool", spec=spec, transport=transport)
+
+    assert snapshots[0] == ("connecting", 0.0)
+    assert snapshots[-1] == ("installed", 100.0)
+    assert any(st == "downloading" and 0.0 < pct < 95.0 for st, pct in snapshots)
+    assert any(st == "extracting" and pct == 96.0 for st, pct in snapshots)
+    pct_values = [pct for _, pct in snapshots]
+    assert pct_values == sorted(pct_values)
 
 
 def test_live_download_enforces_dns_resolution_guard(

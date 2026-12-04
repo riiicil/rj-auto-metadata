@@ -611,3 +611,49 @@ test('Sub-Phase 6.9 contracts: complete THIRD_PARTY_LICENSES.md, extraResources 
   assert.ok(openExtMatch, 'Expected ALLOWED_OPEN_FILE_EXTENSIONS in electron/src/main.ts');
   assert.equal(openExtMatch[1].includes("'.webp'"), false);
 });
+
+test('Sub-Phase 6.10 contracts: v4.0.0 manifests, uv.lock, README, CHANGELOG, and CONTRIBUTING hygiene', () => {
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
+
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
+  const electronPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
+  );
+  assert.equal(rootPkg.version, '4.0.0');
+  assert.equal(electronPkg.version, '4.0.0');
+
+  const pyproject = fs.readFileSync(path.join(repoRoot, 'backend', 'pyproject.toml'), 'utf-8');
+  assert.match(pyproject, /^version\s*=\s*"4\.0\.0"/m);
+
+  const uvLock = fs.readFileSync(path.join(repoRoot, 'backend', 'uv.lock'), 'utf-8');
+  assert.match(
+    uvLock,
+    /\[\[package\]\]\s*\r?\nname\s*=\s*"rj-auto-metadata-backend"\s*\r?\nversion\s*=\s*"4\.0\.0"/
+  );
+
+  const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf-8');
+  assert.ok(readme.includes('4.0.0'), 'README.md must reference version 4.0.0');
+  assert.ok(readme.includes('MIT License'), 'README.md must state MIT License');
+  for (const forbidden of ['AGPL-3.0', 'GTK3', 'requirements.txt', 'main.py', 'Groq', 'Mistral', 'Blackbox']) {
+    assert.equal(
+      readme.includes(forbidden),
+      false,
+      `README.md must not contain stale v3 reference "${forbidden}"`
+    );
+  }
+  assert.equal(emojiRe.test(readme), false, 'README.md must not contain native emoji');
+
+  const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf-8');
+  assert.ok(changelog.includes('## [4.0.0]'), 'CHANGELOG.md must include ## [4.0.0]');
+  assert.equal(emojiRe.test(changelog), false, 'CHANGELOG.md must not contain native emoji');
+
+  const contributing = fs.readFileSync(path.join(repoRoot, 'CONTRIBUTING.md'), 'utf-8');
+  assert.equal(contributing.includes('Section 13'), false, 'CONTRIBUTING.md must not contain stale Section 13 reference');
+  assert.equal(emojiRe.test(contributing), false, 'CONTRIBUTING.md must not contain native emoji');
+
+  assert.ok(fs.existsSync(path.join(repoRoot, 'SC.url')), 'Expected SC.url in repo root');
+  assert.ok(fs.existsSync(path.join(repoRoot, 'SUPPORT ME.url')), 'Expected SUPPORT ME.url in repo root');
+  const buildPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'build.ps1'), 'utf-8');
+  assert.ok(buildPs1.includes("'SC.url'"), 'scripts/build.ps1 must package SC.url');
+  assert.ok(buildPs1.includes("'SUPPORT ME.url'"), 'scripts/build.ps1 must package SUPPORT ME.url');
+});

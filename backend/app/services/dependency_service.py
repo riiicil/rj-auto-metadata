@@ -59,6 +59,13 @@ class ToolDownloadSpec:
 _DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parents[1] / "data" / "tools_manifest.json"
 _SHA256_HEX_RE = re.compile(r"\b([a-fA-F0-9]{64})\b")
 _SHA256_EXACT_RE = re.compile(r"^[a-f0-9]{64}$")
+_SEVEN_ZIP_MSI_SPEC = ToolDownloadSpec(
+    tool="7zip",
+    url="https://www.7-zip.org/a/7z2409-x64.msi",
+    expected_sha256="ec6af1ea0367d16dde6639a89a080a524cebc4d4bedfe00ed0cac4b865a918d8",
+    archive_type="msi",
+    version="24.09",
+)
 
 
 def load_tool_manifest(manifest_path: Path | None = None) -> dict[str, ToolDownloadSpec]:
@@ -423,9 +430,10 @@ def _install_ghostscript_from_staging(staging_dir: Path, dest_dir: Path) -> Path
             if dll_src.is_file():
                 shutil.copy2(dll_src, bin_dir / dll_name)
 
-        lib_dir = exe_src.parent.parent / "lib"
-        if lib_dir.is_dir():
-            shutil.copytree(lib_dir, tmp_target / "lib", dirs_exist_ok=True)
+        for sub_name in ("lib", "Resource", "iccprofiles"):
+            sub_dir = exe_src.parent.parent / sub_name
+            if sub_dir.is_dir():
+                shutil.copytree(sub_dir, tmp_target / sub_name, dirs_exist_ok=True)
 
         if dest_dir.exists():
             shutil.rmtree(dest_dir, ignore_errors=True)
@@ -503,45 +511,111 @@ def _fetch_remote_sha256(
     )
 
 
-def _install_ghostscript_from_exe(installer_path: Path, dest_dir: Path) -> Path:
-    """Run the verified Ghostscript NSIS Windows installer silently into dest_dir."""
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir, ignore_errors=True)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+def _find_system_7z() -> Path | None:
+    """Locate an existing 7z.exe binary on PATH or standard Windows install locations."""
+    for cmd in ("7z", "7z.exe"):
+        found = shutil.which(cmd)
+        if found and Path(found).is_file():
+            return Path(found)
+    for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+        root = (os.environ.get(env_key) or "").strip()
+        if root:
+            candidate = Path(root) / "7-Zip" / "7z.exe"
+            if candidate.is_file():
+                return candidate
+    return None
 
-    # NSIS requires /D=<path> as the final unquoted parameter even when path contains spaces.
-    if os.name == "nt":
-        cmd: str | list[str] = f'"{installer_path}" /S /D={dest_dir}'
-    else:
-        cmd = [str(installer_path), "/S", f"/D={dest_dir}"]
 
+def _resolve_7z_extractor(
+    work_dir: Path,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> Path:
+    """Return system 7z.exe or unpack pinned 7-Zip MSI unelevated via msiexec /a."""
+    existing = _find_system_7z()
+    if existing is not None:
+        return existing
+
+    msi_path = work_dir / "7z.msi"
+    actual_sha = _stream_download_archive(
+        _SEVEN_ZIP_MSI_SPEC,
+        msi_path,
+        progress_cb=None,
+        transport=transport,
+    )
+    if actual_sha != _SEVEN_ZIP_MSI_SPEC.expected_sha256:
+        raise DownloadVerificationError(
+            f"SHA-256 checksum mismatch for 7-Zip helper: expected {_SEVEN_ZIP_MSI_SPEC.expected_sha256}, got {actual_sha}."
+        )
+
+    extract_7z_dir = work_dir / "7z"
+    extract_7z_dir.mkdir(parents=True, exist_ok=True)
     kwargs: dict[str, Any] = {
         "capture_output": True,
         "text": True,
-        "timeout": 180,
+        "timeout": 90,
         "check": False,
     }
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
     try:
-        proc = subprocess.run(cmd, **kwargs)
+        proc = subprocess.run(
+            ["msiexec", "/a", str(msi_path), "/qn", f"TARGETDIR={extract_7z_dir}"],
+            **kwargs,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise DownloadVerificationError(f"Ghostscript installer execution failed: {exc}") from exc
+        raise DownloadVerificationError(
+            f"Failed to unpack 7-Zip helper for Ghostscript extraction: {exc}"
+        ) from exc
 
     if proc.returncode != 0:
         raise DownloadVerificationError(
-            f"Ghostscript silent installer exited with code {proc.returncode}."
+            f"msiexec exited with code {proc.returncode} while unpacking 7-Zip helper."
         )
 
-    for exe_name in ("gswin64c.exe", "gswin32c.exe"):
-        candidate = dest_dir / "bin" / exe_name
-        if candidate.is_file():
-            return candidate
+    candidates = [
+        p for p in extract_7z_dir.rglob("*") if p.is_file() and p.name.lower() == "7z.exe"
+    ]
+    if not candidates:
+        raise DownloadVerificationError("7z.exe was not found after unpacking 7-Zip MSI.")
+    return candidates[0]
 
-    raise DownloadVerificationError(
-        f"Ghostscript installer finished without creating '{dest_dir / 'bin' / 'gswin64c.exe'}'."
-    )
+
+def _install_ghostscript_from_exe(
+    installer_path: Path,
+    dest_dir: Path,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> Path:
+    """Extract Ghostscript binaries from the verified NSIS .exe without UAC elevation."""
+    with tempfile.TemporaryDirectory(prefix="rjam_gs_extract_", dir=str(installer_path.parent)) as tmp_dir:
+        work_path = Path(tmp_dir)
+        extract_dir = work_path / "staging"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        seven_zip = _resolve_7z_extractor(work_path, transport=transport)
+
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 180,
+            "check": False,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run(
+                [str(seven_zip), "x", "-y", f"-o{extract_dir}", str(installer_path)],
+                **kwargs,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise DownloadVerificationError(f"Ghostscript extraction failed: {exc}") from exc
+
+        if proc.returncode != 0:
+            raise DownloadVerificationError(
+                f"Ghostscript archive extraction exited with code {proc.returncode}."
+            )
+
+        return _install_ghostscript_from_staging(extract_dir, dest_dir)
 
 
 def _stream_download_archive(
@@ -575,6 +649,9 @@ def _stream_download_archive(
                 content_len_hdr = resp.headers.get("content-length")
                 total_bytes = int(content_len_hdr) if content_len_hdr and content_len_hdr.isdigit() else 0
                 downloaded = 0
+                last_pct = 0.0
+                if progress_cb:
+                    progress_cb("0%")
 
                 with open(archive_path, "wb") as out_fh:
                     for chunk in resp.iter_bytes(chunk_size=65536):
@@ -585,7 +662,9 @@ def _stream_download_archive(
                         downloaded += len(chunk)
                         if progress_cb and total_bytes > 0:
                             pct = min(95.0, (downloaded / total_bytes) * 95.0)
-                            progress_cb(f"{pct:.1f}%")
+                            if pct >= last_pct:
+                                last_pct = pct
+                                progress_cb(f"{pct:.1f}%")
 
                 if downloaded == 0:
                     raise DownloadVerificationError(
@@ -612,7 +691,7 @@ def download_tool(
     tools_root.mkdir(parents=True, exist_ok=True)
     dest_dir = get_tool_dir(name)
 
-    _set_download_status(name, status="downloading", progress="5%", error=None, sha256=None)
+    _set_download_status(name, status="connecting", progress="0%", error=None, sha256=None)
 
     with tempfile.TemporaryDirectory(prefix=f"rjam_dl_{name}_", dir=str(tools_root)) as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -672,12 +751,16 @@ def download_tool(
             elif archive_type == "exe" and name == "ghostscript":
                 _set_download_status(
                     name,
-                    status="installing",
+                    status="extracting",
                     progress="96%",
                     error=None,
                     sha256=actual_sha256,
                 )
-                installed_exe = _install_ghostscript_from_exe(archive_path, dest_dir)
+                installed_exe = _install_ghostscript_from_exe(
+                    archive_path,
+                    dest_dir,
+                    transport=transport,
+                )
             else:
                 raise DownloadVerificationError(
                     f"Unsupported installer archive type '{archive_type}' for '{name}'."
@@ -744,7 +827,7 @@ def start_background_download(
             "Another tool download is already in progress. Please wait for it to finish."
         )
 
-    _set_download_status(name, status="downloading", progress="0%", error=None, sha256=None)
+    _set_download_status(name, status="connecting", progress="0%", error=None, sha256=None)
 
     def _worker() -> None:
         try:

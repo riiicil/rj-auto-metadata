@@ -2298,15 +2298,20 @@ test('mountSettingsPage enforces Addendum 6 column order, 4-state dependency loc
     assert.equal(pill.dataset.state, 'idle');
     assert.equal(pill.hidden, true);
 
-    // 2. Table columns: Tool | Path | Version | Status | Action (no / Source or · path, single-page visible immediately)
-    const headers = doc.querySelectorAll('.rc-dep-table thead th').map((th) => th.textContent.trim());
-    assert.deepEqual(headers, ['Tool', 'Path', 'Version', 'Status', 'Action']);
+    // 2. Table columns: Tool | Version | Status | Action (centered Status & Action headers/cells, single-page visible immediately)
+    const headerEls = doc.querySelectorAll('.rc-dep-table thead th');
+    const headers = headerEls.map((th) => th.textContent.trim());
+    assert.deepEqual(headers, ['Tool', 'Version', 'Status', 'Action']);
+    assert.equal(headerEls[2].classList.contains('rc-dep-col-center'), true);
+    assert.equal(headerEls[3].classList.contains('rc-dep-col-center'), true);
 
     const exifCells = doc.querySelectorAll('[data-tool-row="exiftool"] td');
-    assert.equal(exifCells[1].textContent.trim(), 'C:\\exiftool\\exiftool.EXE');
-    assert.equal(exifCells[2].textContent.trim(), '13.26');
-    assert.equal(exifCells[2].textContent.includes('path'), false);
-    assert.equal(exifCells[3].textContent.trim(), 'Installed');
+    assert.equal(exifCells[1].textContent.trim(), '13.26');
+    assert.equal(exifCells[1].textContent.includes('path'), false);
+    assert.equal(exifCells[2].classList.contains('rc-dep-col-center'), true);
+    assert.equal(exifCells[2].textContent.trim(), 'Installed');
+    assert.equal(exifCells[3].classList.contains('rc-dep-col-center'), true);
+    assert.ok(exifCells[3].querySelector('.rc-dep-action-cell'));
 
     // Installed row renders disabled check-only icon button (no "Installed" text, never triggers downloadTool)
     const installedBtn = doc.querySelector('[data-tool-row="exiftool"] [data-dep-state="installed"]');
@@ -5788,6 +5793,60 @@ test('Sub-Phase 6.9 carryover: openConfirmDialog locks close/cancel controls dur
     assert.equal(receivedDontShow, true);
     assert.equal(modalRoot.hidden, true);
     assert.equal(resolvedCancelCount, 0);
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Workspace consolidates multiple missing external tool warnings into one clean banner with hidden empty state', () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom);
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+
+    const host = doc.getElementById('wsPreflightBannerHost');
+    assert.ok(host);
+    assert.equal(host.hidden, true);
+
+    ctx.store.patchWorkspace({
+      inspection: {
+        errors: [],
+        warnings: [
+          'ExifTool is not installed; install it in Settings -> External CLI Dependencies or disable embedding.',
+          'Ghostscript is required to rasterize .eps/.ai vector files; download it in Settings -> External CLI Dependencies.',
+          'FFmpeg is not installed for video frame extraction; download it in Settings -> External CLI Dependencies.',
+          'Input and output directories are the same; copied outputs will use collision suffixes (1) to preserve originals.'
+        ]
+      }
+    });
+
+    assert.equal(host.hidden, false);
+    const warnings = host.querySelectorAll('.banner--warning');
+    assert.equal(warnings.length, 2);
+    const toolsBtns = host.querySelectorAll('.ws-open-settings-tools');
+    assert.equal(toolsBtns.length, 1);
+
+    const toolTitle = warnings[0].querySelector('.ws-banner-title')?.textContent || '';
+    const toolDesc = warnings[0].querySelector('.ws-banner-desc')?.textContent || '';
+    assert.equal(toolTitle, 'Missing external tools: ExifTool, Ghostscript, FFmpeg');
+    assert.equal(
+      toolDesc,
+      'Required for EXIF embedding, .eps/.ai vectors, and video frames. Install in Settings -> External CLI Dependencies.'
+    );
+    assert.ok(
+      warnings[1].textContent.includes('Input and output directories are the same')
+    );
+
+    toolsBtns[0].click();
+    assert.deepEqual(ctx.navCalls, ['settings']);
+
+    ctx.store.patchWorkspace({ inspection: { errors: [], warnings: [] } });
+    assert.equal(host.hidden, true);
+    assert.equal(host.innerHTML, '');
+
+    unmount();
+    ctx.autosave.dispose();
   } finally {
     dom.cleanup();
   }

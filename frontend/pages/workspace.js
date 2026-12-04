@@ -231,7 +231,7 @@ export function mountWorkspacePage(container, ctx) {
           </div>
 
           <div class="studio-stage-body" id="wsStageBody">
-            <div id="wsPreflightBannerHost"></div>
+            <div class="ws-preflight-banners" id="wsPreflightBannerHost" hidden></div>
             <div id="wsQueueHost" style="flex:1;display:flex;flex-direction:column;"></div>
           </div>
           <div id="wsPaginationHost" hidden></div>
@@ -1694,6 +1694,22 @@ export function mountWorkspacePage(container, ctx) {
 
   let lastPreflightHtml = null;
 
+  const PREFLIGHT_TOOL_RULES = [
+    { key: 'exiftool', name: 'ExifTool', purpose: 'EXIF embedding', regex: /exiftool/i },
+    { key: 'ghostscript', name: 'Ghostscript', purpose: '.eps/.ai vectors', regex: /ghostscript/i },
+    { key: 'ffmpeg', name: 'FFmpeg', purpose: 'video frames', regex: /ffmpeg/i }
+  ];
+
+  function joinReadableList(items) {
+    if (items.length <= 1) {
+      return items[0] || '';
+    }
+    if (items.length === 2) {
+      return `${items[0]} and ${items[1]}`;
+    }
+    return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+  }
+
   function renderPreflightBanners(state) {
     const preflightHost = container.querySelector('#wsPreflightBannerHost');
     const inspection = state.workspace?.inspection;
@@ -1706,20 +1722,57 @@ export function mountWorkspacePage(container, ctx) {
 
     const banners = [];
     if (stageErrorMsg) {
-      banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(stageErrorMsg)}</span></div>`);
+      banners.push(
+        `<div class="banner banner--danger">${renderIcon('xCircle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(stageErrorMsg)}</span></div></div>`
+      );
     }
     if (inspection) {
       for (const err of inspection.errors || []) {
-        banners.push(`<div class="banner banner--danger">${renderIcon('xCircle')}<span>${escapeHtml(err)}</span></div>`);
-      }
-      for (const warn of inspection.warnings || []) {
-        const isToolWarn = /exiftool|ghostscript|ffmpeg|settings/i.test(warn);
         banners.push(
-          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<span style="flex:1;">${escapeHtml(warn)}</span>${
-            isToolWarn
-              ? '<button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button>'
-              : ''
-          }</div>`
+          `<div class="banner banner--danger">${renderIcon('xCircle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(err)}</span></div></div>`
+        );
+      }
+
+      const missingToolsMap = new Map();
+      const otherToolWarnings = [];
+      const generalWarnings = [];
+      for (const warn of inspection.warnings || []) {
+        const matchedRule = PREFLIGHT_TOOL_RULES.find((rule) => rule.regex.test(warn));
+        if (matchedRule) {
+          if (!missingToolsMap.has(matchedRule.key)) {
+            missingToolsMap.set(matchedRule.key, matchedRule);
+          }
+        } else if (/settings/i.test(warn)) {
+          otherToolWarnings.push(warn);
+        } else {
+          generalWarnings.push(warn);
+        }
+      }
+
+      const missingTools = [...missingToolsMap.values()];
+      if (missingTools.length > 0) {
+        const title =
+          missingTools.length === 1
+            ? `Missing external tool: ${missingTools[0].name}`
+            : `Missing external tools: ${missingTools.map((t) => t.name).join(', ')}`;
+        const purposesText = joinReadableList(missingTools.map((t) => t.purpose));
+        const exifHint =
+          missingTools.length === 1 && missingTools[0].key === 'exiftool'
+            ? ' or disable embedding'
+            : '';
+        const desc = `Required for ${purposesText}. Install in Settings -> External CLI Dependencies${exifHint}.`;
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<div class="ws-banner-body"><div class="ws-banner-title">${escapeHtml(title)}</div><div class="ws-banner-desc">${escapeHtml(desc)}</div></div><button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button></div>`
+        );
+      }
+      for (const warn of otherToolWarnings) {
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(warn)}</span></div><button type="button" class="btn btn--sm ws-open-settings-tools">External Tools</button></div>`
+        );
+      }
+      for (const warn of generalWarnings) {
+        banners.push(
+          `<div class="banner banner--warning">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title">${escapeHtml(warn)}</span></div></div>`
         );
       }
     }
@@ -1730,7 +1783,7 @@ export function mountWorkspacePage(container, ctx) {
         .replace(/^(?:Fatal Stop|Fatal error|Circuit Breaker)(?:\s*\([^)]*\))?:\s*/i, '')
         .trim();
       banners.push(
-        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span><strong>${label}${statusTag}:</strong> ${escapeHtml(cleanedReason || cb.reason || '')}</span></div>`
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title"><strong>${label}${statusTag}:</strong> ${escapeHtml(cleanedReason || cb.reason || '')}</span></div></div>`
       );
     } else if (job?.error_message && (job.status === 'failed' || job.status === 'aborted')) {
       const rawErr = String(job.error_message || '');
@@ -1739,10 +1792,11 @@ export function mountWorkspacePage(container, ctx) {
         ? `<strong>${escapeHtml(prefixMatch[1])}:</strong> ${escapeHtml(prefixMatch[2])}`
         : escapeHtml(rawErr);
       banners.push(
-        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<span>${formattedErr}</span></div>`
+        `<div class="banner banner--danger">${renderIcon('alertTriangle')}<div class="ws-banner-body"><span class="ws-banner-title">${formattedErr}</span></div></div>`
       );
     }
 
+    preflightHost.hidden = banners.length === 0;
     const nextHtml = banners.join('');
     if (nextHtml === lastPreflightHtml) {
       return;

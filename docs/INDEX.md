@@ -18,7 +18,7 @@ Every AI coding agent and contributor must read these documents in order before 
 | **6** | [`docs/GIT_POLICY.md`](GIT_POLICY.md) | Branch topology (`main`, `dev`, `legacy`, `task/<kebab-case>`), Conventional Commits, merge policy, remote push policy, and v4 SemVer synchronization rules. |
 | **7** | [`docs/CURRENT_STATE.md`](CURRENT_STATE.md) | Live phase status, branch matrix, subsystem inventory, and test/build status. |
 | **8** | [`docs/HANDOFF.md`](HANDOFF.md) | High-signal operational continuity brief from the immediate prior session. |
-| **9** | [`docs/ROADMAP.md`](ROADMAP.md) | v4 rebuild Phases 0-6 (19 atomic Sub-Phases `0.1`-`6.2`) and verification gates. |
+| **9** | [`docs/ROADMAP.md`](ROADMAP.md) | v4 rebuild Phases 0-6 (`0.1`-`6.10`) and verification gates. |
 | **10** | [`docs/DECISIONS.md`](DECISIONS.md) | Formal Architectural Decision Records (`ADR-001`..`ADR-008`). |
 | **11** | [`docs/references/`](references/) | Technical specifications (`platform_csv_schemas.md`, `exiftool_format_matrix.md`). |
 | **12** | [`docs/agent-logs/`](agent-logs/) | Daily chronological flight recorder logs (`YYYY-MM-DD.md`, newest entry at top). |
@@ -28,31 +28,35 @@ Every AI coding agent and contributor must read these documents in order before 
 
 ---
 
-## 2. Target Repository Layout (v4 Rebuild)
+## 2. Repository Layout (v4.0.0)
 
 ```text
 RJ_Auto_Metadata/
 ├── AGENTS.md                        # Root agent governance & required reading order
 ├── CLAUDE.md                        # Thin governance pointer to AGENTS.md
 ├── DESIGN.md                        # Raycast Dark Precision design system reference
-├── README.md                        # User & developer quickstart
+├── README.md                        # User & developer quickstart (v4.0.0 MIT)
 ├── CHANGELOG.md                     # Semantic Versioning release changelog
+├── CONTRIBUTING.md                  # Bug report & contribution guidelines
 ├── LICENSE                          # MIT License (see ADR-007)
-├── THIRD_PARTY_LICENSES.md          # Generated dependency licenses [Phase 6]
-├── package.json                     # Root workspace scripts (pnpm & Node >= 22)
+├── THIRD_PARTY_LICENSES.md          # Generated dependency & asset notices
+├── SC.url                           # GitHub repository shortcut packaged in release ZIP
+├── SUPPORT ME.url                   # Support link shortcut packaged in release ZIP
+├── package.json                     # Root workspace manifest (v4.0.0) & scripts
+├── pnpm-lock.yaml                   # Locked Node/Electron dependency graph
 ├── pnpm-workspace.yaml              # Workspace packages (electron)
 ├── .gitattributes                   # LF/CRLF line ending normalization rules
 ├── .gitignore                       # Ignores .venv, node_modules, dist, /tools/, /v[0-9]*/, *config*.json, logs/, bahan/, scratch/
+├── .github/workflows/ci.yml         # Windows CI verification workflow
 ├── bahan/                           # Consolidated local reference archive (gitignored)
 ├── scratch/                         # Temporary agent scripts & spike dumps (gitignored)
-├── resources/                       # Brand application icons (app.ico, app.png) [Phase 5-6]
+├── resources/                       # Brand application icons (app.ico, app.png)
 ├── docs/                            # Governance, Architecture, Roadmap, Decisions, References & Logs
-├── electron/                        # Hardened Electron desktop shell (main.ts, preload.ts) [Phase 5]
-├── frontend/                        # Zero-Build Vanilla HTML + CSS (@layer) + ES Modules UI [Phase 5]
-├── backend/                         # FastAPI (Python 3.11+) + SQLModel + AI/Media/EXIF/CSV services [Phase 1-4]
+├── electron/                        # Hardened Electron desktop shell (main.ts, preload.ts)
+├── frontend/                        # Zero-Build Vanilla HTML + CSS (@layer) + ES Modules UI
+├── backend/                         # FastAPI (Python 3.11+) + SQLModel + uv.lock + AI/Media/EXIF/CSV services
 ├── tests/
-│   ├── backend/                     # Offline pytest characterization, unit & integration tests [Phase 0-4]
-│   └── frontend/                    # Offline node --test UI, bridge & contract tests [Phase 5]
-├── scripts/                         # PowerShell & batch launchers / build pipeline [Phase 6]
-└── src/                             # Legacy v3.12.3 modules (retained until Phase 6.1 removal)
+│   ├── backend/                     # Offline pytest characterization, unit & integration tests
+│   └── frontend/                    # Offline node --test UI, bridge & contract tests
+└── scripts/                         # dev/app/check/build PowerShell scripts, sync_version.py, generate_licenses.py, cdp_smoke.mjs
 ```

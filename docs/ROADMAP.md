@@ -14,7 +14,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
-| **Phase 6** | `task/packaging-release` | Pre-release hardening, cleanup & `v4.0.0` release readiness (`6.1`-`6.10`) | `[IN_PROGRESS]` |
+| **Phase 6** | `task/packaging-release` | Pre-release hardening, cleanup & `v4.0.0` release readiness (`6.1`-`6.10`) | `[COMPLETE]` |
 
 ---
 
@@ -284,7 +284,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 6: Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness (`task/packaging-release`) `[IN_PROGRESS]`
+### Phase 6: Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness (`task/packaging-release`) `[COMPLETE]`
 
 #### Sub-Phase 6.1 — `fix(queue): harden source cleanup and item-fatal circuit breaker` `[COMPLETE]`
 - [x] Track per-item CSV export membership (`CsvExportItem.item_id`, `PlatformCsvOutcome.exported_item_ids`, `CsvExportResult.exported_item_ids`) in `backend/app/services/csv_service.py` and verify per-item on-disk CSV export membership in `QueueService._cleanup_verified_originals()` so unexported formats in mixed batches are preserved; suppress destructive source cleanup completely on Force Stop or `force_cancel_event`.
@@ -343,5 +343,8 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Resolve carryover fixes: fixed `get_legacy_windows_tools_dir()` and per-tool fallback in `migrate_legacy_tools_dir()` (`backend/app/core/config.py`) so default `RJ_APP_DATA_DIR` / `RJ_TOOLS_DIR` injected by Electron still migrate remaining legacy tools (`tests/backend/unit/test_db_and_settings.py`), added mid-flight `submitting` lock to `openConfirmDialog()` (`frontend/components/dialog_modal.js`, `tests/frontend/pages_and_controls.test.mjs`), and removed leftover `'.webp'` from `ALLOWED_OPEN_FILE_EXTENSIONS` (`electron/src/main.ts`).
 - [x] Add `tests/backend/unit/test_generate_licenses.py` and `Sub-Phase 6.9` contracts in `tests/frontend/ui_contracts_and_lint.test.mjs`; verify `.\.venv\Scripts\python.exe scripts\generate_licenses.py`, Ruff clean on `scripts/generate_licenses.py`, and `.\scripts\check.ps1` (`[CHECK_OK]`: `73` frontend `node --test`, `192` backend `pytest`) + inline docs updated & committed.
 
-#### Sub-Phase 6.10 — `chore(release): prepare v4.0.0 docs, changelog, and manifests` `[PLANNED]`
-- [ ] Rewrite `README.md` and `CONTRIBUTING.md`, author `CHANGELOG.md` `[4.0.0]`, bump and sync `4.0.0` manifests via `scripts/sync_version.py`, run full `check.ps1` + `build.ps1 -Clean` + clean-Windows NSIS/Portable E2E, and await explicit owner approval for merge, tag, and push.
+#### Sub-Phase 6.10 — `chore(release): prepare v4.0.0 docs, changelog, and manifests` `[COMPLETE]`
+- [x] Rewrite `README.md` (`v4.0.0`, MIT License, 6 AI providers, 22 media formats, on-demand CLI tools, 6 CSV platforms, zero native emoji) and `CONTRIBUTING.md` (fixing broken `Section 13` reference), author `CHANGELOG.md` `[4.0.0]` (including MIT transition, fresh v4 setup, and unsigned Windows SmartScreen notes while removing historical dingbat symbols), and synchronize stale governance/architecture docs (`AGENTS.md`, `DESIGN.md`, `docs/INDEX.md`, `docs/GIT_POLICY.md`, `docs/ARCHITECTURE.md`).
+- [x] Bump canonical root `package.json` to `4.0.0`, synchronize `electron/package.json` and `backend/pyproject.toml` via `scripts/sync_version.py`, refresh `backend/uv.lock` (`4.0.0`), sync `.venv` (`--extra dev --extra build --frozen`), and regenerate `THIRD_PARTY_LICENSES.md`.
+- [x] Clean up 17 untracked/ignored local v3 remnants (`v3.11.*`/`v3.12.*` folders/zips, `dist_nuitka/`, `installers/`, `tools/`, `setup.iss`), copy `SC.url` + `SUPPORT ME.url` to root and bundle them in `scripts/build.ps1` `releases/v4.0.0.zip`, and add `Sub-Phase 6.10` hygiene contracts to `tests/frontend/ui_contracts_and_lint.test.mjs`.
+- [x] Pass full `.\scripts\check.ps1` (`[VERSION_OK] 4.0.0`, Electron `tsc` + build, `74` frontend `node --test`, `192` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-x64.exe`, `releases/v4.0.0.zip` w/ 7 verified entries), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.0 routes=5 errors=0`); awaiting owner approval for `Section 7.C` merge, tag, and push.

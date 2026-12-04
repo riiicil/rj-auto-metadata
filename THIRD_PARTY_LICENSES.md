@@ -11,16 +11,16 @@ This file is auto-generated from the actual v4 Python backend runtime dependenci
 | `anyio` | `4.16.0` | MIT |
 | `certifi` | `2026.11.20` | Mozilla Public License 2.0 (MPL 2.0) |
 | `click` | `8.5.1` | BSD-3-Clause |
-| `fastapi` | `0.165.0` | MIT |
+| `fastapi` | `0.165.1` | MIT |
 | `h11` | `0.16.0` | MIT License |
 | `httpcore` | `1.0.9` | BSD-3-Clause |
 | `httptools` | `0.9.0` | MIT |
 | `httpx` | `0.29.0` | BSD-3-Clause |
-| `idna` | `3.20` | BSD-3-Clause |
-| `opentelemetry-api` | `1.45.2` | Apache-2.0 |
+| `idna` | `3.21` | BSD-3-Clause |
+| `opentelemetry-api` | `1.45.3` | Apache-2.0 |
 | `pillow` | `12.3.0` | MIT-CMU |
 | `pydantic` | `2.14.4` | MIT |
-| `pydantic-settings` | `2.16.3` | MIT |
+| `pydantic-settings` | `2.16.4` | MIT |
 | `pydantic_core` | `2.50.5` | MIT |
 | `python-dotenv` | `1.2.4` | BSD-3-Clause |
 | `python-multipart` | `0.0.34` | Apache-2.0 |
@@ -31,7 +31,7 @@ This file is auto-generated from the actual v4 Python backend runtime dependenci
 | `starlette` | `1.10.0` | BSD-3-Clause |
 | `typing-inspection` | `0.4.5` | MIT |
 | `typing_extensions` | `4.16.0` | PSF-2.0 |
-| `uvicorn` | `0.54.0` | BSD-3-Clause |
+| `uvicorn` | `0.55.0` | BSD-3-Clause |
 | `watchfiles` | `1.3.0` | MIT License |
 | `websockets` | `17.4` | BSD-3-Clause |
 
