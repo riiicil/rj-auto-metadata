@@ -1,4 +1,4 @@
-# Changelog
+# Changelog — RJ Auto Metadata
 
 All notable changes to this project will be documented in this file.
 
@@ -15,6 +15,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 -
+
+## [4.0.0] - 2026-12-04
+
+### Added
+- **Hardened Electron + Zero-Build Vanilla ESM + FastAPI Desktop Architecture:** Rebuilt the application on Electron `45.6.1` (`sandbox: true`, `contextIsolation: true`, `app://rjam/` custom protocol, offline CSP with bundled `Inter`, `JetBrains Mono`, and `Plus Jakarta Sans` fonts, per-launch `X-Bridge-Token` authentication, OS `safeStorage` key encryption, and clean `9s` graceful teardown with `taskkill /T /F` fallback), paired with a Zero-Build Vanilla HTML/`@layer` CSS/ESM UI styled with Raycast Dark Precision and a local FastAPI + SQLModel/SQLite WAL backend (`%LOCALAPPDATA%\.rjautometadata\`).
+- **5-Route Studio Interface:**
+  - **Workspace (`Ctrl+1`)**: Multi-source file/folder staging, List/Grid lazy `560px` thumbnails, live WebSocket `pipeline_step` row updates without DOM/animation flicker, collapsible debounced-autosave Inspector (`Output Setting`, `AI Engine`, `Prompt & Length Bounds`, `Pipeline & Concurrency`, `CSV Settings`), post-run `Retry Failed` recovery, and completion popups with offline Web Audio chime.
+  - **Results (`Ctrl+2`)**: Gallery and inline CSV table views (`Gallery | CSV`), synced job selector with inline delete, `Sort by` / media / status filters, Single-Item and Multi-Select Bulk Metadata Editors preserving manual stock/Editorial keywords, verbatim manual EXIF re-embed, and per-platform `Needs Re-export` status cards.
+  - **Logs (`Ctrl+3`)**: Persisted SQLite `job_logs` + real-time WebSocket session stream synced to Results job selection with severity filtering (`ALL`, `INFO`, `WARNING`, `ERROR`) and secret redaction.
+  - **Settings (`Ctrl+4`) & About (`Ctrl+5`)**: Single-scroll vision media prep defaults, on-demand external CLI dependency downloader (`ExifTool`, `Ghostscript`, `FFmpeg`), `Maintenance & Reset` (`Open Logs Folder`, `Reset Settings`, `Factory Reset`), keyboard shortcuts, and secret-free `Copy System Info`.
+- **Universal Async AI Vision Gateway:** Replaced per-provider modules with a single async `httpx` client across 6 canonical presets (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM`, `Aivene`, and SSRF-guarded `Custom`), dynamic `/models` fetching with 4-tier vision catalog filtering and `Show all`, zero hardcoded fallback model IDs (`MODEL_SELECTION_REQUIRED`), multi-key `Retry-After` cooldown rotation + dead-key failover (`401`/`402`/`403`), HTTP `400` parameter self-healing, `AI Guidance`, opt-in `Auto-Detect Mature / Nudity`, and `Editorial Content` preflight validation.
+- **Single-Pass Media Prep & Persistent Thumbnail Cache:** Upgraded vision preprocessing to `1024px / q82` single-pass across 22 supported formats (adding `.psd` composite support alongside `.jpg`, `.jpeg`, `.png`, `.tiff`, `.tif`, `.svg`, `.eps`, `.ai`, and 13 video/motion formats), replaced CairoSVG/GTK3 with self-contained offline `resvg-py` SVG rasterization, enforced Ghostscript `-dSAFER --`, and added a persistent `560px` JPEG thumbnail cache with bounded LRU eviction.
+- **Declarative ExifTool Embedder & 6-Platform CSV Exporter:** Built format-aware EXIF/IPTC/XMP profiles with persistent `-stay_open` worker execution, magic-byte mismatch detection, `-m` minor-error retry, opt-in PNG XMP embedding, default `<Output Folder>/output_csv/` exports for Adobe Stock, Shutterstock (canonical `Arts` & editorial datelines), 123RF (per-item country), Vecteezy (7 compatible formats, 6-column physical export), Depositphotos (5-column schema), and Miri Canvas (`Video` auto-detect), plus Windows `HTTP 423` file-lock detection.
+- **On-Demand Tools, Release Pipeline & CI:** Added SHA-256-pinned on-demand downloads for `ExifTool`, `Ghostscript`, and `FFmpeg` into `%LOCALAPPDATA%\.rjautometadata\tools\`, single-source SemVer sync (`scripts/sync_version.py`), locked Python dependencies (`backend/uv.lock`), automated `THIRD_PARTY_LICENSES.md` bundled in `extraResources`, `.github/workflows/ci.yml`, `scripts/check.ps1`, `scripts/build.ps1`, and `scripts/cdp_smoke.mjs`.
+
+### Changed
+- **License Transition to MIT:** Transitioned active v4 development and distribution licensing from AGPL-3.0 to the **MIT License** (`LICENSE`, `package.json`, `electron/package.json`), made possible by removing bundled external GPL/AGPL CLI binaries.
+- **Version & Runtime Consolidation:** Synchronized workspace, Electron, and FastAPI backend manifests to `4.0.0`, consolidated app data, logs, cache, and tools under `%LOCALAPPDATA%\.rjautometadata\`, and unified `safeStorage` master-key handling with fail-closed secret storage and system warning banners.
+- **Backend Scalability & Reliability:** Optimized job rollups with SQL `GROUP BY` aggregations, persisted `JobItem.size_bytes`, pooled batch `httpx.AsyncClient` connections, offloaded SSRF DNS checks to worker threads, bounded WebSocket subscriber queues (`1000`), and isolated item-fatal errors (`MODEL_REFUSAL`, `IMAGE_NOT_FOUND`, `UNSUPPORTED_IMAGE_FORMAT`) from batch-wide circuit breaking.
+
+### Fixed
+- **Non-Destructive File Safety & Data Loss Prevention:** Replaced unconditional source deletion with non-destructive output copying by default; opt-in `Move / Delete Source Originals` now prompts for explicit confirmation, verifies per-item on-disk CSV export membership before unlinking, and aborts cleanup during Force Stop.
+- **Metadata & CSV Integrity:** Preserved manual stock/Editorial keywords and multi-word phrases across edits, EXIF re-embedding, and CSV exports; decoupled manual EXIF re-embedding from global `inject_keywords` drift; fixed Vecteezy 6-column physical export, Shutterstock `Arts` naming, Results 5-key sorting, Bulk PNG EXIF gating, and modal focus/listener cleanup.
+
+### Removed
+- Retired the legacy v3.12.3 CustomTkinter monolith (`src/`, `main.py`, `requirements.txt`, `setup.iss`), bundled ExifTool/Ghostscript/FFmpeg/GTK3 installers, cloud GA4 telemetry, removed AI providers (`Groq`, `Mistral`, `Blackbox`, `iLabs`), and legacy v3 `config.json` auto-import.
+
+### Notes
+- **MIT License Transition:** Historical v3.12.3 AGPL-3.0 source and legacy documentation remain preserved read-only on the `legacy` git branch (`4c9d519`).
+- **Fresh v4 Configuration:** v4 introduces a fresh SQLite database and OS `safeStorage` key store under `%LOCALAPPDATA%\.rjautometadata\`; configure AI keys, models, and optional external CLI tools directly in the v4 UI.
+- **Windows SmartScreen (Unsigned Executables):** Windows installers and portable executables are currently unsigned. On first launch, Windows Defender SmartScreen may display a warning; verify the official GitHub release source and choose **More info** -> **Run anyway**.
 
 ## [3.12.3] - 2026-06-07
 
@@ -565,7 +596,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ShutterStock CSV:** Automatically set "illustration" column to "yes" for vector files (EPS, AI, SVG). (`src/metadata/csv_exporter.py`, `src/processing/batch_processing.py`)
 
 ### Changed
-- **EXIF Failure Logging:** Changed log message for EXIF write failures from error (✗) to warning (⚠) and added clarification that processing continues. (`src/processing/batch_processing.py`)
+- **EXIF Failure Logging:** Changed log message for EXIF write failures from error ([ERROR]) to warning ([WARNING]) and added clarification that processing continues. (`src/processing/batch_processing.py`)
 
 ### Fixed
 - **EXIF Failure Handling:** Ensured processing (CSV writing, file moving) continues even if writing EXIF metadata directly to the file fails. (`src/metadata/exif_writer.py`, `src/processing/image_processing/format_jpg_jpeg_processing.py`, `src/processing/video_processing.py`)

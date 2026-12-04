@@ -1,0 +1,37 @@
+# Normalize line endings across Windows/POSIX so LF-writing tools do not trigger
+# phantom modified statuses under core.autocrlf=true.
+* text=auto eol=lf
+
+# Windows batch and PowerShell scripts require CRLF for cmd.exe/PS5 compatibility.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Explicit binary assets (never run EOL conversion or text diffs).
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.mp3 binary
+*.wav binary
+*.mp4 binary
+*.webm binary
+*.mkv binary
+*.mov binary
+*.avi binary
+*.flv binary
+*.wmv binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.sqlite3 binary
+*.db binary
+*.bin binary
+*.eps binary
+*.ai binary

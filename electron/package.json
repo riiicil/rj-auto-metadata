@@ -1,0 +1,95 @@
+{
+  "name": "@rj-auto-metadata/electron",
+  "version": "4.0.0",
+  "description": "Hardened Electron desktop shell for RJ Auto Metadata.",
+  "author": "Riiicil",
+  "license": "MIT",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json && electron dist/main.js",
+    "pack": "tsc -p tsconfig.json && pnpm exec electron-builder --win"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.30",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.8.3"
+  },
+  "build": {
+    "appId": "com.rjautometadata.desktop",
+    "productName": "RJ Auto Metadata",
+    "copyright": "Copyright (c) 2026 Riiicil",
+    "directories": {
+      "output": "../dist"
+    },
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "package.json",
+      {
+        "from": "../frontend",
+        "to": "frontend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "../backend/dist/rj-auto-metadata-backend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../resources/icons",
+        "to": "icons",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "../THIRD_PARTY_LICENSES.md",
+        "to": "THIRD_PARTY_LICENSES.md"
+      }
+    ],
+    "win": {
+      "icon": "../resources/icons/app.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "rj-auto-metadata-installer.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "RJ Auto Metadata"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}-${arch}.${ext}"
+    }
+  }
+}

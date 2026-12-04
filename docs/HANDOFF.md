@@ -1,255 +1,113 @@
-# Handoff — RJ Auto Metadata
-
-> Continuity document for agent sessions. Read this to resume work without full chat history.
-
-## Versioning Clarification — v3.12.1 vs "v4"
-
-> **For future agent sessions:** The governance docs (ROADMAP.md, ARCHITECTURE.md, CURRENT_STATE.md) reference a "v4 refactor" milestone. This refers to the *architectural* refactoring described in docs/CODEBASE_ANALYSIS.md — splitting app.py, unifying the API base class, decoupling batch processing, etc.
->
-> **It does NOT mean the next release is numbered v4.**
->
-> The release shipped from the dev branch in May 2026 is **v3.12.1** — a significant feature and refactoring release (multi-provider, Advanced tab, stop mechanism, prompt system overhaul) but one that does not yet complete the full architectural normalization.
->
-> **v3.12.2** (May 2026) is a hotfix release that makes the Custom provider fully functional end-to-end (PR #4 by `kaine-na`).
->
-> **v3.12.3** (June 2026) is a feature and bugfix release integrating the iLabs OpenAI-compatible provider and resolving the keyword space-stripping bug in the metadata generation pipeline.
->
-> The "v4" label in docs = future architectural goal, not the next version number on the release page.
-
-## Phase 0 Status: Complete
-
-### What Was Done
-
-- Updated `.gitignore` — added `logs`, `api_jikaperlu/`, `*.env`, `.env*`, `.env.local`
-- Created `dev` branch from `main` as integration baseline
-- Created `task/docs-governance` branch from `dev`
-- Created `AGENTS.md` at repository root
-- Created documentation files in `docs/`
-
-## Phase 1 Status: Complete
-
-### What Was Done
-
-- **B1+B5**: Rewrote `gemini_api.py` — replaced ~770-line SDK/REST dual path + auto-rotation with ~300-line OpenAI SDK implementation using `v1beta/openai/` compat endpoint
-- **B2**: Removed commented-out debug blocks from `openai_api.py`, `openrouter_api.py`, `groq_api.py`
-- **B3**: Removed all hardcoded model presets (`*_MODEL_PRESETS`, `*_MODELS`, `DEFAULT_MODEL`) from all 5 provider files
-- **B4**: Centralized `_clean_json_text()` to `src/utils/json_utils.py`; replaced local copies in `openai_api.py`, `openrouter_api.py`, `koboillm_api.py`
-- **B6**: Added `PROVIDER_BASE_URLS` dict to `provider_manager.py` with all 6 provider URLs
-- **B7+B8**: Added `PROVIDER_CUSTOM` and Custom provider entry to `_PROVIDERS`; added `base_url_override` parameter to `get_metadata()` dispatch; guarded all module calls against `None` for Custom
-- **B9**: Fixed duplicate `gpt-4o` in `_STRUCTURED_OUTPUT_MODEL_PREFIXES` in `openai_api.py`
-- **U1**: Added `_TERMINAL_PRINT_TAGS` filter to `src/utils/logging.py` — only warning/error/critical/success print to terminal
-- **U2**: Created `src/utils/json_utils.py` with shared `_clean_json_text()`
-
-### What Is NOT Done / Deferred to Phase 2
-
-- `get_model_choices()` and `get_default_model()` in `provider_manager.py` are **stubbed** (return empty list / empty string) to avoid breaking `app.py` — Phase 2 will add Fetch button and dynamic model loading
-- `app.py` was **not modified** — UI still references old model dropdown flow
-- Auto Retry toggle still exists in UI — Phase 2 will hardcode `True` and remove toggle
-
-## Phase 2 Status: Complete
-
-### What Was Done
-
-- **UI-1**: Removed Load and Delete buttons; removed dead methods `_load_api_keys`, `_save_api_keys`, `_delete_selected_api_key`, `_toggle_api_key_visibility`
-- **UI-2**: Hardcoded `auto_retry_var` to `True`; removed Auto Retry switch from layout
-- **UI-3**: Renamed Save button → Fetch; added `_fetch_models()` with threaded model fetch and `_apply_fetched_models()`; added `fetch_models()` stub to `provider_manager.py`
-- **UI-4**: Added Base URL entry field, visible only when Custom provider is selected; added `_update_base_url_visibility()` method
-- **UI-5**: Added `_models_by_provider` dict for per-provider model state; updated `_refresh_provider_models()` to use cached models
-- **UI-6**: Added "Custom" to `available_providers` list on startup
-- **UI-7**: Persisted `models_by_provider` and `custom_base_url` in config.json via `_save_settings()` / `_load_settings()`
-
-### What Is NOT Done / Deferred to Phase 3
-
-- `fetch_models()` in `provider_manager.py` is a **stub** (returns `[]`) — Phase 3 implements real `GET /v1/models` API calls
-- Vision model filtering not implemented — deferred to Phase 3
-
-## Phase 3 Status: Complete
-
-### What Was Done
-
-- **fetch_models()**: Replaced stub with real implementation using OpenAI SDK `client.models.list()` endpoint; resolves base URL from `PROVIDER_BASE_URLS` for built-in providers or user-supplied URL for Custom; filters non-generative model IDs via `_SKIP_PREFIXES`
-- **CTkScrollableDropdown**: Vendored Akascape/CTkScrollableDropdown (MIT) into `src/ui/CTkScrollableDropdown/`; attached to all 5 CTkComboBox dropdowns for scrollable popup behavior; `command` callbacks passed through for provider and theme
-- **Per-provider key sync**: `_on_provider_change` now syncs textbox before persisting; API keys, model list, URL, and selected model all switch correctly on provider change
-- **Per-provider model selection**: `_selected_model_by_provider` dict persisted in `config.json`; model restored on launch and provider switch
-- **Readonly dropdowns**: All 5 CTkComboBox set to `state='readonly'`
-- **Auto-fetch models**: `_auto_fetch_models()` runs on startup (500ms delay) and on provider switch; silently skips if no keys
-
-### What Is NOT Done / Deferred
-
-- Vision-specific model detection not implemented (basic prefix filter only)
-
-## Phase 4A Status: Complete
-
-### What Was Done
-
-- **UI bug fix**: `_refresh_provider_models()` now clears the model display (`model_var` + dropdown text) when selected provider has no cached models
-- **Provider add**: Created `src/api/mistral_api.py` (OpenAI-compatible, base URL `https://api.mistral.ai/v1`, public entry `get_mistral_metadata`)
-- **Provider add**: Created `src/api/blackbox_api.py` (OpenAI-compatible, base URL `https://api.blackbox.ai`, public entry `get_blackbox_metadata`)
-- **Provider registry**: Updated `src/api/provider_manager.py` with `PROVIDER_MISTRAL` and `PROVIDER_BLACKBOX` constants, added both to `PROVIDER_BASE_URLS`, `_PROVIDERS`, and `get_metadata()` dispatch routing
-
-## Phase 4B Status: Complete
-
-### What Was Done
-
-- **Prompt refactor**: Replaced 18 hardcoded prompt string variants in `src/api/prompts.py` with dynamic builders (`_build_gemini_prompt()`, rewritten `_build_openai_prompt()`) and `_PRIORITY_PARAMS`
-- **Prompt entry point update**: Extended `select_prompt()` signature with `user_hint=""` and `custom_instruction=""` while preserving existing `*_api.py` call compatibility
-- **Provider safety guard**: Added `_sanitize_title_length()` in `src/api/provider_manager.py` and chained it after `_fill_keywords_if_short()` for all provider return paths
-
-### Notes for Next Phase (4C)
-
-- No UI changes in Phase 4B; `user_hint` and `custom_instruction` are wired at API prompt builder level but currently always empty (`""`) from existing UI flows
-- Groundwork is ready for Phase 4C UI additions: Image Hint field, Custom Instructions field, Specific Keywords support, and Custom Quality settings
-
-### Validation Notes
-
-- Import and provider-list checks pass (`provider_manager.list_providers()` includes Mistral and Blackbox)
-- UI launch/routing confirmed against provider docs and configured base URLs
-- Real API-key execution for Mistral and Blackbox not validated due unavailable key credits in this session
-
-## Phase 4B.5 Status: Complete
-
-### What Was Done
-
-- **Stop flag centralization**: Created `src/utils/stop_flag.py` as single source of truth for global stop flag (`_FORCE_STOP` bool with `is_stop_requested()`, `set_force_stop()`, `reset_force_stop()`)
-- **Per-module flag removal**: Removed `FORCE_STOP_FLAG`/`_force_stop`, `set_force_stop()`, `reset_force_stop()`, `is_stop_requested()` from all 7 `*_api.py` files (gemini, openai, openrouter, groq, koboillm, mistral, blackbox)
-- **Import update**: Each `*_api.py` now imports `is_stop_requested` from `stop_flag`; `check_stop_event()` kept in each module (uses threading.Event)
-- **provider_manager simplification**: `set_force_stop()`, `reset_force_stop()`, `is_stop_requested()` now delegate to `stop_flag` directly instead of iterating all provider modules
-- **Infrastructure import fix**: `compression.py` and `exif_writer.py` import `is_stop_requested` from `stop_flag` instead of `gemini_api`
-- **app.py stop import fix**: All `gemini_api` stop imports replaced with `stop_flag` imports
-- **Premature UI reset fix**: `_check_thread_ended()` timeout increased from 2.5s to 30s
-- **UI/stop separation**: Added `_reset_ui_buttons_only()` — resets UI controls without clearing stop flag; `reset_force_stop()`/`stop_event.clear()` only happen when thread is confirmed dead
-
-### Bug Fixed
-
-The original stop mechanism had two bugs:
-1. Each provider had its own independent stop flag — stopping one didn't affect others
-2. `_check_thread_ended()` had a 2.5s timeout that reset the stop flag while threads were still alive, causing them to continue after the user clicked Stop
-
-Both are now resolved by the single centralized flag and the separated UI/stop-state reset.
-
-## Phase 4C Status: Complete (UI Tab Settings)
-
-### What Was Done
-
-- **Section header removal**: Removed "Folder Input/Output" header (tooltip + `_create_header_with_help` call + `.grid()`), "Settings and API Keys" header (same pattern), and "Logs" `CTkLabel` from `_create_log_frame()`
-- **Log frame adjustment**: `log_text` promoted to row=0, `grid_rowconfigure` updated accordingly
-- **Settings tabview**: Replaced `settings_row` CTkFrame with `self.settings_tabview` (`CTkTabview`) containing "Settings" and "Advanced" tabs
-- **Reparenting**: Three settings column frames (`settings_col1`, `settings_col2`, `settings_col3`) reparented from `settings_row` to `settings_tabview.tab("Settings")`
-- **Advanced tab placeholder**: Added "Advanced prompt settings — coming soon." label
-- **Window size**: Default geometry reduced from 600×800 to 600×700
-
-### Notes for Next Phase
-
-- The `_create_header_with_help()` method itself was intentionally kept — only the two calls and their tooltip strings were removed
-- The Advanced tab is ready for Phase 4C content: Image Hint field, Custom Instructions field, Specific Keywords, Custom Quality
-
-## Phase 4C Step 2 Status: Complete (Advanced Tab Content)
-
-### What Was Done
-
-- **Advanced tab layout**: Replaced "coming soon" placeholder with Option B 3-column layout in `_create_combined_api_settings_frame()`
-  - Col 0: `instruction_textbox` (CTkTextbox, rowspan=2, syncs to `custom_instruction_var` via KeyRelease/FocusOut)
-  - Col 1: `hint_entry` + `inject_kw_entry` in `adv_col1` sub-frame (label+entry pattern matching Settings tab)
-  - Col 2: Title min/max + Desc min/max entries in `adv_col2` sub-frame with compact `title_limit_frame`/`desc_limit_frame`
-- **New StringVars**: 7 vars added in `__init__`: `hint_var`, `custom_instruction_var`, `inject_keywords_var`, `title_min_words_var`, `title_max_chars_var`, `desc_min_words_var`, `desc_max_chars_var`
-- **Config persistence**: All 7 keys added to `_save_settings()` dict and `_load_settings()` with Detailed-preset defaults (min_words=6, max_chars=180)
-- **Textbox restore**: `_load_settings()` populates `instruction_textbox` from saved `custom_instruction` value
-
-### What Is NOT Done / Deferred to Phase 4C Step 3
-
-- Backend wiring: passing `hint_var`, `custom_instruction_var`, `inject_keywords_var`, and limit vars to `batch_processing` / `provider_manager.get_metadata()` → `select_prompt()`
-- No "Custom" quality option in dropdown (not adding yet)
-- No read-only mode for limit fields when a preset quality is selected
-
-## Phase 4C Step 3 Status: Complete (Wire Advanced Params)
-
-### What Was Done
-
-- **`select_prompt()` extension**: Added `min_words_override: int = 0` and `max_chars_override: int = 0` parameters; when > 0, override preset `_PRIORITY_PARAMS` values
-- **Thread-local prompt overrides**: Added `threading.local()` based `_set_prompt_overrides()` / `_clear_prompt_overrides()` in `prompts.py`; `select_prompt()` merges thread-local values when explicit params are at defaults — avoids modifying format processors or `*_api.py` callers
-- **`prompt_config` dict**: Built in `app.py` `_run_processing()` from 7 Advanced tab StringVars (hint, custom_instruction, inject_keywords, title_min/max, desc_min/max); passed as kwarg through `batch_process_files()` → `process_single_file()` via executor.submit
-- **Thread-local set in worker**: `process_single_file()` calls `_set_prompt_overrides(prompt_config)` at entry; format processors → `provider_manager.get_metadata()` → `*_api.get_*_metadata()` → `select_prompt()` picks up overrides via thread-local
-- **Inject keywords**: After format processor returns metadata, `process_single_file()` prepends user-specified keywords to `processed_metadata["tags"]`, deduplicates, and respects `keyword_count` limit; affects CSV output
-- **"Custom" Quality Option in Settings**: Added `"Custom"` quality option to the Settings tab Quality combobox.
-- **Dynamic Advanced Tab Field Sync and Locking**: Implemented an automated hook (`_on_quality_change()`) so that switching between presets ("Detailed", "Balanced", "Less") automatically sets the appropriate min/max limits in the Advanced tab and disables/locks the fields (read-only mode), preventing out-of-sync states. Selecting "Custom" unlocks the fields for user modification.
-- **Advanced Field Protection during processing**: Disabled Advanced tab input textboxes, inject keywords entry, and Title/Desc min/max fields during batch processing and fully restored them afterwards with proper locking based on current quality selection.
-
-### What Is NOT Done / Deferred
-
-- Injected keywords do NOT affect EXIF (already written inside format processors before return); only CSV and returned metadata benefit
-
-- `desc_min_words` and `desc_max_chars` are captured in `prompt_config` but not wired to `select_prompt()` (prompt builder uses single min/max for both title and desc)
-
-## Phase 4D Status: Complete (Hotfix — Mistral & Blackbox Keyword Bug)
-
-### What Was Done
-
-- **Root cause confirmed**: Live API test proved that `mistral_api.py` and `blackbox_api.py` 
-  shared two bugs: (A) no system message causing the model to respond in Markdown prose instead
-  of JSON, and (B) returning the keyword array under the key `"keywords"` instead of `"tags"`,
-  causing `provider_manager._fill_keywords_if_short()` to fall back to splitting title/description
-  words into keywords — producing 12–15 low-quality keywords instead of the 49–60 expected.
-- **Mistral fix**: Added system message enforcing JSON-only output; injected keyword-count
-  instruction into user prompt; added `response_format={"type": "json_object"}`; raised
-  `max_tokens` from 1024 to 2048; remapped `"keywords"` → `"tags"` in parsed result.
-- **Blackbox fix**: Applied same fixes; wrapped `response_format` in try/except with fallback
-  retry because Blackbox may not support the parameter.
-- **Version Bump**: Bumped application version from `3.12.0` to `3.12.1` in all required locations
-  (`src/ui/app.py`, `setup.iss`, `AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/HANDOFF.md`, `docs/CURRENT_STATE.md`).
-
-### Validation Notes
-
-- Tested live against Mistral API (`pixtral-12b-2409`) with real key — fixed payload produced
-  78 proper AI-generated keywords; `"tags"` key correctly populated; no fallback triggered.
-- Blackbox fix is structurally identical; live validation depends on available key credits.
-
-## Phase 4E Status: Complete (Hotfix — Custom Provider End-to-End)
-
-### What Was Done
-
-- **Root cause 1**: `app.py` never forwarded `_custom_base_url_var` to the worker pipeline. `base_url_override` now threads end-to-end through `batch_process_files()` → `process_single_file()` → all format processors.
-- **Root cause 2**: `openrouter_api.py` was hardcoded to the OpenRouter endpoint. Added `_resolve_chat_endpoint()` helper that builds the correct chat-completions URL from the user-supplied base URL, using `urllib.parse.urlsplit` (preserves query strings and fragments).
-- **API key check**: `_cek_api_keys()` in `app.py` now passes `base_url_override` through the full `check_api_keys_status()` chain for Custom.
-- **Early model guard**: Returns `{"error": "custom_provider_no_model"}` immediately when no model is selected, instead of silently falling back to `openai/gpt-4.1`.
-- **OpenRouter headers isolated**: `HTTP-Referer` / `X-Title` headers skipped when override is active.
-- **New `src/processing/error_classifier.py`**: Maps config error codes to `failed_config` non-retryable status.
-- **New `tests/api/test_custom_provider_smoke.py`**: 11 smoke tests (no network).
-- **Version bumped to 3.12.2**.
-
-## Phase 4F Status: Complete (iLabs & Keyword Spaces)
-
-### What Was Done
-
-- **iLabs Provider Integration**: Integrated support for iLabs as a new OpenAI-compatible AI gateway provider. Created `src/api/ilabs_api.py` and registered it in `provider_manager.py`. The provider is loaded dynamically into the UI dropdown.
-- **Keyword Space Preservation**: Removed the space-stripping block inside `provider_manager.py`'s `_fill_keywords_if_short()` -> `add_tag()`. Multi-word keywords (e.g. `"railway station"`) are now correctly preserved with spaces intact, affecting both EXIF and CSV output.
-- **New `tests/api/test_ilabs_and_spaces.py`**: Added unit tests validating that iLabs is listed under registered providers, and asserting that spaces in multi-word keywords are not stripped during processing.
-- **Version bumped to 3.12.3**.
-
-## Next Phase
-
-Dev branch has been merged to main and released as **v3.12.0** and hotfixed as **v3.12.1**, **v3.12.2** (May 2026), and **v3.12.3** (June 2026). The next work is the architectural refactoring described in docs/CODEBASE_ANALYSIS.md: splitting app.py into focused modules, creating a unified API base class, decoupling batch processing, and completing the normalization described in docs/ANALISYS_REFACTORING.md.
-
-## Key Decisions Already Made
-
-These decisions are final. Do not re-discuss or change them.
-
-| Decision | Resolution |
-|---|---|
-| Gemini endpoint | Migrated to OpenAI compat (`v1beta/openai/`) |
-| OpenAI endpoint | Stays on Responses API (`/v1/responses`) |
-| Model filtering | No filter — fetch all, user decides |
-| Gemini Auto Rotation | Removed entirely |
-| Custom provider | Added as 6th option; dispatches via openrouter-style handler |
-| Auto Retry | Hardcoded `True` in Phase 2, UI toggle removed |
-| `_clean_json_text()` | Centralized to `src/utils/json_utils.py` |
-| Load/Delete/Save buttons | Removed in Phase 2; replaced with Check + Fetch |
-| CTkScrollableDropdown | Vendored (MIT); replaces native CTkComboBox popup |
-| fetch_models() | OpenAI SDK `client.models.list()` with prefix filter |
-
-## Important Files
-
-1. `AGENTS.md`
-2. `docs/CURRENT_STATE.md`
-3. `docs/ARCHITECTURE.md`
-4. `src/ui/CTkScrollableDropdown/` — vendored scrollable dropdown widget
-5. `src/api/provider_manager.py` — fetch_models() implementation
+# Agent Handoff Guide — RJ Auto Metadata
+
+> **Purpose**: Essential operational context, in-flight state, architectural gotchas, and immediate instructions for incoming AI agents resuming work.
+
+---
+
+## 1. Immediate Operational State
+
+- **Current Milestone**: Phase 6 Complete (`Sub-Phase 6.1`-`6.10` `[COMPLETE]` — `v4.0.0` Release Ready)
+- **Active Branch**: `task/packaging-release` (branched from `dev` `153cea4`)
+- **Latest Commit**: *(this commit)* `chore(release): prepare v4.0.0 docs, changelog, and manifests` (`b519701` prior on `task/packaging-release`)
+- **Working Tree**: Clean upon Sub-Phase `6.10` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc` + build, `75` frontend `node --test`, `193` backend `pytest`, Ruff lint, git hygiene clean), `.\scripts\build.ps1 -Clean` clean (`releases/v4.0.0.zip`), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.0 routes=5 errors=0`)
+
+---
+
+## 2. Active In-Flight Context
+
+Phase 6 (`6.1`-`6.10`) is complete on `task/packaging-release` (`dev` base `153cea4`), and `RJ Auto Metadata` is prepared for `v4.0.0` release cutover:
+- Bumped canonical root `package.json` to `4.0.0`, ran `scripts/sync_version.py` (`electron/package.json` & `backend/pyproject.toml`), refreshed `backend/uv.lock` (`4.0.0`), synced `.venv` (`--extra dev --extra build --frozen`), and regenerated `THIRD_PARTY_LICENSES.md` matching locked wheel versions (`0` placeholders).
+- Rewrote `README.md` (`v4.0.0`, MIT License, 6 AI providers, 22 formats, on-demand CLI tools, 6 CSV platforms, Windows SmartScreen note, fresh v4 setup), authored `CHANGELOG.md` `[4.0.0]` (removing historical dingbat symbols), updated `CONTRIBUTING.md`, synchronized `AGENTS.md`, `DESIGN.md`, `docs/INDEX.md`, `docs/GIT_POLICY.md`, and `docs/ARCHITECTURE.md`, removed 17 untracked legacy v3 local remnants, added `SC.url` + `SUPPORT ME.url` to root and `scripts/build.ps1` (`releases/v4.0.0.zip`), consolidated Workspace preflight missing-tool banners + `.ws-preflight-banners` spacing (`frontend/pages/workspace.js`, `frontend/styles/{components,pages}.css`), fixed monotonic tool download progress & Ghostscript `[WinError 740]` via unelevated 7-Zip / `msiexec /a` extraction (`backend/app/services/dependency_service.py`), simplified Settings `.rc-dep-table` to `Tool | Version | Status | Action` with centered `Status`/`Action` (`frontend/pages/settings.js`, `frontend/styles/components.css`), and added `Sub-Phase 6.10` regression tests.
+- Verified full `.\scripts\check.ps1`, `.\scripts\build.ps1 -Clean` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-x64.exe`, `dist/win-unpacked/resources/{LICENSE,THIRD_PARTY_LICENSES.md}`, `releases/v4.0.0.zip` w/ 7 verified entries), and `node scripts/cdp_smoke.mjs --mode dist` (`errors=0`). Awaiting explicit owner confirmation to merge, tag, and push.
+
+---
+
+## 3. Actionable Next Steps for Incoming Agent
+
+1. **Step 1 (Clean-Windows Interactive Smoke — Optional Owner Gate)**: If requested before cutover, run `dist/setup.exe` and `dist/RJ Auto Metadata-Portable-4.0.0-x64.exe` on a clean Windows VM without pre-installed tools to confirm live `ExifTool` / `Ghostscript` / `FFmpeg` downloads, real media batching, EXIF embedding, 6-platform CSV export, and clean process teardown.
+2. **Step 2 (Owner-Approved Release Cutover per `docs/GIT_POLICY.md` Section 7.C)**: Once explicitly authorized by the owner, merge `task/packaging-release` -> `dev` (`--no-ff`), merge `dev` -> `main` (`chore(release): v4.0.0`), create annotated tag `v4.0.0`, and push `main`, `dev`, and tags (plus `legacy` if not yet pushed) to `origin`.
+3. **Step 3 (Post-Release `4.0.1-dev.0` Cycle — Only After Tagging)**: When starting post-release maintenance on a new `task/<kebab-case>` branch off `dev`, bump `package.json` via `scripts/sync_version.py` + `uv lock --project backend` per `docs/GIT_POLICY.md` Section 7.B.
+
+---
+
+## 4. Critical Gotchas & Architectural Traps
+
+- **Trap 1 (DPI Fractional Bounding Rects on Windows)**: `getBoundingClientRect().height` on scaled Windows displays can return `39.995px` for `40px` CSS height; compare with `Math.round(...)` in CDP checks.
+- **Trap 2 (Temp Chrome Session Cleanup on Windows)**: Wait ~400ms after `taskkill /T /F` on Electron before removing temporary `electron-session-dev` folders so Chromium LevelDB handles release cleanly.
+- **Trap 3 (Autosave Race Across Provider Switching)**: Flush current provider inputs (`api_keys_by_provider[prev]`, `custom_base_url`, `selected_model_by_provider[prev]`) before switching `activeProvider` and queuing autosave.
+- **Trap 4 (`ELECTRON_RUN_AS_NODE` Shell Env)**: Always clear `Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue` before launching Electron in PowerShell.
+- **Trap 5 (ExifTool `-stay_open` Stdin `--` Directive)**: Never pass a standalone `"--"` line to `ExifToolWorker` `-stay_open` stdin before `-execute<N>`; keep `"--"` only in argfile subprocess runs.
+- **Trap 6 (`platform_meta` Keys & `output_csv/` Paths)**: Use canonical keys from `docs/references/platform_csv_schemas.md` (`adobe_releases`, `shutterstock_editorial`, `shutterstock_mature`, `shutterstock_illustration`, `country_123rf`, `vecteezy_license`, `depositphotos_nudity`, `depositphotos_editorial`, `miricanvas_tier`, `miricanvas_content_type`), and let backend `resolve_csv_output_dir()` append `output_csv/` automatically unless the user explicitly sets a custom override directory.
+- **Trap 7 (`backend/uv.lock` & `sync_version.py`)**: `backend/uv.lock` pins the local workspace package version (`4.0.0.dev0`); after changing `package.json` version + running `scripts/sync_version.py` in Sub-Phase `6.10`, refresh `backend/uv.lock` via `uv lock --project backend` so CI `uv sync --frozen` passes.
+
+---
+
+## 5. How to Run & Verify Locally
+
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc`, `75` frontend tests, `193` pytest, Ruff, git ignored check)
+2. Run checked-in Electron/CDP smoke check: `node scripts/cdp_smoke.mjs --mode dev` (or `--mode dist` after packaging)
+3. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
+4. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
+5. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
+
+---
+
+## 6. Recent Session Handoff Log
+
+| Session | Date | Branch | Commit | Summary | Next Focus |
+| :---: | :---: | :--- | :---: | :--- | :--- |
+| 76 | 2026-12-04 | `task/packaging-release` | *(this commit)* | Sub-Phase `6.10`: Verified `6.9` (`b519701`, `0` findings); bumped `4.0.0` & synced `electron/package.json`, `backend/pyproject.toml`, `backend/uv.lock`, `.venv` (`--extra dev --extra build --frozen`), and `THIRD_PARTY_LICENSES.md`; rewrote `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md` `[4.0.0]`, and stale docs (`AGENTS.md`, `DESIGN.md`, `INDEX.md`, `GIT_POLICY.md`, `ARCHITECTURE.md`); cleaned 17 untracked v3 remnants; added `SC.url` + `SUPPORT ME.url` to root & `build.ps1` ZIP; polished/consolidated Workspace preflight banners; fixed tool download progress jump, Ghostscript `[WinError 740]` (unelevated 7z extraction), and 4-col centered Settings dep table; passed `check.ps1` (`75` frontend, `193` pytest), `build.ps1 -Clean` (`releases/v4.0.0.zip`), and `cdp_smoke.mjs --mode dist` (`0` errors) | Await owner approval for Section 7.C merge (`dev` -> `main`), `v4.0.0` tag, and push |
+| 75 | 2026-12-04 | `task/packaging-release` | `b519701` | Sub-Phase `6.9`: Verified `6.8` (`d4e129a`, `0` findings); fixed carryover default `RJ_TOOLS_DIR`/`RJ_APP_DATA_DIR` legacy migration & per-tool fallback (`config.py`), `openConfirmDialog` mid-flight async guard (`dialog_modal.js`), and leftover `.webp` allowlist (`main.ts`); updated `generate_licenses.py` (`uvicorn[standard]` extras + `resvg_py` MIT via `LICENSE`), regenerated `THIRD_PARTY_LICENSES.md` (0 placeholders), bundled `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, added tests (`test_generate_licenses.py`), passed `check.ps1` (`73` frontend, `192` pytest) | Sub-Phase `6.10`: Rewrite `README.md`/`CONTRIBUTING.md`, author `CHANGELOG.md` `[4.0.0]`, bump `4.0.0`, refresh `uv.lock`, rebuild & verify NSIS/Portable + CDP |
+| 74 | 2026-12-04 | `task/packaging-release` | `d4e129a` | Sub-Phase `6.8`: Verified `6.7` (`0d8d7b2`, `0` findings) & live ExifTool/Ghostscript/FFmpeg SHA-256 digests; pinned FFmpeg `9.1` & enforced fail-closed checksum checks in `dependency_service.py`; updated `ai_client.py` model filtering (`output_modalities`, `mode`, `shutdown_date`/`expiration_date`, `max_input_tokens`/`architecture` limits, regex updates, `_supports_low_reasoning_effort`); switched `pack` to `pnpm exec`, removed `--collect-data tzdata`, added `backend/uv.lock`, `.github/workflows/ci.yml`, hardened `scripts/dev.ps1`, fixed `providers.py` docstring, added `scripts/cdp_smoke.mjs`; passed `check.ps1` (`71` frontend, `188` pytest) & `[CDP_SMOKE_OK]` | Sub-Phase `6.9`: Fix `generate_licenses.py` (`resvg_py` & `uvicorn[standard]` extras) and bundle `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources` |
+| 73 | 2026-12-04 | `task/packaging-release` | `0d8d7b2` | Sub-Phase `6.7`: Verified `6.6` (`9563d72`, `0` findings); implemented SQL `GROUP BY` rollups & batched `list_jobs`, persisted `JobItem.size_bytes` + Results `#resTruncationNotice`, throttled/offloaded thumbnail eviction & non-upscaling portrait FFmpeg filter, pooled `httpx.AsyncClient` + worker-thread async DNS checks, bounded WS queues (`1000`), `"Don't show this dialog again"` (`skip_move_originals_confirm`), `Settings -> Maintenance & Reset` (`POST /api/settings/reset` & Windows-safe `POST /api/system/factory-reset`), and consolidated `%LOCALAPPDATA%\.rjautometadata\tools\` path; passed `check.ps1` (`70` frontend, `186` pytest) | Sub-Phase `6.8`: FFmpeg hash pinning, model regex review, lockfile, CI, `dev.ps1` port check & CDP smoke script |
+| 72 | 2026-12-04 | `task/packaging-release` | `9563d72` | Sub-Phase `6.6`: Migrated `electron/src/main.ts` `safeStorage` to async `isAsyncEncryptionAvailable`/`encryptStringAsync`/`decryptStringAsync` (`6.3` carryover), restyled `#wsRetryFailedBtn` to `btn--teal` (`6.5` polish), removed `WebP`/`WebM` copy & `.webm`, added warning toasts on failed `openPath`/`showItemInFolder` IPC, guarded `Ctrl+1..5` behind open `#modalRoot`, added WS `connected` non-log replay + active-job reconnect resync (`state.js`, `app.js`), added CSV input `aria-label`s, accordion `aria-expanded`, and `modal_focus.js` focus-trap/restore across all modals, pruned 4 duplicate `.woff2` files & legacy `assets/`, passed `check.ps1` (`67` frontend, `181` pytest) | Sub-Phase `6.7`: Backend SQL `GROUP BY` rollups, `size_bytes` persistence, thumbnail eviction/scaling, pooled `httpx.AsyncClient` + async DNS, and bounded WS queues |
+| 71 | 2026-12-04 | `task/packaging-release` | `daaa554` | Sub-Phase `6.5`: Verified `6.4` (`6900e34`, `0` functional findings); added `onCancel` to `openConfirmDialog` (`dialog_modal.js`), wired `confirmDestructiveRun` for toggling ON and starting/retrying batches with `move_processed_originals` enabled (`workspace.js`), added post-run `#wsRetryFailedBtn` wired to `POST /api/jobs/{id}/retry-failed` preserving completed items, removed dropped `/api/settings/import-legacy` endpoint/schemas/client/tests (`settings.py`, `schemas.py`, `api_bridge.js`, `test_db_and_settings.py`), passed `check.ps1` (`64` frontend, `181` pytest) | Sub-Phase `6.6`: Remove `WebP`/`WebM` copy, IPC path-open toasts, modal hotkey guard, WS reconnect resync, a11y, font audit & v3 `assets/` cleanup |
+| 70 | 2026-12-04 | `task/packaging-release` | `6900e34` | Sub-Phase `6.4`: Verified `6.3` (`55d2fae`, `0` findings); enabled bulk PNG EXIF (`embed_png_xmp`) + dirty-edit re-embed guard (`item_detail_modal.js`), aligned 5-key `VALID_RESULT_SORTS` & WS `null` error clearing (`state.js`), replaced dead `#bridgeStatusPill` with `#appSystemBanners` offline recovery (`Retry Connection`) + `safeStorage` warning banners (`app.js`, `index.html`, `layout.css`), added async race/unmount guards (`results.js`, `workspace.js`, `settings.js`), fixed `#modalRoot` backdrop listener leaks (`dialog_modal.js`), passed `check.ps1` (`61` frontend, `181` pytest) & live Electron `45.6.1` dev CDP smoke (`0` errors) | Sub-Phase `6.5`: Destructive `move_processed_originals` confirm, post-run `retry-failed` UI & `import-legacy` dead-code removal |
+| 69 | 2026-12-04 | `task/packaging-release` | `55d2fae` | Sub-Phase `6.3`: Verified `6.2` (`5e1ab66`, `0` findings); upgraded `electron` from EOL `30.5.1` to `45.6.1`, raised `BRIDGE_SHUTDOWN_TIMEOUT_MS` to `9_000` ms + `waitForProcessExit()` before `taskkill /T /F`, unified `safe_storage.bin` w/ legacy dev migration & key-reset tracking, removed unused privileged IPC handlers (`safeStorage`, `encryptSecret`, `decryptSecret`, `readImageDataUrl`), enforced fail-closed `SafeStorageUnavailableError` (`503 SAFE_STORAGE_UNAVAILABLE`) + exposed `/api/system/security-status`, `/health` `safe_storage_ok` & `settings.safe_storage_status`, passed `check.ps1` (`56` frontend, `181` pytest) & live Electron 45 CDP smoke | Sub-Phase `6.4`: Bulk PNG EXIF, sort persistence, offline UX, safeStorage UI warnings & async races |
+| 68 | 2026-12-04 | `task/packaging-release` | `5e1ab66` | Sub-Phase `6.2`: Verified `6.1` (`11150d6`, `0` findings); separated manual keyword normalization (`sanitize_manual_keywords()`) from AI blocklists/2-word caps across `jobs.py`, `exif_service.py` (`preserve_manual_keywords=True`), and `csv_service.py` (keeping Vecteezy filetype strip), passed `inject_keywords=""` & `keyword_count=50` on single/bulk EXIF re-embed, updated all stale backend navigation copy (`Workspace -> AI Engine`, `Settings -> External CLI Dependencies`), added unit/API tests, and passed `check.ps1` (`55` frontend, `180` pytest, Ruff & Electron clean) | Sub-Phase `6.3`: Upgrade Electron runtime, align shutdown timeout, and harden secret storage & IPC |
+| 67 | 2026-12-04 | `task/packaging-release` | `11150d6` | Sub-Phase `6.1`: Hardened `move_processed_originals` with per-item verified CSV membership (`exported_item_ids`) and Force Stop/`force_cancel_event` suppression, split `FATAL_AI_ERROR_CODES` into job-fatal vs item-fatal (`MODEL_REFUSAL`/`IMAGE_NOT_FOUND`/`UNSUPPORTED_IMAGE_FORMAT`) isolated from auto-retry and batch circuit breaking, fixed mid-run `recompute_job_rollup(active=True)` status race, mapped EXIF `error_category` labels cleanly in `_humanize_exif_status()`, and passed `check.ps1` (`55` frontend, `176` pytest, Ruff & Electron clean) | Sub-Phase `6.2`: Manual keyword preservation, verbatim EXIF re-embed, and backend navigation copy |
+| 66 | 2026-12-03 | `task/electron-vanilla-ui` | `c8ae680` | Post-5.42 About Page Visual Polish: Fixed `.page-shell` / `.rc-settings-pane` / `.rc-settings-section-title` classes, balanced equal-height 2-col `Overview` + `Keyboard Shortcuts`, centered stacked `Open Repository` / `Report Issue` hero buttons, removed redundant copy/subtitles to fit cleanly above the fold, moved donation CTA to footer right & set footer left to `© Riiicil 2026`; verified live CDP screenshot, passed `check.ps1` (`55` frontend, `172` pytest) & `build.ps1 -Clean` (merged into `dev` at `153cea4`) | Phase 6 pre-release hardening (`Sub-Phase 6.1`) |
+| 65 | 2026-12-03 | `task/electron-vanilla-ui` | `ef7d85d` | Post-5.42 About Page & Error Banner Polish: Propagated `http_status` for concise `Fatal Stop (402):` / `Circuit Breaker (429):` banners without double prefixes, moved `Settings (Ctrl+4)` under `Logs` & added `About (Ctrl+5)` in `.sidebar-footer` (`frontend/pages/about.js` w/ Support CTA, 5 social links, capabilities, shortcuts, secret-free `Copy System Info`), applied Web Interface Guidelines polish (`color-scheme: dark`, `overscroll-behavior: contain`, `aria-label`, `:focus-visible`), passed `check.ps1` (`55` frontend, `172` pytest) & `build.ps1 -Clean` | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 64 | 2026-12-03 | `task/electron-vanilla-ui` | `cd8c0fc` | Post-5.42 Failover & Stability Pass: Added multi-key dead-key retirement/failover (`401`/`402`/`403`) + expanded HTTP errors (`408`/`413`/`422`/`529`) & `Verify` guidance in `ai_client.py`/`queue_service.py`, fixed `\u2022` bullet `UnicodeEncodeError` in `workspace.js`/`security.py`/`ai_client.py`, added DOM diff guards eliminating Workspace autosave animation flicker, unified `#resVideoCsvNote` icon to `alertTriangle`, passed `check.ps1` (`54` frontend, `172` pytest) & `build.ps1 -Clean` | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 63 | 2026-12-03 | `task/electron-vanilla-ui` | `0b0bb3d` | Post-5.42 UI Polish: Fixed Logs dropdown trash icon (`actionIcon: 'trash'`, `actionTone: 'danger'`), redesigned Job Finished / Export Complete (removed output path box, fixed 2-col footer cascade, hid `0 Failed`) & Delete Job (single CTA, clean body), unified Workspace inspector warnings with vertically centered `.res-video-csv-note`, added missing `rjPanelReveal` animations + reduced-motion guards, and added global custom floating tooltip portal (`frontend/components/tooltip.js`) (`53` frontend `node --test`, `171` pytest, `check.ps1` `[CHECK_OK]`) | Await owner decision on multi-key dead-key failover (`401`/`402`/`403`), rebuild/merge, or deferred Phase TBD (`4.0.0`) |
+| 62 | 2026-12-03 | `task/electron-vanilla-ui` | `4983db5` | Sub-Phase `5.42`: Expanded Addendum 11 frontend/backend regression suites (`52` frontend `node --test`, `171` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_541_DIST_OK]`, `0` errors) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 61 | 2026-12-03 | `task/electron-vanilla-ui` | `2a4f847` | Sub-Phase `5.41`: Removed `'All Jobs'` & synced Results/Logs job dropdown w/ inline Logs delete, added full-length hidden API key bullets + 1:1 placeholder save mapping, added `sound.js` Web Audio chime & `donation.js` (`https://s.id/rjsupport`) rotating CTA beside `Stop` -> `Force Stop`, added 2-button `Job Finished` & `Export Complete` popups, and added restrained `120ms-180ms` UI motion + reduced-motion guards (`49` frontend, `170` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_541_OK]`) | Sub-Phase `5.42`: Expand Addendum 11 test suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
+| 60 | 2026-12-03 | `task/electron-vanilla-ui` | `29d879e` | Sub-Phase `5.40`: Updated provider registry to 6 canonical presets (`KoboiLLM` `https://api.koboillm.com/v1`, new `Aivene` `https://api.aivene.com/v1`, removed `Groq`/`Mistral`/`Blackbox`/`iLabs` w/ graceful legacy fallback), exposed `api_key_lengths_by_provider` on settings API, and consolidated `settings.js` into 1 scrollable page with `PSD` in ExifTool copy & check-only installed Action icon (`49` frontend, `170` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_540_OK]`) | Sub-Phase `5.41`: Synced Logs/Results dropdown, full-length hidden key bullets, completion popups + SFX, donation CTA & UI motion |
+| 59 | 2026-12-02 | `task/electron-vanilla-ui` | `bd73729` | Sub-Phase `5.39`: Expanded Addendum 10 frontend/backend regression suites (`49` frontend `node --test`, `169` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`Phase 5` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_538_DIST_OK]`, `0` errors) | Sub-Phase `5.40`: Provider cleanup + Aivene, key lengths & single-page Settings |
+| 58 | 2026-12-02 | `task/electron-vanilla-ui` | `2fa3038` | Sub-Phase `5.38`: Hydrated Logs history from `/api/logs` w/ WS dedup, standardized UI thumbnails to `CANONICAL_THUMB_SIZE = 560`, widened Depositphotos `EDITORIAL` header, moved `#resVideoCsvNote` into `Export Platforms` sidebar, removed `"SQLite"` user-facing copy, centered `.toast` icon/close geometry, and added Single-Item modal `dirtyFields` diff guard (`47` frontend, `168` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_538_OK]`) | Sub-Phase `5.39`: Expand Addendum 10 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
+| 57 | 2026-12-02 | `task/electron-vanilla-ui` | `dcbf354` | Sub-Phase `5.37`: Updated Vecteezy compatible extensions to `{".eps", ".jpg", ".jpeg", ".png", ".psd", ".mov", ".mp4"}` with full `.psd` prep/thumbnail/`psd_xmp` EXIF/`8BPS` check/picker support, and unified single-source SemVer from root `package.json` via `scripts/sync_version.py` & dynamic runtime reads (`check.ps1` `[CHECK_OK]`: `46` frontend, `168` pytest, Ruff clean) | Sub-Phase `5.38`: Logs hydration, `560px` UI thumbs, CSV/toast polish & modal `dirtyFields` |
+| 56 | 2026-12-02 | `task/electron-vanilla-ui` | `8685d94` | Sub-Phase `5.36`: Added `JobLog` SQLite persistence (`job_logs` + `ON DELETE CASCADE`), non-blocking log queue writer, `GET /api/logs` + `GET /api/jobs/{id}/logs` w/ legacy disk fallback, persistent `cache/thumbs/` canonical `560px` JPEG cache w/ LRU eviction, fast direct-JPEG Ghostscript args, bounded `resvg_py` SVG scaling, and pipeline cache seeding (`165` pytest, Ruff clean) | Sub-Phase `5.37`: Vecteezy 7-format `.psd` pipeline/EXIF & single-source SemVer sync |
+| 55 | 2026-12-02 | `task/electron-vanilla-ui` | `ee6720e` | Sub-Phase `5.35`: Expanded Addendum 9 frontend contract/table assertions (`46` frontend `node --test`, `163` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` (`dist/setup.exe`, Portable, `dist/win-unpacked/RJ Auto Metadata.exe`, `releases/v4.0.0-dev.0.zip`), and verified packaged binary via CDP (`[CDP_SMOKE_535_DIST_OK]`, `0` errors, `0` raw tokens in `app_debug.log`) | Sub-Phase `5.36`: Persistent `job_logs` & canonical `560px` disk thumbnail cache |
+| 54 | 2026-12-02 | `task/electron-vanilla-ui` | `d40582f` | Sub-Phase `5.34`: Separated structural render vs in-place row patching in `workspace.js` (List & Grid zero thumbnail/glow flicker during `pipeline_step` transitions), cleaned Results CSV topbar/sidebar/footer (3-line unclipped `.platform-toggle-card` cards, removed `#resCsvItemCount`/`[data-reveal-csv]`/footer `N stale CSV`), left-aligned dropdown CSV columns, and rebalanced Shutterstock widths (`45` frontend tests, `163` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_534_OK]`) | Sub-Phase `5.35`: Final Addendum 9 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
+| 53 | 2026-12-02 | `task/electron-vanilla-ui` | `d429f25` | Sub-Phase `5.33`: Restored physical 6-col `vecteezy_export.csv` (`Id=""`, UI 5-col), parameterized `mark_job_csvs_dirty(job, platforms=...)` w/ exact value-diff platform targeting across single/bulk patch & delete, and added `?token=` redaction + Python stdlib stdout deduplication in `electron/src/main.ts` (`163` pytest, `4` preload tests, Ruff & Electron `tsc` clean) | Sub-Phase `5.34`: Workspace in-place row patching & Results CSV 3-line cards + aligned columns |
+| 52 | 2026-12-01 | `task/electron-vanilla-ui` | `51ea581` | Sub-Phase `5.32`: Added zero `"The Arts"` guard across `backend/app/`, `frontend/`, and `electron/src/`, confirmed Addendum 8 test suites (`43` frontend `node --test`, `161` backend `pytest`), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `dist/win-unpacked/RJ Auto Metadata.exe` (`[CDP_SMOKE_532_DIST_OK]`, `0` errors) | Sub-Phase `5.33`: Addendum 9 backend & Electron bridge log fixes |
+| 51 | 2026-12-01 | `task/electron-vanilla-ui` | `389b206` | Sub-Phase `5.31`: Added MiriCanvas `'Video'` + strict Shutterstock `'Arts'` + editorial dateline format/strip in `validators.js`, simplified `#resFooterSummary`, cleaned Results List/Grid cards (no `N kw`/size/double-border), wired live reversible Shutterstock CSV dateline w/ prefix stripping, aligned Single-Item `ASSET DETAILS`, and reorganized `buildPlatformMetaSectionHtml()` 3-row layout across Single & Bulk modals w/ disabled-when-`'no'` dateline inputs (`42` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_531_OK]`) | Sub-Phase `5.32`: Final Addendum 8 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
+| 50 | 2026-12-01 | `task/electron-vanilla-ui` | `5e9a55d` | Sub-Phase `5.30`: Cleaned Workspace List/Grid queue cards (`File Path` retained, single top-right Grid status pill), aligned Workspace Preview Modal `ASSET DETAILS` (zero header status, zero `GENERATED TITLE`, `previewH === cardH`), darkened `<input type="date">`, removed `#wsHintInput`, renamed `AI Guidance`, removed Delay `'s'`, cleaned `Move / Delete Source Originals`, and added `Auto-Detect Mature / Nudity` + `Editorial Content` toggles w/ Start guard (`41` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_530_OK]`) | Sub-Phase `5.31`: Results Gallery/footer/CSV dateline polish, MiriCanvas `'Video'`, pure `'Arts'` & 3-row Metadata Modal |
+| 49 | 2026-12-01 | `task/electron-vanilla-ui` | `2b7119f` | Sub-Phase `5.29`: Restructured `.rc-ac-pagination` clusters (`Page X of Y` between `<` & `>`), unified `results.page`/`results.pageSize` across Gallery & CSV, implemented `localStorage` session persistence (`rjam.ui.session.v1`) + startup `lastDisplayedJobId`/`sourcePaths` restoration in `app.js`, and aligned `logs.js` (`#N · <shortFolder> (done/total)` + bracket stripping) (`40` frontend tests, `161` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_529_OK]`) | Sub-Phase `5.30`: Workspace card cleanup, Preview Modal `ASSET DETAILS` & Inspector `AI Guidance`/`Mature`/`Editorial` controls |
+| 48 | 2026-12-01 | `task/electron-vanilla-ui` | `f8b6a34` | Sub-Phase `5.28`: Purged `"The Arts"` -> `"Arts"`, added MiriCanvas `"Video"` + `.mp4` detection, unified `AI Guidance` prompt block, wired `auto_detect_mature_nudity` (`is_mature_content` vs `is_nudity`) + `editorial_content` (`EDITORIAL_METADATA_REQUIRED` preflight, deterministic `platform_meta`, idempotent Shutterstock CSV dateline), humanized EXIF skipped/warning logs & added `db_job_id` in `exports.py` (`161` pytest, `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.29`: Pagination clusters, unified `results.page`/`pageSize`, `localStorage` session persistence & `Logs` format |
+| 47 | 2026-12-01 | `task/electron-vanilla-ui` | `0feb97a` | Sub-Phase `5.27`: Audited Addendum 7 tests (`157` pytest, `38` frontend tests incl. CSV `Shift+Click`, `#resCsvSelectAll`, CSV `dblclick` Bulk Modal), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md` (`5.23`-`5.27` `[COMPLETE]`), passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean`, and verified packaged `RJ Auto Metadata.exe` (`[CDP_SMOKE_527_DIST_OK]`, `0` errors) | Addendum 8 (`Sub-Phase 5.28`-`5.32`) execution |
+| 46 | 2026-12-01 | `task/electron-vanilla-ui` | `1eb3516` | Sub-Phase `5.26`: Widened Single-Item preview pane (`minmax(380px, 44%)`), removed `280px` `.item-preview-box` clamp, compacted platform cards, anchored `#modalReEmbedBtn` (`margin-left: auto`), implemented `openBulkItemDetailModal()` (`Multiple Items (N selected)`, `"Multiple values"` mixed detection w/ pristine guard, `All`/`Some` keyword chips + `Raw CSV`, explicit `Apply to N Items` + batch `Re-embed EXIF`), and wired Gallery & CSV bulk triggers (`38` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_526_OK]`) | Sub-Phase `5.27`: Final Addendum 7 suite/doc sync, `check.ps1`, `build.ps1 -Clean` & packaged CDP smoke |
+| 45 | 2026-12-01 | `task/electron-vanilla-ui` | `38c3a0b` | Sub-Phase `5.25`: Added `bulkPatchAssets`/`bulkReEmbedAssetsExif` in `api_bridge.js`, raised `listJobItems` limit to `5000`, redesigned Results Gallery Grid (`minmax(230px, 1fr)`) & 5-column List rows + `IntersectionObserver` lazy thumbs, mounted docked `#resPaginationHost` on Gallery & CSV, aligned CSV columns (`left` vs `center`), added leading CSV checkbox column + Gallery-parity selection + `Edit (N)`, replaced static MiriCanvas `contentType` badge with inline `CustomSelect`, wired multi-row `bulkPatchAssets` propagation, added `#resVideoCsvNote` (`37` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_525_OK]`) | Sub-Phase `5.26`: Single-Item modal polish & Multi-Select Bulk Metadata Editor modal |
+| 44 | 2026-12-01 | `task/electron-vanilla-ui` | `5cd0a5a` | Sub-Phase `5.24`: Added `pagination.js` (`Per page` 25/50/100/200 + Workspace `#wsPaginationHost`), `ThumbnailLoader` 4-slot / 400-entry queue + `IntersectionObserver` lazy loading, `Workers (1-100)`, neutral dark `#wsDropAddFilesBtn`/`#wsResetBtn`, disabled `Start` on 0-platform CSV, removed `<Output Folder>/output_csv` hint, added Logs `db_job_id` filter + clean rows (`36` frontend tests, `157` pytest, `check.ps1` `[CHECK_OK]`, `[CDP_SMOKE_524_OK]`) | Sub-Phase `5.25`: Results Gallery redesign, CSV alignment, checkboxes & bulk inline edit |
+| 43 | 2026-12-01 | `task/electron-vanilla-ui` | `51bfbd3` | Sub-Phase `5.23`: Verified `5.22` (`08307b5`, `0` findings); hardened `xmp_iptc`/`video_quicktime_xmp` EXIF tags, added per-loop async media semaphores + FFmpeg `-threads 2` + 1-pass video thumbnails, raised `workers` 1-100 & item pagination limit 5000, added `/api/assets/bulk-patch` & `/bulk-reembed-exif`, wired `db_job_id` WS logs & collapsed cancellation logs (`157` pytest, `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.24`: Pagination, lazy thumbnails, Workspace guards, clean Logs view |
+| 42 | 2026-11-30 | `task/electron-vanilla-ui` | *(this commit)* | Sub-Phase `5.22`: Audited `5.21` (`9e15464`, `0` findings), expanded backend (`153` pytest) & frontend (`34` tests) Addendum 6 suites, caught & fixed `SettingsAutosave.flush()` no-op timer-cancellation bug, synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` (`[CHECK_OK]`), rebuilt via `build.ps1 -Clean` + `-SkipBackendBundle`, and verified packaged `RJ Auto Metadata.exe` (`[CDP_SMOKE_522_DIST_OK]`) | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 41 | 2026-11-30 | `task/electron-vanilla-ui` | `9e15464` | Sub-Phase `5.21`: Audited `5.20` (`730e621`, `0` findings), reordered Settings External Tools table (`Tool \| Path \| Version \| Status \| Action`), implemented 4-state dependency download lock & disabled `Installed` button, auto-hid `#setAutosavePill` & removed `#setViewLiveLogsBtn`, removed `#logsWsBadge`/`#logsOpenSettingsToolsBtn`, centered `.logs-viewport.is-empty`, sharpened level/message color hierarchy, verified `31` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_521_OK]` | Sub-Phase `5.22`: Expand Addendum 6 suites, sync docs, run `check.ps1` + `build.ps1 -Clean` & packaged CDP smoke |
+| 40 | 2026-11-30 | `task/electron-vanilla-ui` | `730e621` | Sub-Phase `5.20`: Fixed `5.19` `.is-viewport-overlay` CSS anchor/width stretch & doc drift, upgraded `Metadata Editor` modal (~35% preview column, `.platform-meta-pair` cards, `btn--teal` dirty-gated EXIF button, dynamic error banner, auto-hiding `#modalAutosavePill`), refined Results CSV table (`table-layout: fixed` + `<colgroup>`, inline Category/Country `CustomSelect`s, uniform extensionless stems w/ tooltip, hidden `123rf_filename`, removed `Export Directory`), wired reactive `csv_export`/`job_finished` WS refresh, verified `29` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_520_OK]` | Sub-Phase `5.21`: Settings External Tools 4-state download lock & Logs viewer polish |
+| 39 | 2026-11-30 | `task/electron-vanilla-ui` | `d89f11f` | Sub-Phase `5.19`: Audited `5.18` (`e2dc224`, 0 findings), upgraded `CustomSelect` (`actionIcon`/`onAction` + viewport-safe `.is-viewport-overlay`), embedded inline `Delete Job` inside `#resJobSelectHost`, aligned single-row `.res-studio-toolbar` & Workspace selection parity, built `RJ_Auto_Clipper` `Sort by` / icon-only Media / Status `rc-explorer-menu` popovers, redesigned Grid/List cards without EXIF badges, removed `#resFooterBadges` `Completed` pill, verified `27` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_519_OK]` | Sub-Phase `5.20`: Compact `Metadata Editor` modal & fixed-width CSV table w/ inline dropdowns |
+| 38 | 2026-11-30 | `task/electron-vanilla-ui` | `e2dc224` | Sub-Phase `5.18`: Audited `5.17` (`7862986`, 0 findings), polished Workspace (`#wsAddMenuBtn`, removed footer `Open Output`, `1/x` active counter, auto-hiding subtle `.autosave-pill`, live `POST /api/settings/reveal-keys` Eye reveal + `spellcheck="false"`, compact Verify summary + `Remove Invalid`, clean Provider dropdown + `API Keys (x)` + trash Clear + `Showing X of Y models` + auto-dismiss banner, `custom_*` `override`, 0-platform CSV warning), tightened `WorkspacePreviewModal` (`btn--teal`), verified `25` frontend tests, `check.ps1` `[CHECK_OK]`, and `[CDP_SMOKE_518_OK]` | Sub-Phase `5.19`: Results Gallery popovers, inline `Delete Job`, and redesigned cards |
+| 37 | 2026-11-30 | `task/electron-vanilla-ui` | `7862986` | Sub-Phase `5.17`: Audited `5.16` (`bd426eb`), added `POST /api/settings/reveal-keys`, synchronized `Custom` bounds override across prompt/pipeline/queue/API, added auto-CSV 0-platform warning/WS event, added EXIF magic-byte mismatch detection/`-m` retry/`classify_exif_error()`, expanded backend tests (`151` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.18`: Workspace Studio, AI Engine reveal/Verify summary, and Preview Modal polish |
+| 36 | 2026-11-30 | `task/electron-vanilla-ui` | `bd426eb` | Sub-Phase `5.16`: Audited `5.15`, expanded backend (`136` pytest: live ExifTool `-stay_open` `.jpg`/`.tiff`, WS `pipeline_step` + `size_bytes`) & frontend (`24` tests: Workspace/Results/Modal edge cases & CSS lint), synced `DESIGN.md`/`ARCHITECTURE.md`/`ROADMAP.md`, passed `check.ps1` + `build.ps1 -Clean`, and verified packaged CDP (`[CDP_SMOKE_516_DIST_OK]`, `0` errors) | Sub-Phase `5.17`: Addendum 6 backend fixes |
+| 35 | 2026-11-29 | `task/electron-vanilla-ui` | `4ab8f37` | Sub-Phase `5.15`: Upgraded Results Gallery (removed `CSV & Export`/`Edit Item`/`Refresh`, icon-only `Grid \| List`, horizontal `.rc-clip-card.is-list` cards, dual selection + `Delete (N)` vs `Delete Job`), filtered 6-platform CSV preview (`Action` header, `output_csv` default), split scrollable autosave Metadata Studio modal (6-platform controls + searchable 249-country 123RF picker, `Re-embed EXIF (Optional)`, zero raw filepath, `x/y chars`), and removed `123RF Country Code` from Settings (`21` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_515_OK]`) | Sub-Phase `5.16`: Expand Addendum 5 suites, sync docs, and verify rebuilt `dist/` build |
+| 34 | 2026-11-29 | `task/electron-vanilla-ui` | `61caef7` | Sub-Phase `5.14`: Refined Workspace Studio (removed progress strip & recursive switch, Curator toolbar + flush-right `+ Add` popover + dual checkbox selection, pixel-space `.row-border-glow`, live `pipeline_step` badges, and 5-accordion Inspector with `Output Setting`, 2-col `AI Engine` + `.rj-btn-link` + spinning refresh, and `CSV Settings` w/ `output_csv` hint & mixed-format notice; `20` frontend tests + `check.ps1` `[CHECK_OK]` + CDP `[CDP_SMOKE_OK]`) | Sub-Phase `5.15`: Results Gallery/CSV, split autosave Studio modal & Settings |
+| 33 | 2026-11-29 | `task/electron-vanilla-ui` | `36b179f` | Sub-Phase `5.13`: Upgraded `CustomSelect` (single-open registry + modal/viewport `.is-dropup`/`.is-align-right`), aligned `index.html`/`icons.js` SVGs, synced 21 `MEDIA_EXTENSIONS`/`PLATFORM_SUPPORTED_EXTENSIONS`/249 `ISO_3166_COUNTRIES`/step badges in `validators.js` & `main.ts`, added dual-selection & 5-accordion state in `state.js`, added Addendum 5 CSS (`19` frontend tests + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.14`: Workspace toolbar, Curator checkboxes, glow & 5-accordion Inspector |
+| 32 | 2026-11-29 | `task/electron-vanilla-ui` | `d550a91` | Sub-Phase `5.12`: Added `resolve_csv_output_dir()` (`output_csv/` default), aligned all 6 platform CSV schemas & per-item `platform_meta` overrides, added `PLATFORM_SUPPORTED_EXTENSIONS` filtering + 0-compatible skip, updated reference specs (`134` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.13`: `CustomSelect`, shell icons, validators & state |
+| 31 | 2026-11-29 | `task/electron-vanilla-ui` | `c4a9585` | Sub-Phase `5.11`: Fixed ExifTool `-stay_open` `--` timeout, expanded `.tiff`/`.tif`/`.mpg`/`.m2ts`/`.asf`/`.dv`/`.gif` (+ Pillow GIF fallback), added `JobItem.platform_meta_json` migration, `size_bytes`, granular `pipeline_step` WS events, and `DELETE` / `bulk-delete` asset APIs (`130` pytest + `check.ps1` `[CHECK_OK]`) | Sub-Phase `5.12`: 6-platform CSV schema alignment, format filters, and `output_csv` default |
+| 30 | 2026-11-29 | `task/electron-vanilla-ui` | `39cefee` | RJ Suite 1:1 Parity Pass: fixed variable `@font-face` ranges (`100 900`), `36px` chrome, `36x36` rounded nav, `.hud-sidebar-scroll` + unclipped `.hud-section-box`, dark-glass switches/Inter steppers, single CSV Export CTA, `.rc-settings-panel` horizontal rows, verified via `check.ps1`, `build.ps1 -Clean`, and inspected CDP PNG screenshots | Sub-Phase `5.11`: Addendum 5 ExifTool timeout, expanded extensions & item API |
+| 29 | 2026-11-29 | `task/electron-vanilla-ui` | `41e4339` | Sub-Phase `5.10`: Updated `tests/frontend/*.test.mjs` (`17 passed`), fixed `SettingsAutosave` `_waiters`, synced `DESIGN.md`/`ARCHITECTURE.md`, ran `scripts/check.ps1` (`[CHECK_OK]`) + `scripts/build.ps1 -Clean` & verified packaged `RJ Auto Metadata.exe` CDP (`0` errors) | Visual parity inspection vs `RJ_Curator` / `RJ_Auto_Clipper` |
+| 28 | 2026-11-29 | `task/electron-vanilla-ui` | `26e1214` | Sub-Phase `5.9`: Rebuilt `results.js` (`Gallery \| CSV` sync, emerald toggles, `Needs Re-export`, `423` retry modal), `item_detail_modal.js` (chips + `Save & Re-embed EXIF`), `logs.js`, 2-tab `settings.js`, and cleaned legacy CSS (`0` CDP errors) | Sub-Phase `5.10`: Rewrite frontend tests, sync `DESIGN.md`/`ARCHITECTURE.md`, `check.ps1` + `build.ps1` & packaged CDP smoke |
+| 27 | 2026-11-29 | `task/electron-vanilla-ui` | `63467ac` | Sub-Phase `5.8`: Rebuilt Workspace Studio (`workspace.js` multi-source staging, List/Grid thumbnails, AI Engine Inspector w/ autosave, `.hud-footer` state machine) + read-only `workspace_preview_modal.js` (`0` CDP errors) | Sub-Phase `5.9`: Results `Gallery \| CSV`, `Logs` polish, 2-tab `Settings` & legacy CSS cleanup |
+| 26 | 2026-11-29 | `task/electron-vanilla-ui` | `09cb99a` | Sub-Phase `5.7`: RJ Suite `@layer` CSS (`40px` titlebar, `--rc-border-subtle`, focus halos, `#10b981` cards), 4-route activity bar + `Ctrl+1`..`Ctrl+4`, `SettingsAutosave`, `ThumbnailLoader`, `dialog_modal.js`, `validators.js` fixes (`0` CDP errors) | Sub-Phase `5.8`: Workspace Studio rebuild, AI Engine in Inspector & `.hud-footer` state machine |
+| 25 | 2026-11-29 | `task/electron-vanilla-ui` | `767843f` | Sub-Phase `5.6`: multi-source `inspect-sources` & jobs, `auto_export_csv`, `423 CSV_FILE_LOCKED`, stale CSV tracking, cached thumbnails, EXIF re-embed, Electron `selectFiles`/`selectFolders`/`getPathForFile` (`122` pytest passed) | Sub-Phase `5.7`: RJ Suite shell, tokens, 4-route nav, autosave & thumbnail loader |
+| 24 | 2026-11-28 | `task/electron-vanilla-ui` | `befb773` | Sub-Phase `5.5` (former `6.1`): removed legacy `src/`/`main.py`/`tests/api/`, added `scripts/{dev,app,check,build}.ps1` & `THIRD_PARTY_LICENSES.md`, built PyInstaller + `electron-builder` installer/portable/ZIP & verified packaged CDP boot (`0` errors) | Addendum 4 UI/UX Redesign (`Sub-Phase 5.6`-`5.10`) |
+| 23 | 2026-11-28 | `task/electron-vanilla-ui` | `d21ad7f` | Sub-Phase `5.4`: offline `node --test` suites (`16 passed`), Electron `tsc`/build clean, `pytest` (`218 passed`), Ruff clean | Sub-Phase `5.5` packaging & dev scripts |
