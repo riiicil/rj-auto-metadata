@@ -6,24 +6,28 @@
 
 ## 1. Immediate Operational State
 
-- **Current Milestone**: Phase 5 Complete (`Sub-Phase 5.1`-`5.42` `[COMPLETE]`; Phase TBD `[DEFERRED]`)
-- **Active Branch**: `task/electron-vanilla-ui`
-- **Latest Commit**: *(this commit)* `fix(ui): polish About page layout, copy, and footer CTA` (`ef7d85d` prior)
-- **Working Tree**: Clean upon About page visual polish commit
-- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `55` frontend `node --test`, `172` backend `pytest`, Ruff lint, git hygiene clean) + `.\scripts\build.ps1 -Clean`
+- **Current Milestone**: Phase 6 In Progress (`Sub-Phase 6.1` `[COMPLETE]`; `Sub-Phase 6.2`-`6.10` `[PLANNED]`)
+- **Active Branch**: `task/packaging-release` (branched from `dev` `153cea4`)
+- **Latest Commit**: *(this commit)* `fix(queue): harden source cleanup and item-fatal circuit breaker` (`153cea4` prior on `dev`)
+- **Working Tree**: Clean upon Sub-Phase `6.1` commit
+- **Build / Test State**: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc` + build, `55` frontend `node --test`, `176` backend `pytest`, Ruff lint, git hygiene clean)
 
 ---
 
 ## 2. Active In-Flight Context
 
-Addendum 11 (`Sub-Phase 5.40`–`5.42`) and all of Phase 5 are complete on `task/electron-vanilla-ui`:
-- 6 canonical AI providers (`Gemini`, `OpenAI`, `OpenRouter`, `KoboiLLM` `https://api.koboillm.com/v1`, `Aivene` `https://api.aivene.com/v1`, `Custom`) with graceful legacy fallback, non-sensitive `api_key_lengths_by_provider` + full-length hidden key bullets w/ 1:1 placeholder save mapping, consolidated single-page Settings (`PSD` in ExifTool copy & check-only installed Action icon), synced Results/Logs job dropdown w/ inline Logs delete and zero `'All Jobs'`, Workspace rotating donation CTA (`https://s.id/rjsupport`) beside `Stop` -> `Force Stop`, 2-button Workspace `Job Finished` (+ offline Web Audio SFX) and Results `Export Complete` popups, and restrained `120ms-180ms` CSS motion + reduced-motion guards are implemented, tested (`52` frontend, `171` pytest), built cleanly, and verified via both dev (`[CDP_SMOKE_541_OK]`) and packaged (`[CDP_SMOKE_541_DIST_OK]`) Chromium CDP runs.
+Phase 6 pre-release hardening has started on `task/packaging-release` (`dev` base `153cea4`). **Sub-Phase `6.1`** is complete:
+- Opt-in `move_processed_originals` now verifies per-item CSV export membership (`CsvExportItem.item_id`, `PlatformCsvOutcome.exported_item_ids`, `CsvExportResult.exported_item_ids` in `backend/app/services/csv_service.py`) before unlinking each completed source asset in `QueueService._cleanup_verified_originals()`, preserving formats never written to any verified exported CSV (e.g. `.png` in a Shutterstock-only batch). Source cleanup is also completely skipped whenever `runtime.stop_mode == "force"` or `runtime.force_cancel_event.is_set()`.
+- `FATAL_AI_ERROR_CODES` in `backend/app/core/errors.py` was split into `JOB_FATAL_AI_ERROR_CODES` (`FATAL_AI_ERROR_CODES` alias) vs `ITEM_FATAL_AI_ERROR_CODES` (`MODEL_REFUSAL`, `IMAGE_NOT_FOUND`, `UNSUPPORTED_IMAGE_FORMAT`) with `is_job_fatal_ai_error`, `is_item_fatal_ai_error`, and `is_non_retryable_ai_error`. `pipeline_service.py` now catches `AiClientError` around `build_vision_messages()` and propagates `is_item_fatal` and `exif_error_category`, while `queue_service.py` isolates item-fatal errors from auto-retry and batch-wide circuit breaking and passes `active=True` on mid-run `recompute_job_rollup()` calls so single-worker jobs do not prematurely flip to terminal statuses between items.
+- Dead EXIF `error_category` keys (`format_mismatch`, `read_only_or_locked`, `corrupted_container`) were moved out of `_EXIF_STATUS_LABELS` into `_EXIF_ERROR_CATEGORY_LABELS` and wired cleanly into `_humanize_exif_status(exif_status, error_category)`.
 
 ---
 
 ## 3. Actionable Next Steps for Incoming Agent
 
-1. Await owner review/merge of `task/electron-vanilla-ui` into `dev`, or explicit instruction to begin deferred **Phase TBD** (`chore(release)` `4.0.0` release prep).
+1. **Step 1 (Sub-Phase `6.2` — Manual Keywords, Verbatim EXIF Re-embed & Navigation Copy)**: On `task/packaging-release`, separate AI-output keyword sanitization from explicit manual edits in `backend/app/api/jobs.py` and `backend/app/core/sanitizer.py`, pass `inject_keywords=""` and `keyword_count=50` on single/bulk EXIF re-embed in `backend/app/api/jobs.py`, and update stale backend navigation copy (`Workspace -> AI Engine` and `Settings -> External CLI Dependencies`).
+2. **Step 2 (Regression Tests)**: Add unit and API integration tests locking manual keyword fidelity, verbatim EXIF re-embed without global `inject_keywords` drift, and updated navigation strings.
+3. **Step 3 (Verification & Inline Commit)**: Run `.\scripts\check.ps1` (`[CHECK_OK]`), update inline docs (`CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `docs/agent-logs/2026-12-04.md`), and create a single-line Conventional Commit `fix(metadata): preserve manual keywords and exact EXIF re-embed`.
 
 ---
 
@@ -40,7 +44,7 @@ Addendum 11 (`Sub-Phase 5.40`–`5.42`) and all of Phase 5 are complete on `task
 
 ## 5. How to Run & Verify Locally
 
-1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc`, `49` frontend tests, `169` pytest, Ruff, git ignored check)
+1. Run unified verification gate: `.\scripts\check.ps1` (`[CHECK_OK]`: `sync_version.py --check`, Electron `tsc`, `55` frontend tests, `176` pytest, Ruff, git ignored check)
 2. Run backend tests only: `.\.venv\Scripts\pytest -c backend/pyproject.toml tests/backend/ -v`
 3. Build full clean installer/portable/ZIP: `.\scripts\build.ps1 -Clean`
 4. Launch Electron dev mode cleanly: `.\scripts\dev.ps1`
@@ -51,7 +55,8 @@ Addendum 11 (`Sub-Phase 5.40`–`5.42`) and all of Phase 5 are complete on `task
 
 | Session | Date | Branch | Commit | Summary | Next Focus |
 | :---: | :---: | :--- | :---: | :--- | :--- |
-| 66 | 2026-12-03 | `task/electron-vanilla-ui` | *(this commit)* | Post-5.42 About Page Visual Polish: Fixed `.page-shell` / `.rc-settings-pane` / `.rc-settings-section-title` classes, balanced equal-height 2-col `Overview` + `Keyboard Shortcuts`, centered stacked `Open Repository` / `Report Issue` hero buttons, removed redundant copy/subtitles to fit cleanly above the fold, moved donation CTA to footer right & set footer left to `© Riiicil 2026`; verified live CDP screenshot, passed `check.ps1` (`55` frontend, `172` pytest) & `build.ps1 -Clean` | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
+| 67 | 2026-12-04 | `task/packaging-release` | *(this commit)* | Sub-Phase `6.1`: Hardened `move_processed_originals` with per-item verified CSV membership (`exported_item_ids`) and Force Stop/`force_cancel_event` suppression, split `FATAL_AI_ERROR_CODES` into job-fatal vs item-fatal (`MODEL_REFUSAL`/`IMAGE_NOT_FOUND`/`UNSUPPORTED_IMAGE_FORMAT`) isolated from auto-retry and batch circuit breaking, fixed mid-run `recompute_job_rollup(active=True)` status race, mapped EXIF `error_category` labels cleanly in `_humanize_exif_status()`, and passed `check.ps1` (`55` frontend, `176` pytest, Ruff & Electron clean) | Sub-Phase `6.2`: Manual keyword preservation, verbatim EXIF re-embed, and backend navigation copy |
+| 66 | 2026-12-03 | `task/electron-vanilla-ui` | `c8ae680` | Post-5.42 About Page Visual Polish: Fixed `.page-shell` / `.rc-settings-pane` / `.rc-settings-section-title` classes, balanced equal-height 2-col `Overview` + `Keyboard Shortcuts`, centered stacked `Open Repository` / `Report Issue` hero buttons, removed redundant copy/subtitles to fit cleanly above the fold, moved donation CTA to footer right & set footer left to `© Riiicil 2026`; verified live CDP screenshot, passed `check.ps1` (`55` frontend, `172` pytest) & `build.ps1 -Clean` (merged into `dev` at `153cea4`) | Phase 6 pre-release hardening (`Sub-Phase 6.1`) |
 | 65 | 2026-12-03 | `task/electron-vanilla-ui` | `ef7d85d` | Post-5.42 About Page & Error Banner Polish: Propagated `http_status` for concise `Fatal Stop (402):` / `Circuit Breaker (429):` banners without double prefixes, moved `Settings (Ctrl+4)` under `Logs` & added `About (Ctrl+5)` in `.sidebar-footer` (`frontend/pages/about.js` w/ Support CTA, 5 social links, capabilities, shortcuts, secret-free `Copy System Info`), applied Web Interface Guidelines polish (`color-scheme: dark`, `overscroll-behavior: contain`, `aria-label`, `:focus-visible`), passed `check.ps1` (`55` frontend, `172` pytest) & `build.ps1 -Clean` | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
 | 64 | 2026-12-03 | `task/electron-vanilla-ui` | `cd8c0fc` | Post-5.42 Failover & Stability Pass: Added multi-key dead-key retirement/failover (`401`/`402`/`403`) + expanded HTTP errors (`408`/`413`/`422`/`529`) & `Verify` guidance in `ai_client.py`/`queue_service.py`, fixed `\u2022` bullet `UnicodeEncodeError` in `workspace.js`/`security.py`/`ai_client.py`, added DOM diff guards eliminating Workspace autosave animation flicker, unified `#resVideoCsvNote` icon to `alertTriangle`, passed `check.ps1` (`54` frontend, `172` pytest) & `build.ps1 -Clean` | Await owner review/merge or deferred Phase TBD (`4.0.0`) release prep |
 | 63 | 2026-12-03 | `task/electron-vanilla-ui` | `0b0bb3d` | Post-5.42 UI Polish: Fixed Logs dropdown trash icon (`actionIcon: 'trash'`, `actionTone: 'danger'`), redesigned Job Finished / Export Complete (removed output path box, fixed 2-col footer cascade, hid `0 Failed`) & Delete Job (single CTA, clean body), unified Workspace inspector warnings with vertically centered `.res-video-csv-note`, added missing `rjPanelReveal` animations + reduced-motion guards, and added global custom floating tooltip portal (`frontend/components/tooltip.js`) (`53` frontend `node --test`, `171` pytest, `check.ps1` `[CHECK_OK]`) | Await owner decision on multi-key dead-key failover (`401`/`402`/`403`), rebuild/merge, or deferred Phase TBD (`4.0.0`) |

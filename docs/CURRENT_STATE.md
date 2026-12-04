@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
-*Last Updated: 2026-12-03*  
-*Active Branch: `task/electron-vanilla-ui`*  
-*Current Milestone: Phase 5 Complete (`Sub-Phase 5.42` Complete — Addendum 11 Test Suites, Docs Sync, Clean Packaging Build & Packaged CDP Smoke; `Phase TBD` Deferred)*
+*Last Updated: 2026-12-04*  
+*Active Branch: `task/packaging-release`*  
+*Current Milestone: Phase 6 In Progress (`Sub-Phase 6.1` Complete — Source Cleanup & Item-Fatal Circuit Breaker Hardening)*
 
 ---
 
@@ -13,8 +13,8 @@
 - **Phase 2 — Universal AI Gateway, Prompt Engine & Sanitizer**: `[COMPLETE]` (`Sub-Phase 2.1` `[COMPLETE]`, `Sub-Phase 2.2` `[COMPLETE]`)
 - **Phase 3 — Media Prep, ExifTool Embedding, Categories & CSV Export**: `[COMPLETE]` (`Sub-Phase 3.1` `[COMPLETE]`, `Sub-Phase 3.2` `[COMPLETE]`, `Sub-Phase 3.3` `[COMPLETE]`)
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
-- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` `[COMPLETE]`)
-- **Phase TBD — Packaging Polish & v4.0.0 Release Readiness**: `[DEFERRED]` (deferred until owner approves v4.0.0 release prep)
+- **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
+- **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[IN_PROGRESS]` (`6.1` `[COMPLETE]`; `6.2`-`6.10` `[PLANNED]`)
 
 ---
 
@@ -23,8 +23,8 @@
 | Branch | Status | Purpose |
 | :--- | :--- | :--- |
 | `main` | Clean (`4c9d519`, tag `v3.12.3`) | Stable v3.12.3 production release baseline |
-| `dev` | Active Integration (`74549d0`) | Integration branch with Phases 0, 1, 2, 3, and 4 merged `--no-ff` |
-| `task/electron-vanilla-ui` | Active (`5.1`-`5.42` `[COMPLETE]`) | Phase 5: Electron Shell, Packaging (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) |
+| `dev` | Active Integration (`153cea4`) | Integration branch with Phases 0, 1, 2, 3, 4, and 5 merged `--no-ff` |
+| `task/packaging-release` | Active (`6.1` `[COMPLETE]`) | Phase 6: Pre-release audit hardening, cleanup, and `v4.0.0` release readiness (`6.1`-`6.10`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs; pending owner push) |
 
 ---
@@ -45,7 +45,7 @@
 ## 4. What Exists
 
 - **Root Manifests & Git Config**: `.gitattributes`, `.gitignore`, `package.json`, `pnpm-workspace.yaml`, `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `LICENSE` (MIT), `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `THIRD_PARTY_LICENSES.md`.
-- **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md`, `references/`, `agent-logs/2026-11-{28,29,30}.md`, `agent-logs/2026-12-01.md`, `agent-logs/2026-12-02.md`.
+- **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md`, `references/`, `agent-logs/2026-11-{28,29,30}.md`, `agent-logs/2026-12-{01,02,03,04}.md`.
 - **Backend (`backend/`)**: `run.py`, `pyproject.toml`, `app/{main.py,core/*,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,logs,exports}.py,services/{dependency_service,provider_service,media_prep_service,thumbnail_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}`.
 - **Desktop Shell & UI (`electron/`, `frontend/`)**: `electron/src/{main,preload}.ts`, `resources/icons/`, `frontend/`.
 - **Test Suites & Scripts (`tests/`, `scripts/`)**: `tests/backend/{conftest.py,unit/*,integration/{test_phase4_api_and_ws,test_phase5_studio_api}.py}`, `tests/frontend/{_dom_shim.mjs,preload_contract.test.mjs,state_and_bridge.test.mjs,pages_and_controls.test.mjs,ui_contracts_and_lint.test.mjs}`, `scripts/{dev,app,check,build}.ps1`, `scripts/app.bat`, `scripts/{generate_licenses,sync_version}.py`.
@@ -54,7 +54,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- `Phase TBD`: `4.0.0` release manifest sync and `README`/`CHANGELOG`/`CONTRIBUTING` refresh (deferred until owner approval).
+- **Phase 6 (`6.2`-`6.10`)**: Remaining pre-release audit hardening sub-phases (manual keyword fidelity & verbatim EXIF re-embed, Electron upgrade & secret/shutdown hardening, UI bulk EXIF/sort/offline/race fixes, Workspace post-run retry-failed & destructive confirm, format/a11y/WS replay polish, backend scalability optimizations, FFmpeg hash pinning/lockfile/CI/CDP smoke, complete third-party license bundling, and final `v4.0.0` release prep).
 
 ---
 
@@ -190,12 +190,17 @@
   - Reordered the activity bar in `frontend/index.html` (`Settings (Ctrl+4)` directly below `Logs (Ctrl+3)` inside `.sidebar-nav`, new `About (Ctrl+5)` anchored in `.sidebar-footer`), registered `'about'` in `frontend/router.js` and `frontend/app.js`, and built `frontend/pages/about.js` with App Identity + Support Dev CTA (`https://s.id/rjsupport`), 5 social links (YouTube `RJ AUTO`, TikTok `rjriiicil`, Instagram `riiicil`, Facebook `RJ Auto`, GitHub `riiicil`), Capabilities & Privacy, Keyboard Shortcuts, and secret-free `Copy System Info`.
   - Applied Web Interface Guidelines polish (`color-scheme: dark` on `html`, `overscroll-behavior: contain` on `.modal-body`, `--rc-focus-halo` `:focus-visible` rings, and explicit `aria-label` attributes on Workspace icon-only buttons).
   - Expanded frontend tests (`55` `node --test`, `172` backend `pytest`), passed `.\scripts\check.ps1` (`[CHECK_OK]`), and ran clean packaging rebuild (`.\scripts\build.ps1 -Clean`).
-- **Post-5.42 About Page Visual Polish *(this commit)***:
+- **Post-5.42 About Page Visual Polish (`c8ae680`, merged into `dev` at `153cea4`)**:
   - Fixed `frontend/pages/about.js` and `frontend/styles/pages.css` to use the canonical `.page-shell` / `.rc-settings-pane` / `.rc-settings-section-title` classes, balanced equal-height 2-column `Overview` & `Keyboard Shortcuts` panels, framed logo box, stacked centered `Open Repository` & `Report Issue` hero buttons, removed redundant copy/subtitles so the full page fits cleanly above the fold, moved the rotating donation CTA into `.hud-footer-actions`, and simplified footer copyright to `\u00a9 Riiicil 2026`.
   - Visually verified live Electron render via CDP screenshot, passed `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `172` backend `pytest`), and ran clean packaging rebuild (`.\scripts\build.ps1 -Clean`).
+- **Sub-Phase 6.1 *(this commit)***:
+  - Hardened opt-in `move_processed_originals` cleanup (`backend/app/services/csv_service.py`, `backend/app/services/queue_service.py`): added per-item CSV export ID tracking (`CsvExportItem.item_id`, `PlatformCsvOutcome.exported_item_ids`, `CsvExportResult.exported_item_ids`) so `_cleanup_verified_originals()` unlinks an original strictly when that item was written to at least one verified on-disk CSV, and suppressed source cleanup completely whenever `runtime.stop_mode == "force"` or `runtime.force_cancel_event.is_set()`.
+  - Split `FATAL_AI_ERROR_CODES` (`backend/app/core/errors.py`) into `JOB_FATAL_AI_ERROR_CODES` (`FATAL_AI_ERROR_CODES` alias) vs `ITEM_FATAL_AI_ERROR_CODES` (`MODEL_REFUSAL`, `IMAGE_NOT_FOUND`, `UNSUPPORTED_IMAGE_FORMAT`), wrapped `build_vision_messages()` inside `AiClientError` handling with `is_item_fatal` on `PipelineItemResult` (`backend/app/services/pipeline_service.py`), isolated item-fatal errors from auto-retry and batch-wide circuit breaking in `queue_service.py`, and added `active=True` mid-run rollup preservation (`backend/app/db/models.py`, `queue_service.py`) so single-worker jobs do not prematurely flash terminal statuses between items.
+  - Moved `format_mismatch`, `read_only_or_locked`, and `corrupted_container` out of `_EXIF_STATUS_LABELS` into `_EXIF_ERROR_CATEGORY_LABELS`, propagated `exif_error_category` on `PipelineItemResult`, and wired `_humanize_exif_status(exif_status, error_category)`.
+  - Added backend unit and integration regression tests (`tests/backend/unit/test_queue_and_pipeline.py`, `tests/backend/integration/test_phase4_api_and_ws.py`) and passed `.\scripts\check.ps1` (`[CHECK_OK]`: `55` frontend `node --test`, `176` backend `pytest`, Ruff & Electron `tsc` clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Await owner review/merge of `task/electron-vanilla-ui` into `dev`, or explicit instruction to initiate deferred `Phase TBD` (`4.0.0` release prep).
+- Proceed to **Sub-Phase 6.2** (`fix(metadata): preserve manual keywords and exact EXIF re-embed`) on `task/packaging-release`.

@@ -1114,3 +1114,321 @@ async def test_addendum8_mature_nudity_editorial_preflight_and_humanized_exif_lo
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+def test_error_classification_splits_job_fatal_and_item_fatal() -> None:
+    from app.core.errors import (
+        FATAL_AI_ERROR_CODES,
+        ITEM_FATAL_AI_ERROR_CODES,
+        JOB_FATAL_AI_ERROR_CODES,
+        is_fatal_ai_error,
+        is_item_fatal_ai_error,
+        is_job_fatal_ai_error,
+        is_non_retryable_ai_error,
+        is_retryable_ai_error,
+    )
+
+    assert FATAL_AI_ERROR_CODES == JOB_FATAL_AI_ERROR_CODES
+    assert JOB_FATAL_AI_ERROR_CODES.isdisjoint(ITEM_FATAL_AI_ERROR_CODES)
+    expected_item_fatal = frozenset(
+        {
+            "MODEL_REFUSAL",
+            "IMAGE_NOT_FOUND",
+            "UNSUPPORTED_IMAGE_FORMAT",
+        }
+    )
+    assert expected_item_fatal == ITEM_FATAL_AI_ERROR_CODES
+
+    for code in ("API_KEY_INVALID", "PAYMENT_REQUIRED", "MODEL_NOT_FOUND", "SSRF_BLOCKED"):
+        assert is_fatal_ai_error(code) is True
+        assert is_job_fatal_ai_error(code) is True
+        assert is_item_fatal_ai_error(code) is False
+        assert is_non_retryable_ai_error(code) is True
+        assert is_retryable_ai_error(code) is False
+
+    for code in ("MODEL_REFUSAL", "IMAGE_NOT_FOUND", "UNSUPPORTED_IMAGE_FORMAT"):
+        assert is_fatal_ai_error(code) is False
+        assert is_job_fatal_ai_error(code) is False
+        assert is_item_fatal_ai_error(code) is True
+        assert is_non_retryable_ai_error(code) is True
+        assert is_retryable_ai_error(code) is False
+
+
+@pytest.mark.asyncio
+async def test_move_processed_originals_verifies_per_item_csv_and_skips_force_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        # Case 1: Mixed batch (.jpg + .png) with Shutterstock only -> .png is never written to CSV and MUST stay on disk.
+        _seed_provider_settings(
+            extra={
+                "move_processed_originals": True,
+                "auto_export_csv": True,
+                "csv_export_platforms": ["shutterstock"],
+                "workers": 1,
+                "auto_retry": False,
+            }
+        )
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Mixed Format Studio Asset"),
+                request=request,
+            )
+
+        async def fake_embed(file_path: Path | str, *_args, **_kwargs) -> ExifWriteResult:
+            if Path(file_path).suffix.lower() == ".png":
+                return ExifWriteResult(ok=True, status=ExifStatus.SKIPPED_CSV_ONLY, profile="png_xmp")
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        in_mixed = tmp_path / "in_mixed"
+        out_mixed = tmp_path / "out_mixed"
+        src_jpg = _create_sample_jpg(in_mixed / "alpha.jpg")
+        src_png = in_mixed / "beta.png"
+        src_png.parent.mkdir(parents=True, exist_ok=True)
+        img_png = Image.new("RGBA", (64, 48), color=(10, 140, 120, 255))
+        try:
+            img_png.save(src_png, format="PNG")
+        finally:
+            img_png.close()
+
+        queue = QueueService(transport=httpx.MockTransport(ok_handler), max_auto_retries=0)
+        job_mixed = queue.create_job(str(in_mixed), str(out_mixed))
+        assert job_mixed.id is not None
+
+        clear_event_history()
+        res_mixed = await queue.run_job(job_mixed.id)
+        assert res_mixed.status == JobStatus.COMPLETED
+        assert res_mixed.completed_items == 2
+
+        # alpha.jpg WAS written to shutterstock_export.csv -> safe to remove original
+        assert not src_jpg.exists()
+        assert (out_mixed / "alpha.jpg").is_file()
+        # beta.png was NOT supported by Shutterstock -> MUST remain intact on disk
+        assert src_png.is_file()
+        assert (out_mixed / "beta.png").is_file()
+
+        ss_rows = _read_csv_rows(out_mixed / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"])
+        assert len(ss_rows) == 2
+        assert ss_rows[1][0] == "alpha.jpg"
+
+        mixed_logs = [
+            str(evt.get("message", ""))
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job_mixed.id
+        ]
+        assert any("beta.png" in msg and "not written to any verified exported CSV" in msg for msg in mixed_logs)
+
+        # Case 2: Force Stop mid-batch after item 1 completes -> MUST skip source cleanup completely.
+        in_force = tmp_path / "in_force_cleanup"
+        out_force = tmp_path / "out_force_cleanup"
+        src_first = _create_sample_jpg(in_force / "a_first.jpg")
+        src_second = _create_sample_jpg(in_force / "b_second.jpg")
+
+        second_started = asyncio.Event()
+
+        class ForceMidBatchTransport(httpx.AsyncBaseTransport):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                self.calls += 1
+                if self.calls == 1:
+                    return httpx.Response(
+                        200,
+                        json=_chat_completion_payload("First Before Force Stop"),
+                        request=request,
+                    )
+                second_started.set()
+                await asyncio.sleep(10)
+                return httpx.Response(200, json=_chat_completion_payload("Never"), request=request)
+
+        force_queue = QueueService(transport=ForceMidBatchTransport(), max_auto_retries=0)
+        job_force = force_queue.create_job(str(in_force), str(out_force))
+        assert job_force.id is not None
+
+        clear_event_history()
+        task = force_queue.start_job(job_force.id)
+        await asyncio.wait_for(second_started.wait(), timeout=5.0)
+        await force_queue.stop_job(job_force.id, mode="force")
+        res_force = await asyncio.wait_for(task, timeout=3.0)
+
+        assert res_force.status == JobStatus.STOPPED
+        assert res_force.completed_items == 1
+        assert res_force.cancelled_items == 1
+        # CSV exported for completed item 1, yet Force Stop MUST suppress original deletion.
+        assert (out_force / DEFAULT_CSV_SUBDIR / PLATFORM_FILENAMES["shutterstock"]).is_file()
+        assert src_first.is_file()
+        assert src_second.is_file()
+
+        force_logs = [
+            str(evt.get("message", ""))
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job_force.id
+        ]
+        assert any("Force Stop" in msg and "Preserved original source files" in msg for msg in force_logs)
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_item_fatal_errors_isolated_from_circuit_breaker_and_exif_category_humanized(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.core.errors import AiClientError
+    from app.services import pipeline_service
+    from app.services.queue_service import (
+        _EXIF_ERROR_CATEGORY_LABELS,
+        _EXIF_STATUS_LABELS,
+        _humanize_exif_status,
+    )
+
+    # Verify dead error_category keys were moved out of _EXIF_STATUS_LABELS cleanly
+    for cat in ("format_mismatch", "read_only_or_locked", "corrupted_container"):
+        assert cat not in _EXIF_STATUS_LABELS
+        assert cat in _EXIF_ERROR_CATEGORY_LABELS
+    assert _humanize_exif_status("exif_failed", "format_mismatch") == "EXIF write failed: format mismatch"
+    assert (
+        _humanize_exif_status("exif_failed", "read_only_or_locked")
+        == "EXIF write failed: file read-only or locked"
+    )
+    assert (
+        _humanize_exif_status("exif_failed", "corrupted_container")
+        == "EXIF write failed: corrupted file container"
+    )
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "auto_retry": True,
+                "workers": 1,
+                "auto_export_csv": False,
+            }
+        )
+
+        in_dir = tmp_path / "in_item_fatal"
+        out_dir = tmp_path / "out_item_fatal"
+        for name in ("01_refused.jpg", "02_refused.jpg", "03_missing_preview.jpg", "04_valid.jpg"):
+            _create_sample_jpg(in_dir / name)
+
+        real_build_messages = pipeline_service.build_vision_messages
+        build_calls = 0
+
+        def flaky_build_messages(
+            system_prompt: str,
+            user_prompt: str,
+            images: Any = None,
+            **kwargs: Any,
+        ) -> list[dict[str, Any]]:
+            nonlocal build_calls
+            build_calls += 1
+            if build_calls == 3:
+                raise AiClientError(
+                    "Prepared preview disappeared before encoding",
+                    code="IMAGE_NOT_FOUND",
+                )
+            return real_build_messages(system_prompt, user_prompt, images=images, **kwargs)
+
+        monkeypatch.setattr(pipeline_service, "build_vision_messages", flaky_build_messages)
+
+        http_calls = 0
+
+        def refusal_then_ok_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal http_calls
+            http_calls += 1
+            if http_calls <= 2:
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": f"chatcmpl-refuse-{http_calls}",
+                        "model": "test-vision-model",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "finish_reason": "content_filter",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "refusal": "Policy refusal for editorial content.",
+                                },
+                            }
+                        ],
+                    },
+                    request=request,
+                )
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Valid Fourth Stock Photo"),
+                request=request,
+            )
+
+        async def fake_embed_format_mismatch(
+            file_path: Path | str, *_args, **_kwargs
+        ) -> ExifWriteResult:
+            return ExifWriteResult(
+                ok=False,
+                status=ExifStatus.FAILED,
+                profile="xmp_iptc",
+                error="Format mismatch: file header is PNG.",
+                error_category="format_mismatch",
+            )
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed_format_mismatch)
+
+        # Threshold=2 ensures 3 consecutive item-fatal failures would have tripped the breaker if misclassified.
+        queue = QueueService(
+            transport=httpx.MockTransport(refusal_then_ok_handler),
+            consecutive_failure_threshold=2,
+            max_auto_retries=2,
+        )
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        finished = await queue.run_job(job.id)
+
+        assert finished.status == JobStatus.PARTIAL_FAILED
+        assert finished.completed_items == 1
+        assert finished.failed_items == 3
+        assert finished.cancelled_items == 0
+        # Zero auto-retries on item-fatal errors (2 HTTP calls for refusals + 1 HTTP call for valid item)
+        assert http_calls == 3
+        assert build_calls == 4
+
+        breaker_events = [e for e in get_recent_events("jobs") if e.get("type") == "circuit_breaker"]
+        assert breaker_events == []
+
+        with Session(get_engine()) as session:
+            db_items = session.exec(
+                select(JobItem).where(JobItem.job_id == job.id).order_by(JobItem.id)
+            ).all()
+            assert [it.status for it in db_items] == [
+                ItemStatus.FAILED,
+                ItemStatus.FAILED,
+                ItemStatus.FAILED,
+                ItemStatus.COMPLETED,
+            ]
+            assert [it.error_code for it in db_items[:3]] == [
+                "MODEL_REFUSAL",
+                "MODEL_REFUSAL",
+                "IMAGE_NOT_FOUND",
+            ]
+            assert all(it.retry_count == 0 for it in db_items[:3])
+
+        job_logs = [
+            str(evt.get("message", ""))
+            for evt in get_recent_events("jobs")
+            if evt.get("type") == "log" and evt.get("db_job_id") == job.id
+        ]
+        assert any("EXIF write failed: format mismatch" in msg for msg in job_logs)
+    finally:
+        reset_engine()
+        reset_settings_cache()

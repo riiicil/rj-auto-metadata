@@ -138,6 +138,7 @@ class CsvExportItem:
     is_video: bool = False
     extension: str = ""
     platform_meta: dict[str, str] = field(default_factory=dict)
+    item_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,7 @@ class PlatformCsvOutcome:
     skipped: bool = False
     error: str | None = None
     error_type: str | None = None
+    exported_item_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -162,6 +164,7 @@ class CsvExportResult:
     outcomes: dict[str, PlatformCsvOutcome] = field(default_factory=dict)
     failed_platforms: tuple[str, ...] = ()
     exported_files: dict[str, Path] = field(default_factory=dict)
+    exported_item_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -688,6 +691,7 @@ def csv_item_from_job_item(item: JobItem) -> CsvExportItem:
         is_video=is_video,
         extension=ext,
         platform_meta=_decode_platform_meta_json(getattr(item, "platform_meta_json", "{}")),
+        item_id=item.id,
     )
 
 
@@ -907,6 +911,7 @@ def export_items_to_csvs(
     outcomes: dict[str, PlatformCsvOutcome] = {}
     failed: list[str] = []
     exported_files: dict[str, Path] = {}
+    exported_item_ids: set[int] = set()
 
     for platform in selected_platforms:
         target_path = out_root / PLATFORM_FILENAMES[platform]
@@ -934,14 +939,19 @@ def export_items_to_csvs(
         ]
         try:
             _write_single_platform_csv(target_path, header, rows)
+            plat_item_ids = frozenset(
+                item.item_id for item in compatible_items if item.item_id is not None
+            )
             outcomes[platform] = PlatformCsvOutcome(
                 platform=platform,
                 path=target_path,
                 ok=True,
                 row_count=len(rows),
                 skipped=False,
+                exported_item_ids=plat_item_ids,
             )
             exported_files[platform] = target_path
+            exported_item_ids.update(plat_item_ids)
         except OSError as exc:
             if raise_on_error:
                 raise
@@ -962,6 +972,7 @@ def export_items_to_csvs(
         outcomes=outcomes,
         failed_platforms=tuple(failed),
         exported_files=exported_files,
+        exported_item_ids=frozenset(exported_item_ids),
     )
 
 

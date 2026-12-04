@@ -65,6 +65,7 @@ class ItemStatus(StrEnum):
 def compute_job_rollup(
     statuses: Sequence[ItemStatus],
     *,
+    active: bool = False,
     stopping: bool = False,
     stopped: bool = False,
     interrupted: bool = False,
@@ -94,7 +95,7 @@ def compute_job_rollup(
         elif st == ItemStatus.CANCELLED:
             counts["cancelled_items"] += 1
 
-    if counts["running_items"] > 0:
+    if active or counts["running_items"] > 0:
         status = JobStatus.STOPPING if stopping else JobStatus.RUNNING
     elif interrupted:
         status = JobStatus.INTERRUPTED

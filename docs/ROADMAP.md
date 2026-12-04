@@ -1,6 +1,6 @@
 # Project Roadmap — RJ Auto Metadata v4
 
-This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across Phases 0-5 and future unscheduled release readiness, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
+This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across Phases 0-6, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
 
 ---
 
@@ -14,7 +14,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 3** | `task/media-metadata-pipeline` | Single-pass `1024px/q82` media prep, `resvg-py`, declarative ExifTool embedder, AI-first categories & 6-platform CSV exporter | `[COMPLETE]` |
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
-| **Phase TBD** | *TBD* | `chore(release)` `4.0.0` version sync, `README`/`CONTRIBUTING`/`CHANGELOG` refresh, and release verification | `[DEFERRED]` |
+| **Phase 6** | `task/packaging-release` | Pre-release hardening, cleanup & `v4.0.0` release readiness (`6.1`-`6.10`) | `[IN_PROGRESS]` |
 
 ---
 
@@ -284,8 +284,37 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase TBD: Unscheduled Release Readiness (`task/packaging-release-v4`) `[DEFERRED]`
+### Phase 6: Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness (`task/packaging-release`) `[IN_PROGRESS]`
 
-#### Sub-Phase TBD — `chore(release): sync v4.0.0 manifests, refresh README/CONTRIBUTING, and verify release` `[DEFERRED]`
-- [ ] Synchronize `4.0.0` across `package.json`, `electron/package.json`, `backend/pyproject.toml`, `frontend/index.html`, `backend/app/main.py`, `README.md`, and `CHANGELOG.md`; update repo URLs; refresh `README.md` and `CONTRIBUTING.md`; run complete verification suite; prepare `--no-ff` merge to `dev` and await explicit owner instruction before pushing or tagging `v4.0.0` on `main`.
-- [ ] Gate: Full verification matrix passes 0 failures; all manifests/docs show `4.0.0`; `git status -sb` clean.
+#### Sub-Phase 6.1 — `fix(queue): harden source cleanup and item-fatal circuit breaker` `[COMPLETE]`
+- [x] Track per-item CSV export membership (`CsvExportItem.item_id`, `PlatformCsvOutcome.exported_item_ids`, `CsvExportResult.exported_item_ids`) in `backend/app/services/csv_service.py` and verify per-item on-disk CSV export membership in `QueueService._cleanup_verified_originals()` so unexported formats in mixed batches are preserved; suppress destructive source cleanup completely on Force Stop or `force_cancel_event`.
+- [x] Split `FATAL_AI_ERROR_CODES` in `backend/app/core/errors.py` into `JOB_FATAL_AI_ERROR_CODES` (`FATAL_AI_ERROR_CODES` alias) vs `ITEM_FATAL_AI_ERROR_CODES` (`MODEL_REFUSAL`, `IMAGE_NOT_FOUND`, `UNSUPPORTED_IMAGE_FORMAT`), propagate `is_item_fatal` and catch `build_vision_messages()` `AiClientError` in `pipeline_service.py`, isolate item-fatal errors from auto-retry and batch-wide circuit breaking in `queue_service.py`, and pass `active=True` on mid-run `recompute_job_rollup()` calls so single-worker runs do not flash terminal statuses between items.
+- [x] Move `format_mismatch`, `read_only_or_locked`, and `corrupted_container` out of `_EXIF_STATUS_LABELS` into `_EXIF_ERROR_CATEGORY_LABELS`, propagate `exif_error_category` on `PipelineItemResult`, and render humanized category details in `_humanize_exif_status()`.
+- [x] Gate: `.\.venv\Scripts\pytest.exe -c backend/pyproject.toml tests/backend/ -v` (`176 passed`), Ruff lint clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 6.2 — `fix(metadata): preserve manual keywords and exact EXIF re-embed` `[PLANNED]`
+- [ ] Separate AI-output keyword sanitization from explicit manual edits, pass `inject_keywords=""` and `keyword_count=50` on manual/bulk EXIF re-embed, update stale backend navigation strings, and add regression tests.
+
+#### Sub-Phase 6.3 — `fix(electron): upgrade runtime, align shutdown, and harden secrets` `[PLANNED]`
+- [ ] Upgrade Electron off EOL `30.x`, raise `bridgeShutdownTimeoutMs` to `9_000` ms, fix dev/packaged `safeStorage` key mismatch & plaintext fallback, and remove unused privileged IPC handlers.
+
+#### Sub-Phase 6.4 — `fix(ui): fix bulk EXIF, sort persistence, offline UX, and races` `[PLANNED]`
+- [ ] Fix bulk PNG EXIF re-embed & dirty guard, align `VALID_RESULT_SORTS`, clear `null` errors in `AppStore`, replace dead `#bridgeStatusPill` with offline recovery banner, guard async races, and fix `dialog_modal.js` backdrop listener leaks.
+
+#### Sub-Phase 6.5 — `feat(workspace): add post-run retry-failed and destructive confirm` `[PLANNED]`
+- [ ] Wire `openConfirmDialog` for destructive `move_processed_originals`, add Workspace post-run selective `Retry Failed` UI, and remove dead `import-legacy` endpoint/client/tests.
+
+#### Sub-Phase 6.6 — `fix(ui): polish format copy, IPC toasts, hotkeys, WS replay, and a11y` `[PLANNED]`
+- [ ] Remove unsupported `WebP`/`WebM` copy, toast failed `openPath`/`showItemInFolder` IPC, block `Ctrl+1..5` behind open modals, add CSV/accordion/modal accessibility polish, resync active jobs on WS reconnect, audit `.woff2` fonts, and remove leftover v3 `assets/`.
+
+#### Sub-Phase 6.7 — `perf(backend): optimize rollups, DNS checks, pooling, and queues` `[PLANNED]`
+- [ ] Optimize SQL `GROUP BY` rollups & `list_jobs`, persist `size_bytes`, throttle/offload thumbnail eviction & fix portrait video scaling, pool `httpx.AsyncClient` & offload DNS validation, and bound WS subscriber queues.
+
+#### Sub-Phase 6.8 — `build(tools): pin FFmpeg hash, add lockfile, CI, and dev safety` `[PLANNED]`
+- [ ] Pin FFmpeg URL/SHA-256 (fail closed on missing hash), review model regexes, switch `pack` to `pnpm exec`, commit Python lockfile & Windows CI workflow, harden `dev.ps1` port kill, fix `providers.py` docstring, and add checked-in CDP smoke script.
+
+#### Sub-Phase 6.9 — `build(licenses): complete third-party notices and bundle in dist` `[PLANNED]`
+- [ ] Traverse declared runtime extras and resolve `resvg_py` license in `scripts/generate_licenses.py`, regenerate `THIRD_PARTY_LICENSES.md`, and bundle `LICENSE` + `THIRD_PARTY_LICENSES.md` in `electron/package.json` `extraResources`.
+
+#### Sub-Phase 6.10 — `chore(release): prepare v4.0.0 docs, changelog, and manifests` `[PLANNED]`
+- [ ] Rewrite `README.md` and `CONTRIBUTING.md`, author `CHANGELOG.md` `[4.0.0]`, bump and sync `4.0.0` manifests via `scripts/sync_version.py`, run full `check.ps1` + `build.ps1 -Clean` + clean-Windows NSIS/Portable E2E, and await explicit owner approval for merge, tag, and push.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-FATAL_AI_ERROR_CODES: frozenset[str] = frozenset(
+JOB_FATAL_AI_ERROR_CODES: frozenset[str] = frozenset(
     {
         "MODEL_SELECTION_REQUIRED",
         "API_KEY_MISSING",
@@ -12,6 +12,15 @@ FATAL_AI_ERROR_CODES: frozenset[str] = frozenset(
         "PROVIDER_NOT_CONFIGURED",
         "CUSTOM_BASE_URL_REQUIRED",
         "SSRF_BLOCKED",
+    }
+)
+
+# Backward-compatible alias for job-fatal error codes that must halt the entire batch.
+FATAL_AI_ERROR_CODES: frozenset[str] = JOB_FATAL_AI_ERROR_CODES
+
+# Per-asset non-retryable errors: fail only the affected item without tripping the batch breaker.
+ITEM_FATAL_AI_ERROR_CODES: frozenset[str] = frozenset(
+    {
         "UNSUPPORTED_IMAGE_FORMAT",
         "IMAGE_NOT_FOUND",
         "MODEL_REFUSAL",
@@ -29,13 +38,17 @@ RETRYABLE_AI_ERROR_CODES: frozenset[str] = frozenset(
     }
 )
 
-# Compatibility set preserving legacy non-retryable config identifiers alongside v4 fatal codes.
-NON_RETRYABLE_ERROR_CODES: frozenset[str] = FATAL_AI_ERROR_CODES | frozenset(
+_LEGACY_JOB_FATAL_ERROR_CODES: frozenset[str] = frozenset(
     {
         "custom_provider_no_base_url",
         "custom_provider_no_model",
         "openrouter_no_model",
     }
+)
+
+# Compatibility set preserving legacy non-retryable config identifiers alongside v4 non-retryable codes.
+NON_RETRYABLE_ERROR_CODES: frozenset[str] = (
+    JOB_FATAL_AI_ERROR_CODES | ITEM_FATAL_AI_ERROR_CODES | _LEGACY_JOB_FATAL_ERROR_CODES
 )
 
 
@@ -60,10 +73,25 @@ class AiClientError(RuntimeError):
         self.retry_after = retry_after
 
 
-def is_fatal_ai_error(code: str) -> bool:
-    """Return True when the error code indicates a non-retryable auth or configuration fault."""
+def is_job_fatal_ai_error(code: str) -> bool:
+    """Return True when the error code indicates a job-wide auth or configuration fault."""
     cleaned = str(code or "").strip()
-    return cleaned in FATAL_AI_ERROR_CODES or cleaned in NON_RETRYABLE_ERROR_CODES
+    return cleaned in JOB_FATAL_AI_ERROR_CODES or cleaned in _LEGACY_JOB_FATAL_ERROR_CODES
+
+
+def is_fatal_ai_error(code: str) -> bool:
+    """Return True when the error code indicates a job-fatal auth or configuration fault."""
+    return is_job_fatal_ai_error(code)
+
+
+def is_item_fatal_ai_error(code: str) -> bool:
+    """Return True when the error code is non-retryable for a single asset only."""
+    return str(code or "").strip() in ITEM_FATAL_AI_ERROR_CODES
+
+
+def is_non_retryable_ai_error(code: str) -> bool:
+    """Return True when the error code must not be automatically retried."""
+    return str(code or "").strip() in NON_RETRYABLE_ERROR_CODES
 
 
 def is_retryable_ai_error(code: str) -> bool:
