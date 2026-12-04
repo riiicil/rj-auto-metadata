@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import shutil
 import subprocess
 import threading
@@ -231,6 +232,7 @@ def test_download_tool_rejects_bad_sha256_zip_slip_and_unsafe_redirects(
             spec=dependency_service.ToolDownloadSpec(
                 tool="ffmpeg",
                 url="https://downloads.example.com/ffmpeg.zip",
+                expected_sha256="a" * 64,
             ),
             transport=redirect_transport,
         )
@@ -316,9 +318,94 @@ def test_load_tool_manifest_contains_verified_stable_specs() -> None:
     assert specs["ghostscript"].expected_sha256 is not None
     assert len(specs["ghostscript"].expected_sha256) == 64
 
+    assert specs["ffmpeg"].version == "9.1"
     assert specs["ffmpeg"].archive_type == "zip"
-    assert specs["ffmpeg"].sha256_url is not None
-    assert specs["ffmpeg"].sha256_url.startswith("https://")
+    assert specs["ffmpeg"].expected_sha256 is not None
+    assert len(specs["ffmpeg"].expected_sha256) == 64
+    assert specs["ffmpeg"].sha256_url is None
+    assert specs["ffmpeg"].url.startswith("https://")
+
+
+def test_download_tool_fails_closed_when_checksum_missing(tmp_path: Path) -> None:
+    http_calls = 0
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        return httpx.Response(200, content=b"unused", request=request)
+
+    transport = httpx.MockTransport(fail_if_called)
+
+    # 1. Missing both expected_sha256 and sha256_url fails closed before any download
+    with pytest.raises(
+        dependency_service.DownloadVerificationError,
+        match="no SHA-256 checksum configured",
+    ):
+        dependency_service.download_tool(
+            "ffmpeg",
+            spec=dependency_service.ToolDownloadSpec(
+                tool="ffmpeg",
+                url="https://downloads.example.com/ffmpeg.zip",
+            ),
+            transport=transport,
+        )
+    assert http_calls == 0
+    assert dependency_service.get_downloads_status()["ffmpeg"]["status"] == "failed"
+
+    # 2. Malformed expected_sha256 fails closed before any download
+    with pytest.raises(
+        dependency_service.DownloadVerificationError,
+        match="Invalid SHA-256 checksum",
+    ):
+        dependency_service.download_tool(
+            "ffmpeg",
+            spec=dependency_service.ToolDownloadSpec(
+                tool="ffmpeg",
+                url="https://downloads.example.com/ffmpeg.zip",
+                expected_sha256="not-a-valid-sha256",
+            ),
+            transport=transport,
+        )
+    assert http_calls == 0
+
+    # 3. Manifest loader rejects entries missing checksums
+    bad_manifest = tmp_path / "bad_tools_manifest.json"
+    bad_manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "tools": {
+                    "exiftool": {
+                        "version": "13.64",
+                        "url": "https://example.com/exiftool.zip",
+                        "expected_sha256": "a" * 64,
+                        "sha256_url": None,
+                        "archive_type": "zip",
+                    },
+                    "ghostscript": {
+                        "version": "10.08.0",
+                        "url": "https://example.com/gs.exe",
+                        "expected_sha256": "b" * 64,
+                        "sha256_url": None,
+                        "archive_type": "exe",
+                    },
+                    "ffmpeg": {
+                        "version": "9.1",
+                        "url": "https://example.com/ffmpeg.zip",
+                        "expected_sha256": None,
+                        "sha256_url": None,
+                        "archive_type": "zip",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        dependency_service.DownloadVerificationError,
+        match="Missing checksum configuration",
+    ):
+        dependency_service.load_tool_manifest(bad_manifest)
 
 
 def test_download_tool_verifies_companion_sha256_url(
@@ -428,6 +515,7 @@ def test_live_download_enforces_dns_resolution_guard(
     spec = dependency_service.ToolDownloadSpec(
         tool="exiftool",
         url="https://rebinding.example.com/exiftool.zip",
+        expected_sha256="a" * 64,
     )
     with pytest.raises(ValueError, match="Blocked"):
         dependency_service.download_tool("exiftool", spec=spec, transport=None)

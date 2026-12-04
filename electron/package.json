@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json && electron dist/main.js",
-    "pack": "tsc -p tsconfig.json && npx --yes electron-builder --win"
+    "pack": "tsc -p tsconfig.json && pnpm exec electron-builder --win"
   },
   "devDependencies": {
     "@types/node": "^20.11.30",

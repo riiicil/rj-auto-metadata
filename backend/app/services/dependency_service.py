@@ -58,6 +58,7 @@ class ToolDownloadSpec:
 
 _DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parents[1] / "data" / "tools_manifest.json"
 _SHA256_HEX_RE = re.compile(r"\b([a-fA-F0-9]{64})\b")
+_SHA256_EXACT_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 def load_tool_manifest(manifest_path: Path | None = None) -> dict[str, ToolDownloadSpec]:
@@ -75,13 +76,23 @@ def load_tool_manifest(manifest_path: Path | None = None) -> dict[str, ToolDownl
             raise DownloadVerificationError(f"Missing manifest entry for tool '{tool}' in '{path}'.")
         expected = entry.get("expected_sha256")
         sha_url = entry.get("sha256_url")
+        cleaned_expected = str(expected).strip().lower() if expected else None
+        cleaned_sha_url = str(sha_url).strip() if sha_url else None
+        if cleaned_expected is not None and not _SHA256_EXACT_RE.fullmatch(cleaned_expected):
+            raise DownloadVerificationError(
+                f"Invalid expected_sha256 for tool '{tool}' in '{path}'."
+            )
+        if not cleaned_expected and not cleaned_sha_url:
+            raise DownloadVerificationError(
+                f"Missing checksum configuration for tool '{tool}' in '{path}'."
+            )
         specs[tool] = ToolDownloadSpec(
             tool=tool,
             url=str(entry["url"]).strip(),
-            expected_sha256=str(expected).strip().lower() if expected else None,
+            expected_sha256=cleaned_expected,
             archive_type=str(entry.get("archive_type") or "zip").strip().lower(),
             version=str(entry.get("version") or "").strip(),
-            sha256_url=str(sha_url).strip() if sha_url else None,
+            sha256_url=cleaned_sha_url,
         )
     return specs
 
@@ -619,6 +630,15 @@ def download_tool(
             else:
                 required_sha = None
 
+            if not required_sha:
+                raise DownloadVerificationError(
+                    f"Refusing to download {name}: no SHA-256 checksum configured."
+                )
+            if not _SHA256_EXACT_RE.fullmatch(required_sha):
+                raise DownloadVerificationError(
+                    f"Invalid SHA-256 checksum configured for {name}."
+                )
+
             actual_sha256 = _stream_download_archive(
                 active_spec,
                 archive_path,
@@ -628,7 +648,7 @@ def download_tool(
                 transport=transport,
             )
 
-            if required_sha and actual_sha256 != required_sha:
+            if actual_sha256 != required_sha:
                 raise DownloadVerificationError(
                     f"SHA-256 checksum mismatch for {name}: expected {required_sha}, got {actual_sha256}."
                 )

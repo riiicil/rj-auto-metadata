@@ -551,3 +551,31 @@ test('Sub-Phase 6.7 contracts: consolidated tools path, Dont-show-again, Mainten
   assert.ok(toolsDirMatch[1].includes("path.join(getAppDataRoot(), 'tools')"));
   assert.equal(toolsDirMatch[1].includes('EXPECTED_APP_NAME'), false);
 });
+
+test('Sub-Phase 6.8 contracts: pnpm pack, no tzdata collect, lockfile, CI, providers docstring, and CDP smoke script', () => {
+  const electronPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
+  );
+  assert.match(String(electronPkg.scripts?.pack || ''), /\bpnpm exec electron-builder --win\b/);
+  assert.equal(String(electronPkg.scripts?.pack || '').includes('npx --yes'), false);
+
+  const buildPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'build.ps1'), 'utf-8');
+  assert.equal(buildPs1.includes('--collect-data tzdata'), false);
+
+  const providersPy = fs.readFileSync(
+    path.join(repoRoot, 'backend', 'app', 'api', 'providers.py'),
+    'utf-8'
+  );
+  assert.equal(providersPy.includes('9 supported'), false);
+  assert.ok(providersPy.includes('6 supported AI provider presets'));
+
+  assert.ok(fs.existsSync(path.join(repoRoot, 'backend', 'uv.lock')), 'Expected backend/uv.lock');
+  assert.ok(
+    fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml')),
+    'Expected .github/workflows/ci.yml'
+  );
+  assert.ok(
+    fs.existsSync(path.join(repoRoot, 'scripts', 'cdp_smoke.mjs')),
+    'Expected scripts/cdp_smoke.mjs'
+  );
+});

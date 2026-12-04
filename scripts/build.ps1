@@ -129,7 +129,6 @@ if (-not $SkipBackendBundle) {
         --collect-submodules app `
         --collect-all resvg_py `
         --collect-data certifi `
-        --collect-data tzdata `
         --copy-metadata rj-auto-metadata-backend `
         --hidden-import app.main `
         --hidden-import uvicorn.logging `

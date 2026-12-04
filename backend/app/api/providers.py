@@ -54,7 +54,7 @@ def _raise_http_for_ai_error(exc: AiClientError) -> None:
 def get_providers_endpoint(
     db: Annotated[Session, Depends(get_session)],
 ) -> ProviderListResponse:
-    """List all 9 supported AI provider presets and saved key/model counts."""
+    """List all 6 supported AI provider presets and saved key/model counts."""
     current = load_merged_settings(db, decrypt=True)
     return ProviderListResponse(providers=list_providers_with_status(current))
 
