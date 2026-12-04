@@ -22,7 +22,8 @@ export function openConfirmDialog({
   cancelLabel = 'Cancel',
   confirmVariant = 'primary',
   hideCancel = false,
-  onConfirm
+  onConfirm,
+  onCancel
 } = {}) {
   const modalRoot = document.getElementById('modalRoot');
   if (!modalRoot) {
@@ -30,6 +31,7 @@ export function openConfirmDialog({
   }
 
   let closed = false;
+  let confirmed = false;
   const onKeyDown = (evt) => {
     if (evt.key === 'Escape') {
       close();
@@ -49,6 +51,9 @@ export function openConfirmDialog({
     modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
+    if (!confirmed && typeof onCancel === 'function') {
+      onCancel();
+    }
   };
 
   const resolvedIcon =
@@ -95,12 +100,14 @@ export function openConfirmDialog({
   const confirmBtn = modalRoot.querySelector('#dialogConfirmBtn');
   confirmBtn?.addEventListener('click', async () => {
     if (typeof onConfirm !== 'function') {
+      confirmed = true;
       close();
       return;
     }
     confirmBtn.disabled = true;
     try {
       await onConfirm();
+      confirmed = true;
       close();
     } catch {
       confirmBtn.disabled = false;

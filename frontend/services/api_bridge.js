@@ -173,10 +173,6 @@ export class ApiBridge {
     });
   }
 
-  importLegacySettings(body = {}) {
-    return this.request('POST', '/api/settings/import-legacy', { body });
-  }
-
   getProviders() {
     return this.request('GET', '/api/providers');
   }

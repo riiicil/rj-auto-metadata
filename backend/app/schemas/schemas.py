@@ -239,23 +239,6 @@ class RevealKeysResponse(BaseModel):
     count: int = 0
 
 
-class LegacyImportRequest(BaseModel):
-    """Optional path/overwrite controls for opt-in legacy config.json import."""
-
-    source_path: str | None = None
-    overwrite: bool = False
-
-
-class LegacyImportResponse(BaseModel):
-    """Result summary for opt-in legacy v3 config.json import."""
-
-    imported: bool
-    source_path: str
-    imported_keys: list[str] = Field(default_factory=list)
-    dropped_keys: list[str] = Field(default_factory=list)
-    settings: dict[str, Any] = Field(default_factory=dict)
-
-
 class ProviderInfoOut(BaseModel):
     """Provider preset descriptor combined with saved credential/model state."""
 

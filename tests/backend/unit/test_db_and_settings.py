@@ -265,133 +265,23 @@ def test_settings_secret_encryption_opaque_blobs_and_dead_key_drop(
         reset_engine()
 
 
-def test_opt_in_legacy_config_importer(
+def test_legacy_import_endpoint_removed(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    import app.schemas as schemas_pkg
+    import app.schemas.schemas as schemas_mod
+
     try:
         _isolated_db_env(monkeypatch, tmp_path)
-        monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "legacy-import-key-xyz")
+        assert not hasattr(schemas_pkg, "LegacyImportRequest")
+        assert not hasattr(schemas_pkg, "LegacyImportResponse")
+        assert not hasattr(schemas_mod, "LegacyImportRequest")
+        assert not hasattr(schemas_mod, "LegacyImportResponse")
 
-        missing_resp = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(tmp_path / "does_not_exist.json")},
-        )
-        assert missing_resp.status_code == 404
-
-        legacy_file = tmp_path / "legacy_config.json"
-        legacy_payload = {
-            "provider": "Groq",
-            "api_keys": ["gsk_legacy_key_000111222"],
-            "model": "",
-            "keyword_count": "35",
-            "priority": "Balanced",
-            "hint": "studio product shot",
-            "processed_cache": {"old": True},
-            "completion_counter": 12,
-            "installation_id": "abc-123",
-            "analytics_enabled": True,
-            "api_key_paid": True,
-            "console_visible": False,
-        }
-        original_text = json.dumps(legacy_payload, indent=2)
-        legacy_file.write_text(original_text, encoding="utf-8")
-
-        imported = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(legacy_file)},
-        )
-        assert imported.status_code == 200
-        data = imported.json()
-        assert data["imported"] is True
-        # Legacy removed provider 'Groq' normalizes gracefully to 'Gemini' (no custom_base_url)
-        assert data["settings"]["provider"] == "Gemini"
-        assert data["settings"]["keyword_count"] == 35
-        assert data["settings"]["priority"] == "Balanced"
-        assert data["settings"]["api_keys_by_provider"]["Gemini"] == ["gsk_...1222"]
-        assert data["settings"]["api_key_lengths_by_provider"]["Gemini"] == [
-            len("gsk_legacy_key_000111222")
-        ]
-        assert "completion_counter" in data["dropped_keys"]
-        assert "processed_cache" in data["dropped_keys"]
-        # Read-only guarantee on source legacy file
-        assert legacy_file.read_text(encoding="utf-8") == original_text
-
-        # Existing values are not overwritten unless overwrite=True
-        client.put("/api/settings", json={"hint": "newer hint"})
-        no_overwrite = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(legacy_file), "overwrite": False},
-        )
-        assert no_overwrite.status_code == 200
-        assert no_overwrite.json()["settings"]["hint"] == "newer hint"
-
-        with_overwrite = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(legacy_file), "overwrite": True},
-        )
-        assert with_overwrite.status_code == 200
-        assert with_overwrite.json()["settings"]["hint"] == "studio product shot"
-
-        # Legacy out-of-range numeric fields (e.g. v3 workers=150, keyword_count=3) clamp to v4 bounds
-        clamped_file = tmp_path / "legacy_clamped_config.json"
-        clamped_file.write_text(
-            json.dumps(
-                {
-                    "workers": "150",
-                    "keyword_count": "3",
-                    "delay": "-5",
-                    "title_max_chars": 999,
-                }
-            ),
-            encoding="utf-8",
-        )
-        clamped_resp = client.post(
-            "/api/settings/import-legacy",
-            json={"source_path": str(clamped_file), "overwrite": True},
-        )
-        assert clamped_resp.status_code == 200
-        clamped_settings = clamped_resp.json()["settings"]
-        assert clamped_settings["workers"] == 100
-        assert clamped_settings["keyword_count"] == 5
-        assert clamped_settings["delay"] == 0
-        assert clamped_settings["title_max_chars"] == 300
-
-        # Legacy priority typos/aliases and blank numeric strings do not trigger HTTP 422
-        alias_file = tmp_path / "legacy_aliases_config.json"
-        for raw_priority, expected_priority in (
-            ("Details", "Detailed"),
-            ("Kualitas", "Detailed"),
-            ("Fast", "Less"),
-        ):
-            alias_file.write_text(
-                json.dumps({"priority": raw_priority, "delay": ""}),
-                encoding="utf-8",
-            )
-            alias_resp = client.post(
-                "/api/settings/import-legacy",
-                json={"source_path": str(alias_file), "overwrite": True},
-            )
-            assert alias_resp.status_code == 200
-            alias_settings = alias_resp.json()["settings"]
-            assert alias_settings["priority"] == expected_priority
-            assert alias_settings["delay"] == 0
-
-        # Legacy embedding booleans/lowercase strings normalize cleanly
-        for raw_emb, expected_emb in (
-            (False, "Disable"),
-            ("enable", "Enable"),
-            ("disable", "Disable"),
-            (True, "Enable"),
-        ):
-            alias_file.write_text(json.dumps({"embedding": raw_emb}), encoding="utf-8")
-            emb_resp = client.post(
-                "/api/settings/import-legacy",
-                json={"source_path": str(alias_file), "overwrite": True},
-            )
-            assert emb_resp.status_code == 200
-            assert emb_resp.json()["settings"]["embedding"] == expected_emb
+        resp = client.post("/api/settings/import-legacy", json={})
+        assert resp.status_code == 404
     finally:
         reset_engine()
 

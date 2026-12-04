@@ -96,6 +96,13 @@ test('ApiBridge enforces X-Bridge-Token, multi-source/thumbnail/re-embed endpoin
   assert.equal(calls[6].url, 'http://127.0.0.1:8777/api/assets/7/thumbnail?size=320');
   assert.equal(calls[6].init.headers['X-Bridge-Token'], 'secret-bridge-token');
 
+  assert.equal(typeof bridge.importLegacySettings, 'undefined');
+  assert.equal(typeof bridge.retryFailed, 'function');
+  await bridge.retryFailed(12, { include_cancelled: true, auto_start: true });
+  assert.equal(calls[7].url, 'http://127.0.0.1:8777/api/jobs/12/retry-failed');
+  assert.equal(calls[7].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[7].init.body), { include_cancelled: true, auto_start: true });
+
   await assert.rejects(
     () => bridge.exportJobCsvs(10, { output_dir: 'C:\\Out', platforms: ['adobe_stock'] }),
     (err) => {

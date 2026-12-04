@@ -13,7 +13,7 @@ import {
   mountSwitch
 } from '../components/custom_controls.js';
 import { openWorkspacePreviewModal } from '../components/workspace_preview_modal.js';
-import { openJobFinishedModal } from '../components/dialog_modal.js';
+import { openConfirmDialog, openJobFinishedModal } from '../components/dialog_modal.js';
 import { mountRotatingDonationButton } from '../components/donation.js';
 import { showToast } from '../components/toast.js';
 import { playCompletionSound } from '../services/sound.js';
@@ -152,6 +152,8 @@ export function mountWorkspacePage(container, ctx) {
   let lastJobSnapshotKey = '';
   let lastQueueStructureKey = '';
   let lastFooterRenderKey = '';
+  let startingBatch = false;
+  let retryingFailed = false;
   let stopDonationTicker = null;
   let thumbObserver = null;
   cleanupFns.push(() => {
@@ -1063,11 +1065,45 @@ export function mountWorkspacePage(container, ctx) {
       label: 'Move / Delete Source Originals',
       checked: Boolean(draft.move_processed_originals),
       onChange: (val) => {
-        draft.move_processed_originals = val;
-        if (moveWarnEl) {
-          moveWarnEl.hidden = !val;
+        if (!val) {
+          draft.move_processed_originals = false;
+          if (moveWarnEl) {
+            moveWarnEl.hidden = true;
+          }
+          void persistSettingPatch({ move_processed_originals: false });
+          return;
         }
-        void persistSettingPatch({ move_processed_originals: val });
+        switches.move_processed_originals.setChecked(false, true);
+        const handle = openConfirmDialog({
+          title: 'Enable Destructive Source Cleanup?',
+          message:
+            'Original source media files will be permanently deleted after copy, EXIF embedding, database saving, and verified CSV export succeed.',
+          detailsHtml: `
+            <div class="rc-inline-note rc-inline-note--warning">
+              ${renderIcon('alertTriangle')}
+              <span>This setting persists across sessions and removes only files verified in at least one exported CSV.</span>
+            </div>
+          `,
+          tone: 'danger',
+          iconName: 'alertTriangle',
+          confirmLabel: 'Enable Deletion',
+          confirmVariant: 'danger',
+          cancelLabel: 'Keep Originals',
+          onConfirm: () => {
+            if (disposed) {
+              return;
+            }
+            switches.move_processed_originals.setChecked(true, true);
+            draft.move_processed_originals = true;
+            if (moveWarnEl) {
+              moveWarnEl.hidden = false;
+            }
+            void persistSettingPatch({ move_processed_originals: true });
+          }
+        });
+        if (!handle) {
+          draft.move_processed_originals = false;
+        }
       }
     }),
     auto_detect_mature_nudity: mountSwitch(switchesHost, {
@@ -2218,6 +2254,30 @@ export function mountWorkspacePage(container, ctx) {
     const editorialDateVal = (editorialDateEl ? editorialDateEl.value : draft.editorial_date || '').trim();
     const missingEditorialMeta = editorialEnabled && (!editorialLocationVal || !editorialDateVal);
     const isPostRun = job && isTerminalJobStatus(jobStatus);
+    const { failedCount, cancelledCount, retryableCount } = isPostRun
+      ? getPostRunRetryCounts(job, state.activeItems || [])
+      : { failedCount: 0, cancelledCount: 0, retryableCount: 0 };
+    const canRetryFailed =
+      retryableCount > 0 &&
+      !retryingFailed &&
+      modelSelected &&
+      !missingAutoCsvPlatforms &&
+      !missingEditorialMeta &&
+      state.bridgeStatus === 'connected';
+    const retryLabel = retryingFailed
+      ? 'Retrying...'
+      : failedCount > 0
+        ? `Retry Failed (${retryableCount})`
+        : `Retry Cancelled (${cancelledCount})`;
+    const retryTooltip = missingAutoCsvPlatforms
+      ? 'Select at least one CSV export platform or turn off Auto-Export CSV on Finish'
+      : missingEditorialMeta
+        ? 'Enter City, State / Country and Editorial Date or turn off Editorial Content'
+        : !modelSelected
+          ? 'Select a vision model first'
+          : state.bridgeStatus !== 'connected'
+            ? 'Local backend offline'
+            : 'Retry failed or cancelled items without re-running completed assets';
     const canStart =
       stagedFiles.length > 0 &&
       Boolean(outPath) &&
@@ -2243,7 +2303,7 @@ export function mountWorkspacePage(container, ctx) {
       : isRunning
         ? `running:${job?.id}`
         : isPostRun
-          ? `postrun:${job?.id}`
+          ? `postrun:${job?.id}:${failedCount}:${cancelledCount}:${canRetryFailed ? '1' : '0'}:${retryingFailed ? '1' : '0'}:${retryTooltip}`
           : `idle:${canStart ? '1' : '0'}:${missingAutoCsvPlatforms ? 'noplat' : 'ok'}:${missingEditorialMeta ? 'noedit' : 'ok'}:${startTooltip}`;
     if (footerPhaseKey === lastFooterRenderKey) {
       return;
@@ -2292,6 +2352,13 @@ export function mountWorkspacePage(container, ctx) {
         <button type="button" class="btn btn--sm" id="wsResetBtn">
           ${renderIcon('rotateCcw')}<span>Reset</span>
         </button>
+        ${
+          retryableCount > 0
+            ? `<button type="button" class="btn btn--primary btn--sm" id="wsRetryFailedBtn" title="${escapeHtml(retryTooltip)}" ${canRetryFailed ? '' : 'disabled'}>
+                ${renderIcon('refresh')}<span>${escapeHtml(retryLabel)}</span>
+              </button>`
+            : ''
+        }
       `;
       actionsHost.querySelector('#wsClearBtn')?.addEventListener('click', () => {
         stageErrorMsg = '';
@@ -2302,6 +2369,9 @@ export function mountWorkspacePage(container, ctx) {
         stageErrorMsg = '';
         lastAnchorIdx = -1;
         store.resetWorkspaceQueueToReady();
+      });
+      actionsHost.querySelector('#wsRetryFailedBtn')?.addEventListener('click', () => {
+        void handleRetryFailed();
       });
       return;
     }
@@ -2402,60 +2472,54 @@ export function mountWorkspacePage(container, ctx) {
     }
   }
 
-  async function handleStartBatch() {
-    stageErrorMsg = '';
-    const state = store.getState();
-    const stagedFiles = state.workspace?.stagedFiles || [];
-    if (stagedFiles.length === 0) {
-      stageErrorMsg = 'Add at least one image, vector, or video file before starting.';
-      renderPreflightBanners(state);
-      return;
-    }
-    const outputDir = (outputDirEl?.value || state.settings?.output_dir || '').trim();
-    if (!outputDir) {
-      stageErrorMsg = 'Select an output destination folder in the Output Setting section.';
-      renderPreflightBanners(state);
-      return;
-    }
-    const autoCsvEnabled = Boolean(draft.auto_export_csv ?? state.settings?.auto_export_csv ?? true);
-    const activeCsvPlatforms = Array.isArray(draft.csv_export_platforms)
-      ? draft.csv_export_platforms
-      : (state.settings?.csv_export_platforms || []);
-    if (autoCsvEnabled && activeCsvPlatforms.length === 0) {
-      stageErrorMsg = 'Select at least one export platform or turn off Auto-Export CSV on Finish.';
-      renderPreflightBanners(state);
-      return;
-    }
+  function confirmDestructiveRun({
+    actionLabel = 'Start & Delete Originals',
+    itemCount = 0
+  } = {}) {
+    const countLabel =
+      itemCount > 0 ? `${itemCount} file(s)` : 'verified exported files in this batch';
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (accepted) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(accepted);
+      };
+      const handle = openConfirmDialog({
+        title: 'Confirm Destructive Source Deletion',
+        message: `Move / Delete Source Originals is enabled. Original source media for ${countLabel} will be permanently deleted after copy, EXIF embedding, database saving, and verified CSV export succeed.`,
+        detailsHtml: `
+          <div class="rc-inline-note rc-inline-note--warning">
+            ${renderIcon('alertTriangle')}
+            <span>You can turn this off under Pipeline &amp; Concurrency. Source deletion is skipped if Force Stop is triggered.</span>
+          </div>
+        `,
+        tone: 'danger',
+        iconName: 'alertTriangle',
+        confirmLabel: actionLabel,
+        confirmVariant: 'danger',
+        cancelLabel: 'Cancel',
+        onConfirm: () => finish(true),
+        onCancel: () => finish(false)
+      });
+      if (!handle) {
+        finish(false);
+      }
+    });
+  }
+
+  function buildBatchSettingsOverride(outputDir) {
     const editorialEnabled = switches.editorial_content.getChecked();
     const editorialLocationVal = editorialLocationEl?.value?.trim() || '';
     const editorialDateVal = editorialDateEl?.value?.trim() || '';
-    if (editorialEnabled && (!editorialLocationVal || !editorialDateVal)) {
-      stageErrorMsg = 'Editorial Content requires both City, State / Country and Editorial Date.';
-      renderPreflightBanners(state);
-      return;
-    }
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
-    if (isCustom) {
-      const check = validateCustomBaseUrlClient(customUrlInput?.value || draft.custom_base_url);
-      if (!check.valid) {
-        setAiBanner({ tone: 'danger', message: check.error });
-        showToast(check.error, 'error');
-        return;
-      }
-    }
-
-    flushActiveProviderIntoDraft();
-    await autosave?.flush?.();
-
-    const filePaths = stagedFiles.map((f) => f.source_path || f.path).filter(Boolean);
-    const sourcePaths = filePaths.length > 0 ? filePaths : state.workspace?.sourcePaths || [];
     const selectedPriority = priorityControl.getValue() || 'Detailed';
     const titleMinWords = steppers.title_min_words.getValue();
     const titleMaxChars = steppers.title_max_chars.getValue();
     const descMinWords = steppers.desc_min_words.getValue();
     const descMaxChars = steppers.desc_max_chars.getValue();
-    const override = {
+    return {
       provider: activeProvider,
       model: draft.model || draft.selected_model_by_provider?.[activeProvider] || '',
       custom_base_url: draft.custom_base_url || '',
@@ -2493,8 +2557,99 @@ export function mountWorkspacePage(container, ctx) {
           }
         : {})
     };
+  }
 
+  function getPostRunRetryCounts(job, activeItems = []) {
+    const failedFromItems = activeItems.filter(
+      (it) => String(it?.status || '').toLowerCase() === 'failed'
+    ).length;
+    const cancelledFromItems = activeItems.filter(
+      (it) => String(it?.status || '').toLowerCase() === 'cancelled'
+    ).length;
+    const failedCount = Math.max(Number(job?.failed_items ?? 0) || 0, failedFromItems);
+    const cancelledCount = Math.max(Number(job?.cancelled_items ?? 0) || 0, cancelledFromItems);
+    return {
+      failedCount,
+      cancelledCount,
+      retryableCount: failedCount + cancelledCount
+    };
+  }
+
+  function validateInspectorRunPreflight(state) {
+    const autoCsvEnabled = Boolean(draft.auto_export_csv ?? state.settings?.auto_export_csv ?? true);
+    const activeCsvPlatforms = Array.isArray(draft.csv_export_platforms)
+      ? draft.csv_export_platforms
+      : (state.settings?.csv_export_platforms || []);
+    if (autoCsvEnabled && activeCsvPlatforms.length === 0) {
+      stageErrorMsg = 'Select at least one export platform or turn off Auto-Export CSV on Finish.';
+      renderPreflightBanners(state);
+      return false;
+    }
+    const editorialEnabled = switches.editorial_content.getChecked();
+    const editorialLocationVal = editorialLocationEl?.value?.trim() || '';
+    const editorialDateVal = editorialDateEl?.value?.trim() || '';
+    if (editorialEnabled && (!editorialLocationVal || !editorialDateVal)) {
+      stageErrorMsg = 'Editorial Content requires both City, State / Country and Editorial Date.';
+      renderPreflightBanners(state);
+      return false;
+    }
+    const meta = findProviderMeta(activeProvider);
+    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
+    if (isCustom) {
+      const check = validateCustomBaseUrlClient(customUrlInput?.value || draft.custom_base_url);
+      if (!check.valid) {
+        setAiBanner({ tone: 'danger', message: check.error });
+        showToast(check.error, 'error');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function handleStartBatch() {
+    if (disposed || startingBatch) {
+      return;
+    }
+    stageErrorMsg = '';
+    const state = store.getState();
+    const stagedFiles = state.workspace?.stagedFiles || [];
+    if (stagedFiles.length === 0) {
+      stageErrorMsg = 'Add at least one image, vector, or video file before starting.';
+      renderPreflightBanners(state);
+      return;
+    }
+    const outputDir = (outputDirEl?.value || state.settings?.output_dir || '').trim();
+    if (!outputDir) {
+      stageErrorMsg = 'Select an output destination folder in the Output Setting section.';
+      renderPreflightBanners(state);
+      return;
+    }
+    if (!validateInspectorRunPreflight(state)) {
+      return;
+    }
+
+    startingBatch = true;
     try {
+      if (switches.move_processed_originals.getChecked()) {
+        const confirmed = await confirmDestructiveRun({
+          actionLabel: 'Start & Delete Originals',
+          itemCount: stagedFiles.length
+        });
+        if (!confirmed || disposed) {
+          return;
+        }
+      }
+
+      flushActiveProviderIntoDraft();
+      await autosave?.flush?.();
+      if (disposed) {
+        return;
+      }
+
+      const filePaths = stagedFiles.map((f) => f.source_path || f.path).filter(Boolean);
+      const sourcePaths = filePaths.length > 0 ? filePaths : state.workspace?.sourcePaths || [];
+      const override = buildBatchSettingsOverride(outputDir);
+
       const created = await api.createJob({
         source_paths: sourcePaths,
         output_dir: outputDir,
@@ -2502,6 +2657,9 @@ export function mountWorkspacePage(container, ctx) {
         auto_start: true,
         settings_override: override
       });
+      if (disposed) {
+        return;
+      }
       store.patch({ circuitBreaker: null, lastCsvExport: null });
       store.setActiveJob(created.job, created.items || []);
       if (created.job?.id) {
@@ -2513,9 +2671,119 @@ export function mountWorkspacePage(container, ctx) {
       }
       showToast(`Started batch #${created.job?.id ?? ''}`, 'success');
     } catch (err) {
+      if (disposed) {
+        return;
+      }
       stageErrorMsg = err?.detail || err?.message || 'Unable to start batch job';
       renderPreflightBanners(store.getState());
       showToast(stageErrorMsg, 'error');
+    } finally {
+      startingBatch = false;
+    }
+  }
+
+  async function handleRetryFailed() {
+    if (disposed || retryingFailed) {
+      return;
+    }
+    stageErrorMsg = '';
+    const state = store.getState();
+    const job = state.activeJob;
+    if (!job?.id) {
+      return;
+    }
+    const { cancelledCount, retryableCount } = getPostRunRetryCounts(job, state.activeItems || []);
+    if (retryableCount <= 0) {
+      return;
+    }
+    const modelSelected = Boolean(
+      (draft.model || draft.selected_model_by_provider?.[activeProvider] || '').trim()
+    );
+    if (!modelSelected) {
+      stageErrorMsg = 'Select a vision model in AI Engine before retrying.';
+      renderPreflightBanners(state);
+      return;
+    }
+    if (!validateInspectorRunPreflight(state)) {
+      return;
+    }
+
+    retryingFailed = true;
+    renderFooter(store.getState());
+    try {
+      if (switches.move_processed_originals.getChecked()) {
+        const confirmed = await confirmDestructiveRun({
+          actionLabel: 'Retry & Delete Originals',
+          itemCount: retryableCount
+        });
+        if (!confirmed || disposed) {
+          return;
+        }
+      }
+
+      flushActiveProviderIntoDraft();
+      await autosave?.flush?.();
+      if (disposed) {
+        return;
+      }
+
+      const outputDir = (
+        outputDirEl?.value ||
+        state.settings?.output_dir ||
+        job?.output_dir ||
+        ''
+      ).trim();
+      const override = buildBatchSettingsOverride(outputDir);
+      const includeCancelled = cancelledCount > 0;
+      const updatedJob = await api.retryFailed(job.id, {
+        include_cancelled: includeCancelled,
+        auto_start: true,
+        settings_override: override
+      });
+      if (disposed) {
+        return;
+      }
+
+      const retryStatuses = includeCancelled
+        ? new Set(['failed', 'cancelled'])
+        : new Set(['failed']);
+      let nextItems = (store.getState().activeItems || []).map((it) =>
+        retryStatuses.has(String(it?.status || '').toLowerCase())
+          ? { ...it, status: 'pending', error_code: '', error_message: '', pipeline_step: null }
+          : it
+      );
+      if (typeof api.listJobItems === 'function') {
+        const freshItemsRes = await api
+          .listJobItems(job.id, { limit: 5000, offset: 0 })
+          .catch(() => null);
+        if (disposed) {
+          return;
+        }
+        if (Array.isArray(freshItemsRes?.items) && freshItemsRes.items.length > 0) {
+          nextItems = freshItemsRes.items;
+        }
+      }
+
+      lastJobSnapshotKey = '';
+      store.patch({ circuitBreaker: null, lastCsvExport: null, lastJobFinished: null });
+      store.setActiveJob(updatedJob, nextItems);
+      const existingJobs = store.getState().jobs || [];
+      store.patch({
+        jobs: [updatedJob, ...existingJobs.filter((j) => Number(j.id) !== Number(updatedJob.id))]
+      });
+      showToast(`Retrying ${retryableCount} item(s) in batch #${job.id}`, 'success');
+    } catch (err) {
+      if (disposed) {
+        return;
+      }
+      stageErrorMsg = err?.detail || err?.message || 'Unable to retry failed items';
+      renderPreflightBanners(store.getState());
+      showToast(stageErrorMsg, 'error');
+    } finally {
+      retryingFailed = false;
+      if (!disposed) {
+        renderFooter(store.getState());
+      }
     }
   }
 

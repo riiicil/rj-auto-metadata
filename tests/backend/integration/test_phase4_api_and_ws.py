@@ -535,6 +535,14 @@ def test_e2e_job_websocket_edit_export_stop_breaker_and_retry(
             assert retried_done["status"] == "completed"
             assert retried_done["completed_items"] == 2
 
+            # Calling retry-failed on a 100% completed job fails with 400 NO_RETRYABLE_ITEMS
+            no_retry_resp = tc.post(
+                f"/api/jobs/{failed_job_id}/retry-failed",
+                json={"include_cancelled": True},
+            )
+            assert no_retry_resp.status_code == 400
+            assert no_retry_resp.headers.get("X-Error-Code") == "NO_RETRYABLE_ITEMS"
+
             # Force Stop & 409 active job conflict via REST
             in_stop = tmp_path / "stop_in"
             out_stop = tmp_path / "stop_out"

@@ -472,3 +472,20 @@ test('Sub-Phase 6.4 contracts: bulk PNG EXIF gate, 5 Results sort keys, offline/
   const removeMatches = dialogSrc.match(/modalRoot\.removeEventListener\('click',\s*onBackdropClick\)/g) || [];
   assert.equal(removeMatches.length, 2);
 });
+
+test('Sub-Phase 6.5 contracts: destructive confirm, post-run Retry Failed UI, and import-legacy dead code removal', () => {
+  const apiBridgeSrc = fs.readFileSync(path.join(frontendRoot, 'services', 'api_bridge.js'), 'utf-8');
+  assert.equal(apiBridgeSrc.includes('importLegacySettings'), false);
+  assert.equal(apiBridgeSrc.includes('/api/settings/import-legacy'), false);
+  assert.ok(apiBridgeSrc.includes('retryFailed('));
+  assert.ok(apiBridgeSrc.includes('/retry-failed'));
+
+  const wsSrc = fs.readFileSync(path.join(frontendRoot, 'pages', 'workspace.js'), 'utf-8');
+  assert.ok(wsSrc.includes('openConfirmDialog'));
+  assert.ok(wsSrc.includes('confirmDestructiveRun'));
+  assert.ok(wsSrc.includes('wsRetryFailedBtn'));
+  assert.ok(wsSrc.includes('api.retryFailed('));
+
+  const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
+  assert.ok(dialogSrc.includes('onCancel'));
+});
