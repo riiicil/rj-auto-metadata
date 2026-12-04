@@ -44,7 +44,7 @@ const DEFAULT_OPEN_SECTIONS = Object.freeze({
   pipeline: false,
   csv: false
 });
-const VALID_RESULT_SORTS = new Set(['order', 'filename', 'status', 'media_type', 'size_bytes', 'title']);
+export const VALID_RESULT_SORTS = new Set(['order', 'filename', 'title_len', 'kw_count', 'size']);
 const VALID_EXPORT_PLATFORMS = new Set(EXPORT_PLATFORMS.map((p) => p.id));
 
 function resolveDefaultStorage() {
@@ -98,6 +98,7 @@ function createInitialState(persisted = null) {
     platform: 'win32',
     bridgeStatus: 'connecting',
     bridgeMessage: 'Connecting to backend bridge',
+    safeStorageStatus: null,
     wsStatus: 'disconnected',
     autosaveStatus: 'idle',
     autosaveError: '',
@@ -274,6 +275,9 @@ export class AppStore {
 
   patchResults(partial) {
     const nextResults = { ...this._state.results, ...partial };
+    if (partial && Object.prototype.hasOwnProperty.call(partial, 'sortBy')) {
+      nextResults.sortBy = VALID_RESULT_SORTS.has(partial.sortBy) ? partial.sortBy : 'order';
+    }
     let nextLogsUi = this._state.logsUi;
     if (partial && Object.prototype.hasOwnProperty.call(partial, 'selectedJobId')) {
       const syncedId = sanitizePositiveId(partial.selectedJobId);
@@ -338,10 +342,30 @@ export class AppStore {
     const nextResults = Array.isArray(merged.csv_export_platforms)
       ? { ...this._state.results, selectedPlatforms: [...merged.csv_export_platforms] }
       : this._state.results;
+    let nextSafeStorage = this._state.safeStorageStatus;
+    if (merged.safe_storage_status && typeof merged.safe_storage_status === 'object') {
+      const prev = this._state.safeStorageStatus;
+      const incoming = merged.safe_storage_status;
+      nextSafeStorage = {
+        available:
+          typeof incoming.available === 'boolean'
+            ? incoming.available
+            : typeof prev?.available === 'boolean'
+              ? prev.available
+              : true,
+        key_reset: Boolean(prev?.key_reset || incoming.key_reset),
+        decrypt_failures: Number(incoming.decrypt_failures ?? prev?.decrypt_failures ?? 0),
+        plaintext_fallback_allowed: Boolean(
+          incoming.plaintext_fallback_allowed ?? prev?.plaintext_fallback_allowed
+        ),
+        reason: String(incoming.reason || prev?.reason || '')
+      };
+    }
     this._state = {
       ...this._state,
       settings: merged,
-      results: nextResults
+      results: nextResults,
+      safeStorageStatus: nextSafeStorage
     };
     this._notify();
   }
@@ -654,8 +678,12 @@ export class AppStore {
           exif_status: evt.exif_status ?? existing.exif_status ?? 'pending',
           size_bytes: evt.size_bytes ?? existing.size_bytes ?? 0,
           retry_count: evt.retry_count ?? existing.retry_count ?? 0,
-          error_code: evt.error_code ?? existing.error_code ?? '',
-          error_message: evt.error_message ?? existing.error_message ?? '',
+          error_code: Object.prototype.hasOwnProperty.call(evt, 'error_code')
+            ? (evt.error_code ?? '')
+            : (existing.error_code ?? ''),
+          error_message: Object.prototype.hasOwnProperty.call(evt, 'error_message')
+            ? (evt.error_message ?? '')
+            : (existing.error_message ?? ''),
           title: evt.title ?? existing.title ?? '',
           description: evt.description ?? existing.description ?? '',
           keywords: Array.isArray(evt.keywords) ? evt.keywords : existing.keywords || [],
@@ -704,8 +732,12 @@ export class AppStore {
             adobe_category_id: evt.adobe_category_id ?? entry.adobe_category_id,
             shutterstock_category: evt.shutterstock_category ?? entry.shutterstock_category,
             platform_meta: nextPlatformMeta,
-            error_code: evt.error_code ?? entry.error_code,
-            error_message: evt.error_message ?? entry.error_message
+            error_code: Object.prototype.hasOwnProperty.call(evt, 'error_code')
+              ? (evt.error_code ?? '')
+              : (entry.error_code ?? ''),
+            error_message: Object.prototype.hasOwnProperty.call(evt, 'error_message')
+              ? (evt.error_message ?? '')
+              : (entry.error_message ?? '')
           };
         });
         nextResults = { ...nextResults, items: updatedResultsItems };

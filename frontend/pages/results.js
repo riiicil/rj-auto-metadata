@@ -154,6 +154,8 @@ export function mountResultsPage(container, ctx) {
   const { store, api, autosave, thumbnailLoader } = ctx;
   const cleanupFns = [];
 
+  let disposed = false;
+  let loadSeq = 0;
   let lastLoadedJobId = null;
   let lastJobItemsKey = '';
   let lastGridRenderKey = '';
@@ -423,11 +425,17 @@ export function mountResultsPage(container, ctx) {
 
   async function refreshExportsOnly(jobId) {
     if (!jobId) {
-      store.patchResults({ exports: [] });
+      if (!disposed) {
+        store.patchResults({ exports: [] });
+      }
       return;
     }
+    const reqSeq = loadSeq;
     try {
       const expRes = await api.getJobExports(jobId);
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       if (store.getState().results.selectedJobId === jobId || getSelectedJob(store.getState())?.id === jobId) {
         store.patchResults({ exports: expRes?.files || [] });
       }
@@ -451,11 +459,15 @@ export function mountResultsPage(container, ctx) {
     if (!jobId) {
       return;
     }
+    const reqSeq = loadSeq;
     try {
       const [itemsRes, expRes] = await Promise.all([
         api.listJobItems(jobId, { limit: 5000, offset: 0 }),
         api.getJobExports(jobId).catch(() => ({ files: [] }))
       ]);
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       if (store.getState().results.selectedJobId !== jobId && getSelectedJob(store.getState())?.id !== jobId) {
         return;
       }
@@ -473,16 +485,19 @@ export function mountResultsPage(container, ctx) {
   }
 
   async function loadJobData(jobId) {
+    const reqSeq = ++loadSeq;
     if (!jobId) {
       lastAnchorIndex = -1;
-      store.patchResults({
-        items: [],
-        total: 0,
-        exports: [],
-        selectedItemIds: [],
-        checkedItemIds: [],
-        page: 1
-      });
+      if (!disposed) {
+        store.patchResults({
+          items: [],
+          total: 0,
+          exports: [],
+          selectedItemIds: [],
+          checkedItemIds: [],
+          page: 1
+        });
+      }
       return;
     }
     try {
@@ -490,6 +505,9 @@ export function mountResultsPage(container, ctx) {
         api.listJobItems(jobId, { limit: 5000, offset: 0 }),
         api.getJobExports(jobId).catch(() => ({ files: [], output_dir: '' }))
       ]);
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       const items = itemsRes?.items || [];
       lastAnchorIndex = -1;
       store.patchResults({
@@ -504,6 +522,9 @@ export function mountResultsPage(container, ctx) {
       lastGridRenderKey = '';
       lastCsvTableKey = '';
     } catch (err) {
+      if (disposed || reqSeq !== loadSeq) {
+        return;
+      }
       showToast(err?.detail || err?.message || 'Failed to load job results', 'error');
     }
   }
@@ -2248,6 +2269,9 @@ export function mountResultsPage(container, ctx) {
   cleanupFns.push(unsub);
 
   void api.listJobs({ limit: 50, offset: 0 }).then((res) => {
+    if (disposed) {
+      return;
+    }
     if (Array.isArray(res?.jobs)) {
       const current = store.getState();
       const nextJobId =
@@ -2262,6 +2286,8 @@ export function mountResultsPage(container, ctx) {
   renderAll(store.getState());
 
   return () => {
+    disposed = true;
+    loadSeq += 1;
     cleanupFns.forEach((fn) => fn());
   };
 }

@@ -11,24 +11,91 @@ import { mountLogsPage } from './pages/logs.js';
 import { mountSettingsPage } from './pages/settings.js';
 import { mountAboutPage } from './pages/about.js';
 import { initGlobalTooltips } from './components/tooltip.js';
+import { renderIcon } from './components/icons.js';
+import { escapeHtml } from './components/custom_controls.js';
+import { showToast } from './components/toast.js';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function updateBridgePill(status, text) {
-  const pill = document.getElementById('bridgeStatusPill');
-  const label = document.getElementById('bridgeStatusText');
-  if (pill) {
-    pill.dataset.state = status;
+export function mergeSafeStorageStatus(backendStatus, electronStatus) {
+  const b = backendStatus && typeof backendStatus === 'object' ? backendStatus : null;
+  const e = electronStatus && typeof electronStatus === 'object' ? electronStatus : null;
+  if (!b && !e) {
+    return null;
   }
-  if (label) {
-    label.textContent = text;
-  }
-  appStore.patch({ bridgeStatus: status, bridgeMessage: text });
+  const eAvail = typeof e?.available === 'boolean' ? e.available : undefined;
+  const bAvail = typeof b?.available === 'boolean' ? b.available : undefined;
+  const available = bAvail !== undefined ? bAvail : eAvail !== undefined ? eAvail : true;
+  const keyReset = Boolean(b?.key_reset || e?.keyReset || e?.key_reset);
+  const decryptFailures = Number(b?.decrypt_failures ?? e?.decrypt_failures ?? 0) || 0;
+  const plaintextFallbackAllowed = Boolean(
+    b?.plaintext_fallback_allowed ?? e?.plaintext_fallback_allowed
+  );
+  const reason = String(b?.reason || e?.reason || '').trim();
+  return {
+    available,
+    key_reset: keyReset,
+    decrypt_failures: decryptFailures,
+    plaintext_fallback_allowed: plaintextFallbackAllowed,
+    reason
+  };
 }
 
-function applyAppVersion(rawVersion) {
+export function evaluateSafeStorageWarning(status) {
+  if (!status || typeof status !== 'object') {
+    return null;
+  }
+  const available = status.available !== false;
+  const keyReset = Boolean(status.key_reset || status.keyReset);
+  const decryptFailures = Number(status.decrypt_failures || 0) || 0;
+  const plaintextFallbackAllowed = Boolean(status.plaintext_fallback_allowed);
+
+  if (available && !keyReset && decryptFailures <= 0) {
+    return null;
+  }
+
+  const key = `${available}|${keyReset}|${decryptFailures}|${plaintextFallbackAllowed}`;
+  if (!available) {
+    return plaintextFallbackAllowed
+      ? {
+          key,
+          tone: 'warning',
+          title: 'Credential encryption unavailable.',
+          message: 'OS safeStorage encryption is unavailable; plaintext fallback override is enabled.'
+        }
+      : {
+          key,
+          tone: 'danger',
+          title: 'Credential encryption unavailable.',
+          message:
+            'OS safeStorage encryption is unavailable. Saving API keys is disabled until OS encryption is restored.'
+        };
+  }
+
+  if (keyReset) {
+    const suffix =
+      decryptFailures > 0
+        ? ` (${decryptFailures} stored secret(s) could not be decrypted.)`
+        : '';
+    return {
+      key,
+      tone: 'warning',
+      title: 'Encryption key rotated.',
+      message: `Master encryption key was reset after a credential mismatch. Re-enter your API keys in Workspace -> AI Engine.${suffix}`
+    };
+  }
+
+  return {
+    key,
+    tone: 'warning',
+    title: 'Stored credentials unreadable.',
+    message: `${decryptFailures} stored API key(s) could not be decrypted. Re-enter your API keys in Workspace -> AI Engine.`
+  };
+}
+
+function applyAppVersion(rawVersion, store = appStore) {
   const cleanVer = String(rawVersion || '')
     .trim()
     .replace(/^\(?v?/i, '')
@@ -40,10 +107,10 @@ function applyAppVersion(rawVersion) {
   if (badge) {
     badge.textContent = `(v${cleanVer})`;
   }
-  appStore.patch({ appVersion: cleanVer });
+  store.patch({ appVersion: cleanVer });
 }
 
-function bindWindowChrome() {
+function bindWindowChrome(store = appStore) {
   const rjMeta = globalThis.window?.rjMeta;
 
   document.getElementById('winMinimizeBtn')?.addEventListener('click', () => {
@@ -60,7 +127,7 @@ function bindWindowChrome() {
     void rjMeta
       .getVersion()
       .then((ver) => {
-        applyAppVersion(ver);
+        applyAppVersion(ver, store);
       })
       .catch(() => {});
   }
@@ -70,7 +137,7 @@ function bindWindowChrome() {
       .getPlatform()
       .then((platform) => {
         if (platform) {
-          appStore.patch({ platform });
+          store.patch({ platform });
         }
       })
       .catch(() => {});
@@ -119,6 +186,17 @@ export async function refreshBootstrapData(api, store) {
     if (Array.isArray(mergedSettings.csv_export_platforms)) {
       store.patchResults({ selectedPlatforms: [...mergedSettings.csv_export_platforms] });
     }
+  }
+  let backendSafeStatus = settingsRes?.safe_storage_status || null;
+  if (!backendSafeStatus && typeof api.getSecurityStatus === 'function') {
+    const secRes = await api.getSecurityStatus().catch(() => null);
+    backendSafeStatus = secRes?.safe_storage || null;
+  }
+  if (backendSafeStatus) {
+    patch.safeStorageStatus = mergeSafeStorageStatus(
+      backendSafeStatus,
+      store.getState().safeStorageStatus
+    );
   }
   let restoredJob = null;
   const savedJobId = store.getState().workspace?.lastDisplayedJobId ?? null;
@@ -215,52 +293,234 @@ export async function refreshBootstrapData(api, store) {
   store.patch(patch);
 }
 
-export async function bootstrapApp() {
-  bindWindowChrome();
+export async function bootstrapApp(options = {}) {
+  const api = options.api || apiBridge;
+  const store = options.store || appStore;
+  const healthCheckOptions = options.healthCheckOptions || { maxAttempts: 20, intervalMs: 400 };
+  const retryHealthOptions = options.retryHealthOptions || { maxAttempts: 8, intervalMs: 300 };
+
+  bindWindowChrome(store);
   initGlobalTooltips();
-  updateBridgePill('connecting', 'Connecting');
+  store.patch({ bridgeStatus: 'connecting', bridgeMessage: 'Connecting' });
 
-  const wsClient = new BridgeWsClient({
-    urlBuilder: (jobId = null) => apiBridge.buildWsUrl(jobId)
-  });
+  const wsClient =
+    options.wsClient ||
+    new BridgeWsClient({
+      urlBuilder: (jobId = null) => api.buildWsUrl(jobId)
+    });
 
-  const autosave = new SettingsAutosave({ api: apiBridge, store: appStore, delayMs: 500 });
-  const thumbnailLoader = new ThumbnailLoader({ api: apiBridge, maxEntries: 400, maxConcurrency: 4 });
+  const autosave = new SettingsAutosave({ api, store, delayMs: 500 });
+  const thumbnailLoader = new ThumbnailLoader({ api, maxEntries: 400, maxConcurrency: 4 });
+
+  let retryingBridge = false;
+  let dismissedSafeStorageKey = '';
+  let lastBannerSignature = '';
+  let destroyed = false;
+
+  const ensureBannersHost = () => {
+    let host = document.getElementById('appSystemBanners');
+    if (!host) {
+      const mainStage = document.getElementById('mainStage');
+      if (mainStage) {
+        host = document.createElement('div');
+        host.className = 'app-system-banners';
+        host.id = 'appSystemBanners';
+        host.hidden = true;
+        mainStage.insertBefore(host, mainStage.firstChild);
+      }
+    }
+    return host;
+  };
+
+  async function retryBridgeConnection() {
+    if (destroyed || retryingBridge) {
+      return;
+    }
+    retryingBridge = true;
+    store.patch({
+      bridgeStatus: 'offline',
+      bridgeMessage: 'Retrying local backend connection...'
+    });
+    renderSystemBanners(store.getState());
+    try {
+      const healthPayload = await waitForBridgeHealth(api, retryHealthOptions);
+      if (destroyed) {
+        return;
+      }
+      if (healthPayload) {
+        if (healthPayload.version && !store.getState().appVersion) {
+          applyAppVersion(healthPayload.version, store);
+        }
+        await refreshBootstrapData(api, store);
+        if (destroyed) {
+          return;
+        }
+        store.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
+        await wsClient.connect();
+        showToast('Reconnected to local backend', 'success');
+      } else {
+        store.patch({ bridgeStatus: 'offline', bridgeMessage: 'Local backend offline' });
+        showToast('Local backend is still offline. Check app_debug.log for details.', 'error');
+      }
+    } finally {
+      retryingBridge = false;
+      if (!destroyed) {
+        renderSystemBanners(store.getState());
+      }
+    }
+  }
+
+  function renderSystemBanners(state) {
+    if (destroyed) {
+      return;
+    }
+    const host = ensureBannersHost();
+    if (!host) {
+      return;
+    }
+
+    const isOffline = state?.bridgeStatus === 'offline';
+    const safeWarn = evaluateSafeStorageWarning(state?.safeStorageStatus);
+    const showSafeWarn = Boolean(safeWarn && safeWarn.key !== dismissedSafeStorageKey);
+
+    const nextSignature = JSON.stringify({
+      isOffline,
+      retryingBridge,
+      bridgeMessage: isOffline ? String(state?.bridgeMessage || '') : '',
+      safeWarnKey: showSafeWarn ? safeWarn.key : ''
+    });
+
+    if (nextSignature === lastBannerSignature) {
+      return;
+    }
+    lastBannerSignature = nextSignature;
+
+    if (!isOffline && !showSafeWarn) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+
+    const blocks = [];
+    if (isOffline) {
+      blocks.push(`
+        <div class="banner banner--danger app-system-banner" id="bridgeOfflineBanner" role="alert">
+          <div class="app-system-banner-content">
+            ${renderIcon('xCircle')}
+            <div class="app-system-banner-text">
+              <strong>Local backend offline.</strong>
+              <span>Unable to reach the local service. Check <code>app_debug.log</code> in <code>%LOCALAPPDATA%\\.rjautometadata\\logs\\</code> and retry.</span>
+            </div>
+          </div>
+          <div class="app-system-banner-actions">
+            <button
+              type="button"
+              class="btn btn--sm btn--danger"
+              id="bridgeRetryConnectBtn"
+              ${retryingBridge ? 'disabled' : ''}
+            >
+              ${renderIcon('refresh')}<span>${retryingBridge ? 'Reconnecting...' : 'Retry Connection'}</span>
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    if (showSafeWarn && safeWarn) {
+      const toneClass = safeWarn.tone === 'danger' ? 'banner--danger' : 'banner--warning';
+      const iconName = safeWarn.tone === 'danger' ? 'xCircle' : 'alertTriangle';
+      blocks.push(`
+        <div class="banner ${toneClass} app-system-banner" id="safeStorageWarningBanner" role="alert">
+          <div class="app-system-banner-content">
+            ${renderIcon(iconName)}
+            <div class="app-system-banner-text">
+              <strong>${escapeHtml(safeWarn.title)}</strong>
+              <span>${escapeHtml(safeWarn.message)}</span>
+            </div>
+          </div>
+          <div class="app-system-banner-actions">
+            <button
+              type="button"
+              class="btn--ghost btn--sm banner-dismiss"
+              id="safeStorageWarningDismissBtn"
+              title="Dismiss security warning"
+              aria-label="Dismiss security warning"
+            >
+              ${renderIcon('x')}
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    host.hidden = false;
+    host.innerHTML = blocks.join('');
+
+    host.querySelector('#bridgeRetryConnectBtn')?.addEventListener('click', () => {
+      void retryBridgeConnection();
+    });
+    host.querySelector('#safeStorageWarningDismissBtn')?.addEventListener('click', () => {
+      if (safeWarn) {
+        dismissedSafeStorageKey = safeWarn.key;
+      }
+      renderSystemBanners(store.getState());
+    });
+  }
+
+  const unsubBanners = store.subscribe(renderSystemBanners);
+  renderSystemBanners(store.getState());
+
+  const electronSafeStatusPromise =
+    typeof globalThis.window?.rjMeta?.getSafeStorageStatus === 'function'
+      ? Promise.resolve(globalThis.window.rjMeta.getSafeStorageStatus())
+          .then((electronSafeStatus) => {
+            if (!destroyed && electronSafeStatus && typeof electronSafeStatus === 'object') {
+              store.patch({
+                safeStorageStatus: mergeSafeStorageStatus(
+                  store.getState().safeStorageStatus,
+                  electronSafeStatus
+                )
+              });
+            }
+            return electronSafeStatus;
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
 
   wsClient.on('status', (wsStatus) => {
-    appStore.patch({ wsStatus });
+    store.patch({ wsStatus });
   });
   wsClient.on('message', (evt) => {
-    appStore.applyWsEvent(evt);
+    store.applyWsEvent(evt);
     if (evt?.type === 'csv_export' && evt.job_id) {
-      const curState = appStore.getState();
+      const curState = store.getState();
       if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
-        void apiBridge
+        void api
           .getJobExports(evt.job_id)
           .then((expRes) => {
-            if (appStore.getState().results?.selectedJobId === evt.job_id && Array.isArray(expRes?.files)) {
-              appStore.patchResults({ exports: expRes.files });
+            if (store.getState().results?.selectedJobId === evt.job_id && Array.isArray(expRes?.files)) {
+              store.patchResults({ exports: expRes.files });
             }
           })
           .catch(() => {});
       }
     } else if (evt?.type === 'job_finished' && evt.job_id) {
-      void apiBridge
+      void api
         .listJobs({ limit: 50, offset: 0 })
         .then((jobsRes) => {
           if (Array.isArray(jobsRes?.jobs)) {
-            appStore.patch({ jobs: jobsRes.jobs });
+            store.patch({ jobs: jobsRes.jobs });
           }
         })
         .catch(() => {});
-      const curState = appStore.getState();
+      const curState = store.getState();
       if (curState.route !== 'results' && curState.results?.selectedJobId === evt.job_id) {
         void Promise.all([
-          apiBridge.listJobItems(evt.job_id, { limit: 5000, offset: 0 }),
-          apiBridge.getJobExports(evt.job_id).catch(() => null)
+          api.listJobItems(evt.job_id, { limit: 5000, offset: 0 }),
+          api.getJobExports(evt.job_id).catch(() => null)
         ])
           .then(([itemsRes, expRes]) => {
-            if (appStore.getState().results?.selectedJobId !== evt.job_id) {
+            if (store.getState().results?.selectedJobId !== evt.job_id) {
               return;
             }
             const patch = {};
@@ -272,7 +532,7 @@ export async function bootstrapApp() {
               patch.exports = expRes.files;
             }
             if (Object.keys(patch).length > 0) {
-              appStore.patchResults(patch);
+              store.patchResults(patch);
             }
           })
           .catch(() => {});
@@ -283,7 +543,7 @@ export async function bootstrapApp() {
   const viewRoot = document.getElementById('appViewRoot');
   const router = new AppRouter({
     rootEl: viewRoot,
-    store: appStore,
+    store,
     routes: {
       workspace: mountWorkspacePage,
       results: mountResultsPage,
@@ -296,13 +556,13 @@ export async function bootstrapApp() {
   });
 
   const context = {
-    store: appStore,
-    api: apiBridge,
+    store,
+    api,
     wsClient,
     router,
     autosave,
     thumbnailLoader,
-    refreshAll: () => refreshBootstrapData(apiBridge, appStore)
+    refreshAll: () => refreshBootstrapData(api, store)
   };
   router.context = context;
 
@@ -313,34 +573,51 @@ export async function bootstrapApp() {
   });
 
   const routeHotkeys = { 1: 'workspace', 2: 'results', 3: 'logs', 4: 'settings', 5: 'about' };
-  globalThis.window?.addEventListener?.('keydown', (evt) => {
+  const onKeyDown = (evt) => {
     if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && routeHotkeys[evt.key]) {
       evt.preventDefault();
       router.navigate(routeHotkeys[evt.key]);
     }
-  });
-  globalThis.window?.addEventListener?.('beforeunload', () => {
+  };
+  const onBeforeUnload = () => {
     void autosave.flush();
-  });
+  };
+  globalThis.window?.addEventListener?.('keydown', onKeyDown);
+  globalThis.window?.addEventListener?.('beforeunload', onBeforeUnload);
 
   router.start('workspace');
 
-  const healthPayload = await waitForBridgeHealth(apiBridge);
+  const healthPayload = await waitForBridgeHealth(api, healthCheckOptions);
+  await electronSafeStatusPromise;
   if (healthPayload) {
-    if (healthPayload.version && !appStore.getState().appVersion) {
-      applyAppVersion(healthPayload.version);
+    if (healthPayload.version && !store.getState().appVersion) {
+      applyAppVersion(healthPayload.version, store);
     }
-    updateBridgePill('connecting', 'Loading');
-    await refreshBootstrapData(apiBridge, appStore);
-    appStore.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
-    updateBridgePill('connected', 'Connected');
+    store.patch({ bridgeStatus: 'connecting', bridgeMessage: 'Loading' });
+    await refreshBootstrapData(api, store);
+    store.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
     await wsClient.connect();
   } else {
-    appStore.patch({ bridgeStatus: 'offline', bridgeMessage: 'Local backend offline' });
-    updateBridgePill('offline', 'Offline');
+    store.patch({ bridgeStatus: 'offline', bridgeMessage: 'Local backend offline' });
   }
 
-  return { router, wsClient, store: appStore, api: apiBridge, autosave, thumbnailLoader };
+  return {
+    router,
+    wsClient,
+    store,
+    api,
+    autosave,
+    thumbnailLoader,
+    destroy() {
+      destroyed = true;
+      unsubBanners();
+      router.stop();
+      wsClient.disconnect();
+      autosave.dispose();
+      globalThis.window?.removeEventListener?.('keydown', onKeyDown);
+      globalThis.window?.removeEventListener?.('beforeunload', onBeforeUnload);
+    }
+  };
 }
 
 if (typeof document !== 'undefined' && !globalThis.__RJ_TEST_NO_AUTO_BOOT__) {

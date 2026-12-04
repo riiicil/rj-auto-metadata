@@ -304,6 +304,18 @@ export class ShimElement {
     this.setAttribute('class', String(val));
   }
 
+  get title() {
+    return this.getAttribute('title') || '';
+  }
+
+  set title(val) {
+    if (val === null || val === undefined || val === '') {
+      this.removeAttribute('title');
+    } else {
+      this.setAttribute('title', String(val));
+    }
+  }
+
   get value() {
     if (this._value !== null) {
       return this._value;
@@ -644,7 +656,6 @@ export function installDomGlobals({ rjMeta = null } = {}) {
     <header id="titlebar">
       <span id="appVersionTag">(v4.0.0)</span>
       <span id="routeBreadcrumb">Workspace</span>
-      <div id="bridgeStatusPill" data-state="connecting"><span id="bridgeStatusText">Connecting</span></div>
     </header>
     <aside id="sidebar">
       <button type="button" class="nav-btn is-active" id="navWorkspaceBtn" data-route="workspace"></button>
@@ -654,6 +665,7 @@ export function installDomGlobals({ rjMeta = null } = {}) {
       <button type="button" class="nav-btn" id="navAboutBtn" data-route="about"></button>
     </aside>
     <main id="mainStage">
+      <div class="app-system-banners" id="appSystemBanners" hidden></div>
       <div id="appViewRoot"></div>
     </main>
     <div id="modalRoot" hidden></div>

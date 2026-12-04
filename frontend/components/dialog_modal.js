@@ -30,20 +30,25 @@ export function openConfirmDialog({
   }
 
   let closed = false;
+  const onKeyDown = (evt) => {
+    if (evt.key === 'Escape') {
+      close();
+    }
+  };
+  const onBackdropClick = (evt) => {
+    if (evt.target === modalRoot) {
+      close();
+    }
+  };
   const close = () => {
     if (closed) {
       return;
     }
     closed = true;
     document.removeEventListener('keydown', onKeyDown);
+    modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
-  };
-
-  const onKeyDown = (evt) => {
-    if (evt.key === 'Escape') {
-      close();
-    }
   };
 
   const resolvedIcon =
@@ -85,11 +90,7 @@ export function openConfirmDialog({
 
   modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);
   modalRoot.querySelector('#dialogCancelBtn')?.addEventListener('click', close);
-  modalRoot.addEventListener('click', (evt) => {
-    if (evt.target === modalRoot) {
-      close();
-    }
-  });
+  modalRoot.addEventListener('click', onBackdropClick);
 
   const confirmBtn = modalRoot.querySelector('#dialogConfirmBtn');
   confirmBtn?.addEventListener('click', async () => {
@@ -164,20 +165,25 @@ function openDismissibleCompletionModal({
   }
 
   let closed = false;
+  const onKeyDown = (evt) => {
+    if (evt.key === 'Escape') {
+      close();
+    }
+  };
+  const onBackdropClick = (evt) => {
+    if (evt.target === modalRoot) {
+      close();
+    }
+  };
   const close = () => {
     if (closed) {
       return;
     }
     closed = true;
     document.removeEventListener('keydown', onKeyDown);
+    modalRoot.removeEventListener('click', onBackdropClick);
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
-  };
-
-  const onKeyDown = (evt) => {
-    if (evt.key === 'Escape') {
-      close();
-    }
   };
 
   const variant = getDonationVariant(popupDonationSeq++);
@@ -217,11 +223,7 @@ function openDismissibleCompletionModal({
   document.addEventListener('keydown', onKeyDown);
 
   modalRoot.querySelector('#dialogCloseBtn')?.addEventListener('click', close);
-  modalRoot.addEventListener('click', (evt) => {
-    if (evt.target === modalRoot) {
-      close();
-    }
-  });
+  modalRoot.addEventListener('click', onBackdropClick);
   modalRoot.querySelector('#dialogDonationBtn')?.addEventListener('click', () => {
     void openDonationUrl();
   });

@@ -6,7 +6,12 @@ import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
 import { CustomSelect } from '../../frontend/components/custom_select.js';
 import { initGlobalTooltips } from '../../frontend/components/tooltip.js';
-import { openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
+import { openBulkItemDetailModal, openItemDetailModal } from '../../frontend/components/item_detail_modal.js';
+import {
+  openConfirmDialog,
+  openExportCompleteModal,
+  openJobFinishedModal
+} from '../../frontend/components/dialog_modal.js';
 import { showToast } from '../../frontend/components/toast.js';
 import { mountWorkspacePage } from '../../frontend/pages/workspace.js';
 import { mountResultsPage } from '../../frontend/pages/results.js';
@@ -3280,15 +3285,25 @@ test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk 
 
     doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
     assert.ok(doc.getElementById('bulkKwRawWarnBadge').textContent.includes('Replace all keywords'));
-    const rawIn = doc.getElementById('bulkModalKwRawInput');
-    rawIn.value = 'replaced one, replaced two';
-    rawIn.dispatchEvent({ type: 'input', bubbles: true });
 
-    doc.getElementById('bulkModalReEmbedBtn').click();
+    // While bulk edits are still clean, batch Re-embed EXIF is enabled and runs
+    const bulkReEmbedBtn = doc.getElementById('bulkModalReEmbedBtn');
+    assert.equal(bulkReEmbedBtn.disabled, false);
+    bulkReEmbedBtn.click();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(bulkExifCalls, [[801, 802]]);
     assert.equal(doc.getElementById('bulkModalExifBannerHost').hidden, false);
     assert.ok(doc.getElementById('bulkModalExifBannerHost').textContent.includes('2 embedded'));
+
+    // Once bulk edits become dirty, Re-embed EXIF disables with tooltip until edits are applied
+    const rawIn = doc.getElementById('bulkModalKwRawInput');
+    rawIn.value = 'replaced one, replaced two';
+    rawIn.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(bulkReEmbedBtn.disabled, true);
+    assert.ok(bulkReEmbedBtn.title.includes('Apply pending changes first'));
+    bulkReEmbedBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(bulkExifCalls.length, 1);
 
     doc.getElementById('bulkModalApplyBtn').click();
     await new Promise((r) => setTimeout(r, 30));
@@ -4676,6 +4691,260 @@ test('Workspace renders concise HTTP-status Fatal Stop / Circuit Breaker banners
     }
 
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.4: Bulk Metadata Editor honors embed_png_xmp for PNG-only batches and dialog_modal cleans backdrop listeners', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom);
+    const pngItems = [
+      {
+        id: 901,
+        job_id: 90,
+        filename: 'sticker_one.png',
+        extension: '.png',
+        output_path: 'C:\\Out\\sticker_one.png',
+        media_type: 'image',
+        status: 'completed',
+        title: 'Sticker One',
+        description: 'Cute vector sticker one',
+        keywords: ['sticker', 'png'],
+        platform_meta: {}
+      },
+      {
+        id: 902,
+        job_id: 90,
+        filename: 'sticker_two.png',
+        extension: '.png',
+        output_path: 'C:\\Out\\sticker_two.png',
+        media_type: 'image',
+        status: 'completed',
+        title: 'Sticker Two',
+        description: 'Cute vector sticker two',
+        keywords: ['sticker', 'badge'],
+        platform_meta: {}
+      }
+    ];
+
+    // 1. PNG-only selection with embed_png_xmp=false disables Re-embed EXIF
+    const mDisabled = openBulkItemDetailModal({
+      items: pngItems,
+      settings: { embed_png_xmp: false },
+      api: ctx.api
+    });
+    assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, true);
+    mDisabled.close();
+
+    // 2. PNG-only selection with embed_png_xmp=true enables Re-embed EXIF
+    const mEnabled = openBulkItemDetailModal({
+      items: pngItems,
+      settings: { embed_png_xmp: true },
+      api: ctx.api
+    });
+    assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, false);
+    mEnabled.close();
+
+    // 3. dialog_modal removes #modalRoot backdrop click listeners across repeated open/close cycles
+    const modalRoot = doc.getElementById('modalRoot');
+    for (let i = 0; i < 3; i += 1) {
+      const dlg = openConfirmDialog({ title: `Confirm ${i}`, message: 'Proceed?' });
+      assert.equal(modalRoot._listeners.get('click')?.size, 1);
+      if (i === 0) {
+        modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+      } else {
+        dlg.close();
+      }
+      assert.equal(modalRoot._listeners.get('click')?.size || 0, 0);
+
+      const jobDlg = openJobFinishedModal({ job: { id: i + 1, status: 'completed', completed_items: 1 } });
+      assert.equal(modalRoot._listeners.get('click')?.size, 1);
+      jobDlg.close();
+      assert.equal(modalRoot._listeners.get('click')?.size || 0, 0);
+
+      const expDlg = openExportCompleteModal({ exportedPlatforms: ['adobe_stock'], exportedCount: 1 });
+      assert.equal(modalRoot._listeners.get('click')?.size, 1);
+      modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+      assert.equal(modalRoot._listeners.get('click')?.size || 0, 0);
+    }
+
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 6.4: Async race guards protect Results job switch, Workspace Verify/Fetch provider switch, and Settings download unmount', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+
+    // 1. Results loadJobData race: switching from slow Job 1 to fast Job 2 keeps Job 2
+    let resolveJob1;
+    const job1Promise = new Promise((resolve) => {
+      resolveJob1 = resolve;
+    });
+    const resCtx = createMockCtx(dom, {
+      api: {
+        listJobs: async () => ({
+          jobs: [
+            { id: 1, job_uid: 'u1', status: 'completed', total_items: 2, completed_items: 2 },
+            { id: 2, job_uid: 'u2', status: 'completed', total_items: 1, completed_items: 1 }
+          ]
+        }),
+        listJobItems: async (jobId) => {
+          if (Number(jobId) === 1) {
+            await job1Promise;
+            return { items: [{ id: 101, job_id: 1, filename: 'slow_job_item.jpg', status: 'completed', keywords: [] }], total: 1 };
+          }
+          return { items: [{ id: 201, job_id: 2, filename: 'fast_job_item.jpg', status: 'completed', keywords: [] }], total: 1 };
+        },
+        getJobExports: async () => ({ files: [] })
+      }
+    });
+    resCtx.store.patch({
+      jobs: [
+        { id: 1, job_uid: 'u1', status: 'completed', total_items: 2, completed_items: 2 },
+        { id: 2, job_uid: 'u2', status: 'completed', total_items: 1, completed_items: 1 }
+      ]
+    });
+    resCtx.store.patchResults({ selectedJobId: 1 });
+    const unmountRes = mountResultsPage(doc.getElementById('appViewRoot'), resCtx);
+    // Switch rapidly to Job 2 while Job 1 is still pending
+    resCtx.store.patchResults({ selectedJobId: 2 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resCtx.store.getState().results.selectedJobId, 2);
+    assert.equal(resCtx.store.getState().results.items[0]?.filename, 'fast_job_item.jpg');
+
+    // Now slow Job 1 resolves — must NOT overwrite Job 2
+    resolveJob1();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resCtx.store.getState().results.selectedJobId, 2);
+    assert.equal(resCtx.store.getState().results.items[0]?.filename, 'fast_job_item.jpg');
+    unmountRes();
+    resCtx.autosave.dispose();
+
+    // 2. Workspace Verify + Fetch Models guards against duplicate clicks and mid-flight provider switch
+    let resolveVerify;
+    let resolveFetch;
+    let verifyCalls = 0;
+    let fetchCalls = 0;
+    const wsCtx = createMockCtx(dom, {
+      api: {
+        verifyProviderKeys: async () => {
+          verifyCalls += 1;
+          return new Promise((resolve) => {
+            resolveVerify = resolve;
+          });
+        },
+        fetchProviderModels: async () => {
+          fetchCalls += 1;
+          return new Promise((resolve) => {
+            resolveFetch = resolve;
+          });
+        }
+      }
+    });
+    const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), wsCtx);
+    const verifyBtn = doc.getElementById('wsVerifyKeysBtn');
+    const fetchBtn = doc.getElementById('wsFetchModelsBtn');
+
+    verifyBtn.click();
+    assert.equal(verifyBtn.disabled, true);
+    verifyBtn.click();
+    assert.equal(verifyCalls, 1);
+
+    fetchBtn.click();
+    assert.equal(fetchBtn.disabled, true);
+    assert.equal(fetchCalls, 1);
+
+    // Switch provider mid-flight from Custom -> Gemini
+    doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]').click();
+    assert.equal(verifyBtn.disabled, false);
+    assert.equal(fetchBtn.disabled, false);
+
+    // Resolve stale Custom Verify and Fetch calls -> must NOT leak onto Gemini UI or settings
+    resolveVerify({ results: [{ index: 0, valid: false, message: 'Stale Custom invalid' }] });
+    resolveFetch({
+      models: ['custom-stale-vision'],
+      recommended_models: ['custom-stale-vision'],
+      displayed_models: ['custom-stale-vision'],
+      total_count: 1,
+      recommended_count: 1
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(doc.getElementById('wsVerifySummaryBar'), null);
+    assert.equal(wsCtx.store.getState().settings?.models_by_provider?.Gemini, undefined);
+    unmountWs();
+    wsCtx.autosave.dispose();
+
+    // 3. Settings triggerDownload unmount guard cancels post-await poll/render and leaves zero timers
+    let resolveDownload;
+    let getDlStatusCalls = 0;
+    let getDepsCalls = 0;
+    let downloadStarted = false;
+    const setCtx = createMockCtx(dom, {
+      api: {
+        downloadTool: async () =>
+          new Promise((resolve) => {
+            resolveDownload = resolve;
+          }),
+        getDownloadStatus: async () => {
+          getDlStatusCalls += 1;
+          return {
+            downloads: {
+              exiftool: downloadStarted
+                ? { state: 'downloading', progress: 50 }
+                : { status: 'idle', progress: '0%', error: null },
+              ghostscript: { status: 'idle', progress: '0%', error: null },
+              ffmpeg: { status: 'idle', progress: '0%', error: null }
+            }
+          };
+        },
+        getDependencies: async () => {
+          getDepsCalls += 1;
+          return {
+            dependencies: {
+              exiftool: { installed: false, version: '', path: null, source: null },
+              ghostscript: { installed: false, version: '', path: null, source: null },
+              ffmpeg: { installed: false, version: '', path: null, source: null }
+            }
+          };
+        }
+      }
+    });
+    setCtx.store.patch({
+      dependencies: {
+        exiftool: { installed: false, version: '', path: null, source: null },
+        ghostscript: { installed: false, version: '', path: null, source: null },
+        ffmpeg: { installed: false, version: '', path: null, source: null }
+      },
+      downloadStatus: {
+        exiftool: { status: 'idle', progress: '0%', error: null },
+        ghostscript: { status: 'idle', progress: '0%', error: null },
+        ffmpeg: { status: 'idle', progress: '0%', error: null }
+      }
+    });
+    const unmountSettings = mountSettingsPage(doc.getElementById('appViewRoot'), setCtx);
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      const initialDlCalls = getDlStatusCalls;
+      const initialDepCalls = getDepsCalls;
+      downloadStarted = true;
+      doc.querySelector('[data-download-tool="exiftool"]').click();
+      unmountSettings();
+
+      resolveDownload({ started: true });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(getDlStatusCalls, initialDlCalls);
+      assert.equal(getDepsCalls, initialDepCalls);
+    } finally {
+      unmountSettings();
+      setCtx.autosave.dispose();
+    }
   } finally {
     dom.cleanup();
   }

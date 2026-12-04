@@ -23,7 +23,6 @@ const YES_NO_OPTIONS = [
 
 const MIXED_SENTINEL = '__RJAM_MIXED__';
 const CSV_ONLY_EXIF_EXTENSIONS = new Set([
-  '.png',
   '.svg',
   '.gif',
   '.mkv',
@@ -1260,7 +1259,9 @@ export function openBulkItemDetailModal({
         : SHUTTERSTOCK_IMAGE_CATEGORIES;
 
   const hasAnyExifCandidate = selectedItems.some((it) => {
-    const ext = String(it.extension || '').toLowerCase();
+    const rawName = String(it.filename || it.output_path || it.source_path || '').trim();
+    const extMatch = rawName.match(/(\.[^.\\/]+)$/);
+    const ext = String(it.extension || (extMatch ? extMatch[1] : '')).toLowerCase();
     const isPngOk = ext !== '.png' || Boolean(settings?.embed_png_xmp);
     return Boolean(it.output_path) && !CSV_ONLY_EXIF_EXTENSIONS.has(ext) && isPngOk;
   });
@@ -1499,16 +1500,30 @@ export function openBulkItemDetailModal({
     return patch;
   }
 
-  function syncFooterButtons() {
+  function hasPendingBulkEdits() {
     const patch = buildDirtyBulkPatch();
     const hasPendingChipText = kwMode === 'chips' && Boolean(chipInput?.value?.trim());
-    const hasDirty = Object.keys(patch).length > 0 || hasPendingChipText;
+    return Object.keys(patch).length > 0 || hasPendingChipText;
+  }
+
+  function syncFooterButtons() {
+    const hasDirty = hasPendingBulkEdits();
     if (applyBtn) {
       applyBtn.disabled = jobLocked || applying || reEmbedding || !hasDirty;
       applyBtn.textContent = applying ? 'Applying...' : `Apply to ${itemCount} Items`;
     }
     if (reEmbedBtn) {
-      reEmbedBtn.disabled = jobLocked || applying || reEmbedding || !hasAnyExifCandidate;
+      const reEmbedDisabled = jobLocked || applying || reEmbedding || !hasAnyExifCandidate || hasDirty;
+      reEmbedBtn.disabled = reEmbedDisabled;
+      if (jobLocked) {
+        reEmbedBtn.title = 'Stop the active job before re-embedding EXIF';
+      } else if (!hasAnyExifCandidate) {
+        reEmbedBtn.title = 'No selected items support EXIF embedding';
+      } else if (hasDirty) {
+        reEmbedBtn.title = 'Apply pending changes first before re-embedding EXIF';
+      } else {
+        reEmbedBtn.removeAttribute('title');
+      }
       reEmbedBtn.innerHTML = `${renderIcon('sparkles')}<span>${
         reEmbedding ? 'Re-embedding EXIF...' : 'Re-embed EXIF (Optional)'
       }</span>`;
@@ -1893,7 +1908,7 @@ export function openBulkItemDetailModal({
   });
 
   reEmbedBtn?.addEventListener('click', async () => {
-    if (closed || applying || reEmbedding || jobLocked || !hasAnyExifCandidate) {
+    if (closed || applying || reEmbedding || jobLocked || !hasAnyExifCandidate || hasPendingBulkEdits()) {
       return;
     }
     reEmbedding = true;

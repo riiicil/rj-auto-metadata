@@ -134,7 +134,11 @@ export function mountWorkspacePage(container, ctx) {
   let keysMasked = true;
   let revealedProvider = '';
   let revealedDirty = false;
+  let disposed = false;
   let revealSeq = 0;
+  let providerSeq = 0;
+  let verifySeq = 0;
+  let fetchModelsSeq = 0;
   const maskedKeySlotsByProvider = {};
   const keyLengthsByProvider = {};
   let showAllModels = false;
@@ -462,6 +466,7 @@ export function mountWorkspacePage(container, ctx) {
   const customUrlInput = container.querySelector('#wsCustomUrlInput');
   const apiKeysInput = container.querySelector('#wsApiKeysInput');
   const toggleKeysMaskBtn = container.querySelector('#wsToggleKeysMaskBtn');
+  const verifyKeysBtn = container.querySelector('#wsVerifyKeysBtn');
   const modelFilterToggleBtn = container.querySelector('#wsModelFilterToggleBtn');
   const fetchModelsBtn = container.querySelector('#wsFetchModelsBtn');
   const modelStatsHint = container.querySelector('#wsModelStatsHint');
@@ -665,7 +670,7 @@ export function mountWorkspacePage(container, ctx) {
             await autosave.flush();
           }
           const res = await api.revealProviderKeys(targetProvider);
-          if (seq !== revealSeq || activeProvider !== targetProvider) {
+          if (disposed || seq !== revealSeq || activeProvider !== targetProvider) {
             return;
           }
           const revealedKeys = Array.isArray(res?.api_keys)
@@ -685,13 +690,13 @@ export function mountWorkspacePage(container, ctx) {
           updateApiKeysLabel(revealedKeys);
           applyKeyMaskStyle();
         } catch (err) {
-          if (seq === revealSeq && activeProvider === targetProvider) {
+          if (!disposed && seq === revealSeq && activeProvider === targetProvider) {
             keysMasked = true;
             applyKeyMaskStyle();
             showToast(err?.detail || err?.message || 'Failed to reveal API keys', 'error');
           }
         } finally {
-          if (toggleKeysMaskBtn) {
+          if (toggleKeysMaskBtn && !disposed && seq === revealSeq) {
             toggleKeysMaskBtn.disabled = false;
           }
         }
@@ -710,7 +715,7 @@ export function mountWorkspacePage(container, ctx) {
     if (revealedProvider === targetProvider) {
       if (revealedDirty && autosave?.hasPending?.()) {
         await autosave.flush();
-        if (seq !== revealSeq || activeProvider !== targetProvider) {
+        if (disposed || seq !== revealSeq || activeProvider !== targetProvider) {
           return;
         }
       }
@@ -825,6 +830,16 @@ export function mountWorkspacePage(container, ctx) {
       };
 
       revealSeq += 1;
+      providerSeq += 1;
+      verifySeq += 1;
+      fetchModelsSeq += 1;
+      if (verifyKeysBtn) {
+        verifyKeysBtn.disabled = false;
+      }
+      if (fetchModelsBtn) {
+        fetchModelsBtn.classList.remove('is-spinning');
+        fetchModelsBtn.disabled = false;
+      }
       keysMasked = true;
       revealedProvider = '';
       revealedDirty = false;
@@ -1330,7 +1345,21 @@ export function mountWorkspacePage(container, ctx) {
   function hydrateInspectorFromSettings(nextSettings) {
     draft = cloneSettings(nextSettings);
     syncKnownKeyLengthsFromSettings(draft);
-    activeProvider = draft.provider || 'Gemini';
+    const nextProvider = draft.provider || 'Gemini';
+    if (nextProvider !== activeProvider) {
+      providerSeq += 1;
+      verifySeq += 1;
+      fetchModelsSeq += 1;
+      revealSeq += 1;
+      if (verifyKeysBtn) {
+        verifyKeysBtn.disabled = false;
+      }
+      if (fetchModelsBtn) {
+        fetchModelsBtn.classList.remove('is-spinning');
+        fetchModelsBtn.disabled = false;
+      }
+    }
+    activeProvider = nextProvider;
     providerSelect.setItems(buildProviderOptions(), true);
     providerSelect.setValue(activeProvider, true);
     hydrateProviderUi(activeProvider);
@@ -2662,14 +2691,16 @@ export function mountWorkspacePage(container, ctx) {
     if (hadMaskedPlaceholders && typeof api?.revealProviderKeys === 'function') {
       try {
         const revealed = await api.revealProviderKeys(targetProvider);
-        if (activeProvider !== targetProvider) {
+        if (disposed || activeProvider !== targetProvider) {
           return;
         }
         if (Array.isArray(revealed?.api_keys) && revealed.api_keys.length === baseKeys.length) {
           baseKeys = revealed.api_keys;
         }
       } catch (err) {
-        showToast(err?.detail || err?.message || 'Failed to resolve keys for removal', 'error');
+        if (!disposed) {
+          showToast(err?.detail || err?.message || 'Failed to resolve keys for removal', 'error');
+        }
         return;
       }
     }
@@ -2815,11 +2846,17 @@ export function mountWorkspacePage(container, ctx) {
     );
   });
 
-  container.querySelector('#wsVerifyKeysBtn')?.addEventListener('click', async () => {
+  verifyKeysBtn?.addEventListener('click', async () => {
+    if (disposed || verifyKeysBtn.disabled) {
+      return;
+    }
     flushActiveProviderIntoDraft();
     setAiBanner(null);
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
+    const targetProvider = activeProvider;
+    const reqProviderSeq = providerSeq;
+    const reqVerifySeq = ++verifySeq;
+    const meta = findProviderMeta(targetProvider);
+    const isCustom = Boolean(meta?.is_custom || targetProvider.toLowerCase() === 'custom');
     if (isCustom) {
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
@@ -2828,14 +2865,23 @@ export function mountWorkspacePage(container, ctx) {
         return;
       }
     }
-    const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
+    const enteredKeys = draft.api_keys_by_provider?.[targetProvider] || [];
+    verifyKeysBtn.disabled = true;
     try {
       const res = await api.verifyProviderKeys({
-        provider: activeProvider,
+        provider: targetProvider,
         base_url: isCustom ? draft.custom_base_url : undefined,
         api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
         model: modelSelect.getValue() || undefined
       });
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqVerifySeq !== verifySeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       verifyResults = res?.results || [];
       verifyDetailsOpen = false;
       if (verifyResults.length === 0) {
@@ -2844,9 +2890,21 @@ export function mountWorkspacePage(container, ctx) {
         renderAiBannerAndVerify();
       }
     } catch (err) {
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqVerifySeq !== verifySeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       const msg = err?.detail || err?.message || 'Key verification failed';
       setAiBanner({ tone: 'danger', message: msg });
       showToast(msg, 'error');
+    } finally {
+      if (!disposed && reqVerifySeq === verifySeq) {
+        verifyKeysBtn.disabled = false;
+      }
     }
   });
 
@@ -2874,10 +2932,16 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   fetchModelsBtn?.addEventListener('click', async () => {
+    if (disposed || fetchModelsBtn.disabled) {
+      return;
+    }
     flushActiveProviderIntoDraft();
     setAiBanner(null);
-    const meta = findProviderMeta(activeProvider);
-    const isCustom = Boolean(meta?.is_custom || activeProvider.toLowerCase() === 'custom');
+    const targetProvider = activeProvider;
+    const reqProviderSeq = providerSeq;
+    const reqFetchSeq = ++fetchModelsSeq;
+    const meta = findProviderMeta(targetProvider);
+    const isCustom = Boolean(meta?.is_custom || targetProvider.toLowerCase() === 'custom');
     if (isCustom) {
       const check = validateCustomBaseUrlClient(draft.custom_base_url);
       if (!check.valid) {
@@ -2886,16 +2950,24 @@ export function mountWorkspacePage(container, ctx) {
         return;
       }
     }
-    const enteredKeys = draft.api_keys_by_provider?.[activeProvider] || [];
+    const enteredKeys = draft.api_keys_by_provider?.[targetProvider] || [];
     fetchModelsBtn.disabled = true;
     fetchModelsBtn.classList.add('is-spinning');
     try {
       const res = await api.fetchProviderModels({
-        provider: activeProvider,
+        provider: targetProvider,
         base_url: isCustom ? draft.custom_base_url : undefined,
         api_keys: enteredKeys.length > 0 ? enteredKeys : undefined,
         show_all: showAllModels
       });
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqFetchSeq !== fetchModelsSeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       const allList = Array.isArray(res?.models)
         ? res.models
         : Array.isArray(res?.displayed_models)
@@ -2913,7 +2985,7 @@ export function mountWorkspacePage(container, ctx) {
         ? Number(res.recommended_count)
         : recList.length;
 
-      modelCatalogByProvider[activeProvider] = {
+      modelCatalogByProvider[targetProvider] = {
         all: allList,
         recommended: recList,
         totalCount,
@@ -2925,7 +2997,7 @@ export function mountWorkspacePage(container, ctx) {
         : res?.displayed_models || recList;
       draft.models_by_provider = {
         ...(draft.models_by_provider || {}),
-        [activeProvider]: list
+        [targetProvider]: list
       };
       const items = list.map((id) => ({ value: id, label: id }));
       const prevSelected = modelSelect.getValue();
@@ -2934,7 +3006,7 @@ export function mountWorkspacePage(container, ctx) {
       modelSelect.setValue(nextSelected, true);
       draft.selected_model_by_provider = {
         ...(draft.selected_model_by_provider || {}),
-        [activeProvider]: nextSelected
+        [targetProvider]: nextSelected
       };
       draft.model = nextSelected;
       if (modelStatsHint) {
@@ -2942,7 +3014,7 @@ export function mountWorkspacePage(container, ctx) {
       }
       updateModelFilterToggleUi();
       setAiBanner(
-        { tone: 'success', message: `Loaded ${list.length} model(s) from ${activeProvider}` },
+        { tone: 'success', message: `Loaded ${list.length} model(s) from ${targetProvider}` },
         { autoDismissMs: 3500 }
       );
       void persistSettingPatch({
@@ -2952,12 +3024,22 @@ export function mountWorkspacePage(container, ctx) {
       });
       renderFooter(store.getState());
     } catch (err) {
+      if (
+        disposed ||
+        reqProviderSeq !== providerSeq ||
+        reqFetchSeq !== fetchModelsSeq ||
+        activeProvider !== targetProvider
+      ) {
+        return;
+      }
       const msg = err?.detail || err?.message || 'Failed to fetch models';
       setAiBanner({ tone: 'danger', message: msg });
       showToast(msg, 'error');
     } finally {
-      fetchModelsBtn.classList.remove('is-spinning');
-      fetchModelsBtn.disabled = false;
+      if (!disposed && reqFetchSeq === fetchModelsSeq) {
+        fetchModelsBtn.classList.remove('is-spinning');
+        fetchModelsBtn.disabled = false;
+      }
     }
   });
 
@@ -3105,6 +3187,11 @@ export function mountWorkspacePage(container, ctx) {
   cleanupFns.push(unsubscribe);
 
   return () => {
+    disposed = true;
+    providerSeq += 1;
+    verifySeq += 1;
+    fetchModelsSeq += 1;
+    revealSeq += 1;
     cleanupFns.forEach((fn) => fn());
   };
 }

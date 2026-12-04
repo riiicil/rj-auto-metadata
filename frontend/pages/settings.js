@@ -49,6 +49,7 @@ export function mountSettingsPage(container, ctx) {
   const { store, api, autosave } = ctx;
   const cleanupFns = [];
 
+  let disposed = false;
   let pollTimer = null;
   let pendingToolId = null;
 
@@ -174,6 +175,9 @@ export function mountSettingsPage(container, ctx) {
   }
 
   function renderDepsTable(state) {
+    if (disposed) {
+      return;
+    }
     const tbody = container.querySelector('#setDepsTbody');
     const footerStatus = container.querySelector('#setFooterStatus');
     const footerBadge = container.querySelector('#setFooterBadge');
@@ -309,22 +313,28 @@ export function mountSettingsPage(container, ctx) {
       const st = String(entry?.state || entry?.status || '').trim().toLowerCase();
       return ACTIVE_DOWNLOAD_STATES.has(st);
     });
-    if (anyActive && !pollTimer) {
+    if (!disposed && anyActive && !pollTimer) {
       pollTimer = setInterval(() => {
         void pollDownloadProgress();
       }, 800);
-    } else if (!anyActive && pollTimer) {
+    } else if ((!anyActive || disposed) && pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
   }
 
   async function pollDownloadProgress() {
+    if (disposed) {
+      return;
+    }
     try {
       const [dlRes, depRes] = await Promise.all([
         api.getDownloadStatus().catch(() => null),
         api.getDependencies().catch(() => null)
       ]);
+      if (disposed) {
+        return;
+      }
       const patch = {};
       if (dlRes && typeof dlRes === 'object') {
         patch.downloadStatus = dlRes.downloads || dlRes;
@@ -341,6 +351,9 @@ export function mountSettingsPage(container, ctx) {
   }
 
   async function triggerDownload(toolId) {
+    if (disposed) {
+      return;
+    }
     const currentDlMap = store.getState().downloadStatus || {};
     const alreadyActive =
       Boolean(pendingToolId) ||
@@ -356,12 +369,22 @@ export function mountSettingsPage(container, ctx) {
     renderDepsTable(store.getState());
     try {
       await api.downloadTool(toolId, false);
-      showToast(`Started ${toolId} installation`, 'info');
+      if (!disposed) {
+        showToast(`Started ${toolId} installation`, 'info');
+      }
     } catch (err) {
-      showToast(err?.detail || err?.message || `Failed to start ${toolId} download`, 'error');
+      if (!disposed) {
+        showToast(err?.detail || err?.message || `Failed to start ${toolId} download`, 'error');
+      }
     } finally {
       pendingToolId = null;
+      if (disposed) {
+        return;
+      }
       await pollDownloadProgress();
+      if (disposed) {
+        return;
+      }
       renderDepsTable(store.getState());
     }
   }
@@ -400,13 +423,18 @@ export function mountSettingsPage(container, ctx) {
         api.getDependencies(),
         api.getDownloadStatus().catch(() => null)
       ]);
+      if (disposed) {
+        return;
+      }
       store.patch({
         dependencies: depRes?.dependencies || depRes?.tools || (depRes && typeof depRes === 'object' ? depRes : {}),
         downloadStatus: dlRes?.downloads || (dlRes && typeof dlRes === 'object' ? dlRes : {})
       });
       showToast('Dependency status refreshed', 'success');
     } catch (err) {
-      showToast(err?.detail || err?.message || 'Failed to inspect dependencies', 'error');
+      if (!disposed) {
+        showToast(err?.detail || err?.message || 'Failed to inspect dependencies', 'error');
+      }
     }
   });
 
@@ -414,11 +442,16 @@ export function mountSettingsPage(container, ctx) {
     try {
       await api.openLogsFolder();
     } catch (err) {
-      showToast(err?.detail || err?.message || 'Failed to open logs folder', 'error');
+      if (!disposed) {
+        showToast(err?.detail || err?.message || 'Failed to open logs folder', 'error');
+      }
     }
   });
 
   function renderAll(state) {
+    if (disposed) {
+      return;
+    }
     const settings = state.settings || {};
     maxEdgeStepper.setValue(settings.vision_max_edge_px ?? 1024);
     jpegQualityStepper.setValue(settings.vision_jpeg_quality ?? 82);
@@ -433,6 +466,7 @@ export function mountSettingsPage(container, ctx) {
   void pollDownloadProgress();
 
   return () => {
+    disposed = true;
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

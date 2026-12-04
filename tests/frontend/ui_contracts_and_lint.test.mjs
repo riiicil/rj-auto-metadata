@@ -439,3 +439,36 @@ test('Addendum 11 contracts: 6 canonical providers, Aivene/KoboiLLM URLs, donati
   assert.match(compCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(pagesCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
+
+test('Sub-Phase 6.4 contracts: bulk PNG EXIF gate, 5 Results sort keys, offline/safeStorage banner host, and dialog listener cleanup', () => {
+  const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
+  assert.match(indexHtml, /id="appSystemBanners"/);
+
+  const layoutCss = fs.readFileSync(path.join(frontendRoot, 'styles', 'layout.css'), 'utf-8');
+  assert.match(layoutCss, /\.app-system-banners\s*\{/);
+
+  const appSrc = fs.readFileSync(path.join(frontendRoot, 'app.js'), 'utf-8');
+  assert.equal(appSrc.includes('bridgeStatusPill'), false);
+  assert.equal(appSrc.includes('bridgeStatusText'), false);
+  assert.ok(appSrc.includes('bridgeOfflineBanner'));
+  assert.ok(appSrc.includes('safeStorageWarningBanner'));
+
+  const modalSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'item_detail_modal.js'), 'utf-8');
+  const csvOnlyMatch = modalSrc.match(/CSV_ONLY_EXIF_EXTENSIONS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(csvOnlyMatch, 'Expected CSV_ONLY_EXIF_EXTENSIONS set in item_detail_modal.js');
+  assert.equal(csvOnlyMatch[1].includes("'.png'"), false);
+  assert.ok(modalSrc.includes('hasPendingBulkEdits'));
+
+  const stateSrc = fs.readFileSync(path.join(frontendRoot, 'state.js'), 'utf-8');
+  const sortMatch = stateSrc.match(/VALID_RESULT_SORTS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+  assert.ok(sortMatch, 'Expected VALID_RESULT_SORTS in state.js');
+  for (const key of ['order', 'filename', 'title_len', 'kw_count', 'size']) {
+    assert.ok(sortMatch[1].includes(`'${key}'`), `VALID_RESULT_SORTS missing '${key}'`);
+  }
+  assert.ok(stateSrc.includes("Object.prototype.hasOwnProperty.call(evt, 'error_code')"));
+  assert.ok(stateSrc.includes("Object.prototype.hasOwnProperty.call(evt, 'error_message')"));
+
+  const dialogSrc = fs.readFileSync(path.join(frontendRoot, 'components', 'dialog_modal.js'), 'utf-8');
+  const removeMatches = dialogSrc.match(/modalRoot\.removeEventListener\('click',\s*onBackdropClick\)/g) || [];
+  assert.equal(removeMatches.length, 2);
+});
