@@ -15,7 +15,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
 | **Phase 6** | `task/packaging-release` | Pre-release hardening, cleanup & `v4.0.0` release readiness (`6.1`-`6.10`) | `[COMPLETE]` |
-| **Phase 7** | `task/hotfix-stability-data-safety` | `v4.0.1` immediate hotfix patch: crash recovery, data safety & confirmed user bugs (`7.1`-`7.6`) | `[IN_PROGRESS]` |
+| **Phase 7** | `task/hotfix-stability-data-safety` | `v4.0.1` immediate hotfix patch: crash recovery, data safety & confirmed user bugs (`7.1`-`7.6`) | `[COMPLETE]` |
 
 ---
 
@@ -352,7 +352,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 7: v4.0.1 Immediate Hotfix Patch (`task/hotfix-stability-data-safety`) `[IN_PROGRESS]`
+### Phase 7: v4.0.1 Immediate Hotfix Patch (`task/hotfix-stability-data-safety`) `[COMPLETE]`
 
 #### Sub-Phase 7.1 — `fix(queue): guard DecompressionBombError and run_job crash wedge` `[COMPLETE]`
 - [x] Catch `PIL.Image.DecompressionBombError` across all Pillow open paths in `backend/app/services/media_prep_service.py` (`prepare_image_for_vision`, `rasterize_svg_to_vision_jpg`, `rasterize_eps_ai_to_thumbnail_jpg`, `_extract_gif_frames_pillow_sync`) and `backend/app/services/thumbnail_service.py` (`seed_thumbnail_from_preview`, `get_or_create_thumbnail`), mapping to item-fatal `MediaPrepError(code="IMAGE_TOO_LARGE", is_item_fatal=True)` (propagated via `pipeline_service.py`) and HTTP `422` `ThumbnailError(code="IMAGE_TOO_LARGE", status_code=422)`.
@@ -379,5 +379,6 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Fix `AppStore.applyWsEvent('item_update')` (`frontend/state.js`) to match strictly by `evt.item_id` when present (falling back to `evt.filename` only when `evt.item_id` is absent) so multi-folder batches sharing filenames never corrupt sibling items.
 - [x] Guard Single and Bulk Metadata Editor modals (`frontend/components/item_detail_modal.js`, `frontend/styles/components.css`) against silent unsaved-edit loss: keep Single Edit open with `#modalUnsavedGuardHost` (`Retry & Close` / `Discard & Close`) if `flushAutosave()` rejects, prompt via in-modal `#bulkModalConfirmHost` before discarding dirty Bulk edits (`Escape`/backdrop/`Close`/`Cancel`, with second-`Escape` safely dismissing the confirm prompt), and warn before clearing unsaved `Chips` <-> `Raw CSV` keyword edits on tab switch; add frontend regression tests and pass `.\scripts\check.ps1` (`81` frontend `node --test`, `209` backend `pytest`, Electron `tsc`/build, Ruff clean) + inline docs updated & committed.
 
-#### Sub-Phase 7.6 — `chore(release): prepare v4.0.1 hotfix docs, changelog, and build` `[PLANNED]`
-- [ ] Bump version to `4.0.1`, sync manifests + `backend/uv.lock`, update `CHANGELOG.md` `[4.0.1]` and docs, pass `.\scripts\check.ps1`, `.\scripts\build.ps1 -Clean`, and `node scripts/cdp_smoke.mjs --mode dist`.
+#### Sub-Phase 7.6 — `chore(release): prepare v4.0.1 hotfix docs, changelog, and build` `[COMPLETE]`
+- [x] Bump canonical root `package.json` to `4.0.1`, synchronize `electron/package.json` (`4.0.1`) and `backend/pyproject.toml` (`4.0.1`) via `scripts/sync_version.py`, refresh `backend/uv.lock` (`4.0.1`) and `.venv` (`--extra dev --extra build --frozen`), update `README.md`, `CHANGELOG.md` `[4.0.1]`, and `tests/frontend/ui_contracts_and_lint.test.mjs`, and verify Sub-Phase `7.5` (`09ed4da`, `0` findings).
+- [x] Pass full `.\scripts\check.ps1` (`[VERSION_OK] 4.0.1`, Electron `tsc` + build, `81` frontend `node --test`, `209` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.1-x64.exe`, `releases/v4.0.1.zip` with 7 verified entries and `dist/win-unpacked/resources/{LICENSE,THIRD_PARTY_LICENSES.md}`), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.1 bridge=http://127.0.0.1:8765 routes=5 errors=0`); paused at Owner Checkpoint for test-drive and cutover approval.

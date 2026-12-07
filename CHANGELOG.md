@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 -
 
+## [4.0.1] - 2026-12-07
+
+### Changed
+- **Password-Style Masked API Key Input (`Workspace -> AI Engine`):** Kept `#wsApiKeysInput` directly editable while masked via visual `-webkit-text-security: disc` masking over real decrypted keys (blocking `copy`/`cut` while masked instead of rendering literal `\u2022` placeholder characters), eliminating key corruption and positional mis-deletion when editing without toggling Reveal.
+- **Release & Manifest Synchronization:** Bumped workspace (`package.json`), Electron (`electron/package.json`), FastAPI backend (`backend/pyproject.toml`), and locked dependency graph (`backend/uv.lock`) to `4.0.1`.
+
+### Fixed
+- **Queue Crash Wedge & Oversized Image Protection (`DecompressionBombError`):** Caught `PIL.Image.DecompressionBombError` across all Pillow image, SVG, EPS/AI, GIF, and thumbnail open paths (mapping to item-fatal `IMAGE_TOO_LARGE` without retries or tripping the batch circuit breaker, and HTTP `422` on thumbnails); wrapped `QueueService.run_job()` in an `except BaseException:` safety net with guarded output `stat()` checks, sibling worker / `asset_task` cancellation, terminal `FAILED`/`INTERRUPTED` DB persistence + `job_finished` emission, `runner_task` done-callback cleanup, and stale-DB `RUNNING`/`STOPPING` reconciliation in `stop_job()` so a bad or oversized file can never permanently wedge the queue in `409 JOB_ALREADY_RUNNING`.
+- **Manual Categories & `Inject Fixed Keywords` Preservation:** Honored explicitly chosen/persisted Adobe Stock and Shutterstock categories during CSV export even when `Auto-Category` (`auto_kategori`) is disabled (while preventing AI-hallucinated category persistence during batch generation); exempted user-configured `Inject Fixed Keywords` from AI trademark/general blocklists and the 2-word cap, prepending them ahead of sanitized AI keywords with verbatim EXIF embedding while retaining Vecteezy filetype keyword stripping on CSV export.
+- **Encrypted Key Leak Prevention & Secret Validation:** Blocked undecrypted `enc:v1:...` ciphertexts locally with `SAFE_STORAGE_UNAVAILABLE` (`503`) before any outbound `Authorization` / `x-goog-api-key` request; normalized string key-pool payloads before unmasking, matched provider keys case-insensitively, removed ambiguous bullet-index guesswork, and rejected `\u2022` bullet fragments with HTTP `400 API_KEY_INVALID`.
+- **On-Demand Ghostscript Download on Spaced Windows Paths (`msiexec /a` Exit `1639`):** Fixed `_resolve_7z_extractor()` on Windows to pass inner `TARGETDIR="..."` quoting (`shell=False`, validating against forbidden characters and drive roots) so fresh Ghostscript installations succeed under Windows usernames containing spaces, and added human-readable MSI `1639`/`1618`/`1603` exit-code diagnostics with truncated stderr output.
+- **Factory Reset SQLite WAL Safety:** Updated `POST /api/system/factory-reset` to run `PRAGMA wal_checkpoint(TRUNCATE)` before disposing the SQLite engine, unlink `metadata.sqlite3` strictly before `-wal`/`-shm` sidecars, and fail closed with HTTP `500 FACTORY_RESET_DB_FAILED` instead of silently returning `200` on database wipe errors.
+- **Logs History Retention, Duplicate-Filename Updates & Metadata Editor Guards:** Separated per-job hydrated log storage (`logsByJobId`) from the 500-entry live WebSocket ring buffer so switching to older jobs in `Logs` never evicts their logs; enforced strict `evt.item_id` matching in `AppStore.applyWsEvent('item_update')` so multi-folder batches sharing filenames never overwrite sibling assets; added non-destructive in-modal unsaved-edit guards keeping Single Edit open when autosave fails (`Retry & Close` / `Discard & Close`) and prompting before discarding dirty Bulk Edit changes or switching Bulk `Chips` <-> `Raw CSV` tabs with unsaved keyword edits.
+- **Developer Launch & Shipped Windows Shortcuts:** Updated `scripts/dev.ps1` and `electron/src/main.ts` so Electron owns OS `safeStorage` backend spawning in dev mode, honors loopback `-Port` / `RJ_BRIDGE_PORT` / `RJ_META_BRIDGE_URL`, and syncs `/health` `safe_storage_ok`; added `[InternetShortcut]` and explicit `URL=https://...` schemes to `SC.url` and `SUPPORT ME.url` bundled in `releases/v4.0.1.zip`.
+
 ## [4.0.0] - 2026-12-04
 
 ### Added
