@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import re
 import shutil
 import subprocess
 import threading
@@ -524,11 +526,24 @@ def test_ghostscript_exe_extracts_unelevated_with_system_or_msi_7zip(
 
     # 2. System 7z missing -> downloads verified 7z.msi, runs msiexec /a, then extracts Ghostscript
     monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: None)
-    msi_and_7z_cmds: list[list[str]] = []
+    msi_and_7z_cmds: list[str | list[str]] = []
 
-    def fake_run_msi_fallback(cmd, **_kwargs):
+    def fake_run_msi_fallback(cmd, **kwargs):
+        msi_and_7z_cmds.append(cmd if isinstance(cmd, str) else [str(c) for c in cmd])
+        assert not kwargs.get("shell")
+        if isinstance(cmd, str):
+            assert cmd.startswith('msiexec /a "')
+            assert '/qn TARGETDIR="' in cmd
+            assert '"TARGETDIR=' not in cmd
+            match = re.search(r'TARGETDIR="([^"]+)"', cmd)
+            assert match is not None
+            target_dir = Path(match.group(1))
+            seven_bin = target_dir / "Files" / "7-Zip" / "7z.exe"
+            seven_bin.parent.mkdir(parents=True, exist_ok=True)
+            seven_bin.write_bytes(b"unpacked-7z")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
         cmd_list = [str(c) for c in cmd]
-        msi_and_7z_cmds.append(cmd_list)
         if cmd_list[0] == "msiexec":
             target_arg = next(a for a in cmd_list if a.startswith("TARGETDIR="))
             target_dir = Path(target_arg.split("=", 1)[1])
@@ -545,8 +560,20 @@ def test_ghostscript_exe_extracts_unelevated_with_system_or_msi_7zip(
     monkeypatch.setattr(subprocess, "run", fake_run_msi_fallback)
     res_msi = dependency_service.download_tool("ghostscript", spec=spec, transport=transport)
     assert res_msi["status"] == "installed"
-    assert any(c[0] == "msiexec" and "/a" in c and "/qn" in c for c in msi_and_7z_cmds)
-    assert any(Path(c[0]).name.lower() == "7z.exe" and c[1] == "x" for c in msi_and_7z_cmds)
+    if os.name == "nt":
+        assert any(
+            isinstance(c, str) and c.startswith('msiexec /a "') and '/qn TARGETDIR="' in c
+            for c in msi_and_7z_cmds
+        )
+    else:
+        assert any(
+            isinstance(c, list) and c[0] == "msiexec" and "/a" in c and "/qn" in c
+            for c in msi_and_7z_cmds
+        )
+    assert any(
+        isinstance(c, list) and Path(c[0]).name.lower() == "7z.exe" and c[1] == "x"
+        for c in msi_and_7z_cmds
+    )
 
     # 3. Non-zero 7z exit code raises DownloadVerificationError cleanly
     monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: fake_7z)
@@ -655,3 +682,185 @@ def test_staging_install_failure_cleans_up_temp_staging_dir(
     tools_dir = tmp_path / "tools"
     leftovers = [p for p in tools_dir.iterdir() if p.name.startswith(".staging_install_")]
     assert leftovers == []
+
+
+def test_resolve_7z_extractor_quotes_windows_paths_with_spaces_and_validates_chars(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    spaced_tools_dir = tmp_path / "Users" / "John Doe" / "AppData Local" / "tools"
+    monkeypatch.setenv("RJ_TOOLS_DIR", str(spaced_tools_dir))
+
+    exe_payload = b"MZ-fake-ghostscript-installer"
+    exe_sha = hashlib.sha256(exe_payload).hexdigest()
+    msi_payload = b"MSI-fake-7zip-payload-spaced"
+    expected_msi_sha = hashlib.sha256(msi_payload).hexdigest()
+
+    monkeypatch.setattr(
+        dependency_service,
+        "_SEVEN_ZIP_MSI_SPEC",
+        dependency_service.ToolDownloadSpec(
+            tool="7zip",
+            url="https://www.7-zip.org/a/7z2409-x64.msi",
+            expected_sha256=expected_msi_sha,
+            archive_type="msi",
+            version="24.09",
+        ),
+    )
+    monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: None)
+    monkeypatch.setattr(dependency_service, "probe_tool_version", lambda _t, _p: "10.08.0")
+
+    def handle_request(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".msi"):
+            return httpx.Response(200, content=msi_payload, request=request)
+        return httpx.Response(200, content=exe_payload, request=request)
+
+    recorded_msi_calls: list[tuple[str | list[str], dict[str, object]]] = []
+
+    def fake_run(cmd, **kwargs):
+        if isinstance(cmd, str):
+            recorded_msi_calls.append((cmd, dict(kwargs)))
+            match = re.search(r'TARGETDIR="([^"]+)"', cmd)
+            assert match is not None
+            target_dir = Path(match.group(1))
+            seven_bin = target_dir / "Files" / "7-Zip" / "7z.exe"
+            seven_bin.parent.mkdir(parents=True, exist_ok=True)
+            seven_bin.write_bytes(b"unpacked-7z")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        cmd_list = [str(c) for c in cmd]
+        if cmd_list[0] == "msiexec":
+            recorded_msi_calls.append((cmd_list, dict(kwargs)))
+            target_arg = next(a for a in cmd_list if a.startswith("TARGETDIR="))
+            target_dir = Path(target_arg.split("=", 1)[1])
+            seven_bin = target_dir / "Files" / "7-Zip" / "7z.exe"
+            seven_bin.parent.mkdir(parents=True, exist_ok=True)
+            seven_bin.write_bytes(b"unpacked-7z")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        out_arg = next(a for a in cmd_list if a.startswith("-o"))
+        extract_root = Path(out_arg[2:])
+        (extract_root / "bin").mkdir(parents=True, exist_ok=True)
+        (extract_root / "bin" / "gswin64c.exe").write_bytes(b"gs-spaced")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    spec = dependency_service.ToolDownloadSpec(
+        tool="ghostscript",
+        url="https://downloads.example.com/gs10080w64.exe",
+        expected_sha256=exe_sha,
+        archive_type="exe",
+        version="10.08.0",
+    )
+    res = dependency_service.download_tool(
+        "ghostscript",
+        spec=spec,
+        transport=httpx.MockTransport(handle_request),
+    )
+    assert res["status"] == "installed"
+    assert (spaced_tools_dir / "ghostscript" / "bin" / "gswin64c.exe").is_file()
+    assert len(recorded_msi_calls) == 1
+
+    msi_cmd, msi_kwargs = recorded_msi_calls[0]
+    assert not msi_kwargs.get("shell")
+    if os.name == "nt":
+        assert isinstance(msi_cmd, str)
+        assert msi_cmd.startswith('msiexec /a "')
+        assert '/qn TARGETDIR="' in msi_cmd
+        assert '"TARGETDIR=' not in msi_cmd
+        assert "John Doe" in msi_cmd
+        target_match = re.search(r'TARGETDIR="([^"]+)"', msi_cmd)
+        assert target_match is not None
+        assert not target_match.group(1).endswith("\\")
+
+    # Direct Windows helper assertions (inner quoting, trailing backslash stripped, forbidden chars rejected)
+    win_cmd = dependency_service._build_msiexec_admin_command(
+        spaced_tools_dir / "work" / "7z.msi",
+        spaced_tools_dir / "work" / "7z",
+        is_windows=True,
+    )
+    assert isinstance(win_cmd, str)
+    assert '/qn TARGETDIR="' in win_cmd
+    assert '"TARGETDIR=' not in win_cmd
+    assert not win_cmd.endswith('\\"')
+
+    posix_cmd = dependency_service._build_msiexec_admin_command(
+        spaced_tools_dir / "work" / "7z.msi",
+        spaced_tools_dir / "work" / "7z",
+        is_windows=False,
+    )
+    assert isinstance(posix_cmd, list)
+    assert posix_cmd[0:2] == ["msiexec", "/a"]
+    assert posix_cmd[4].startswith("TARGETDIR=")
+
+    for bad_segment in ("bad%user", 'bad"quote', "bad\nline"):
+        with pytest.raises(
+            dependency_service.DownloadVerificationError,
+            match="Unsupported character",
+        ):
+            dependency_service._build_msiexec_admin_command(
+                Path(f"C:/Users/{bad_segment}/7z.msi"),
+                spaced_tools_dir / "7z",
+                is_windows=True,
+            )
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "expected_hint"),
+    [
+        (1639, "invalid command-line argument"),
+        (1618, "another Windows Installer operation is already in progress"),
+        (1603, "fatal Windows Installer extraction error"),
+        (1605, "exited with code 1605"),
+    ],
+)
+def test_resolve_7z_extractor_reports_msiexec_exit_codes_and_truncated_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    exit_code: int,
+    expected_hint: str,
+) -> None:
+    msi_payload = b"MSI-error-test"
+    expected_msi_sha = hashlib.sha256(msi_payload).hexdigest()
+    monkeypatch.setattr(
+        dependency_service,
+        "_SEVEN_ZIP_MSI_SPEC",
+        dependency_service.ToolDownloadSpec(
+            tool="7zip",
+            url="https://www.7-zip.org/a/7z2409-x64.msi",
+            expected_sha256=expected_msi_sha,
+            archive_type="msi",
+            version="24.09",
+        ),
+    )
+    monkeypatch.setattr(dependency_service, "_find_system_7z", lambda: None)
+
+    long_stderr = "MSI\x00 failure detail\n" + ("E" * 400)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda _cmd, **_kwargs: SimpleNamespace(
+            returncode=exit_code,
+            stdout="",
+            stderr=long_stderr,
+        ),
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=msi_payload, request=request)
+    )
+    work_dir = tmp_path / "John Doe" / "msi_err"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    with pytest.raises(dependency_service.DownloadVerificationError) as exc_info:
+        dependency_service._resolve_7z_extractor(work_dir, transport=transport)
+
+    msg = str(exc_info.value)
+    assert f"code {exit_code}" in msg
+    assert expected_hint in msg
+    assert "Diagnostics: MSI failure detail" in msg
+    assert "\x00" not in msg
+    assert "\n" not in msg
+    diag_part = msg.split("Diagnostics: ", 1)[1]
+    assert len(diag_part) <= dependency_service._MSIEXEC_MAX_DIAGNOSTIC_CHARS
+    assert diag_part.endswith("...")

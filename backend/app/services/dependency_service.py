@@ -526,6 +526,70 @@ def _find_system_7z() -> Path | None:
     return None
 
 
+_MSIEXEC_FORBIDDEN_CHARS: tuple[str, ...] = ('"', "%", "\r", "\n", "\x00")
+_MSIEXEC_MAX_DIAGNOSTIC_CHARS = 240
+_MSIEXEC_EXIT_CODE_HINTS: dict[int, str] = {
+    1639: "invalid command-line argument or unsupported path quoting",
+    1618: "another Windows Installer operation is already in progress; wait for it to finish and retry",
+    1603: "fatal Windows Installer extraction error; verify disk space, permissions, or antivirus exclusions",
+}
+
+
+def _build_msiexec_admin_command(
+    msi_path: Path,
+    target_dir: Path,
+    *,
+    is_windows: bool | None = None,
+) -> str | list[str]:
+    """Build a safe ``msiexec /a`` command with inner ``TARGETDIR="..."`` quoting on Windows."""
+    windows_mode = (os.name == "nt") if is_windows is None else bool(is_windows)
+    msi_str = os.path.normpath(str(msi_path.resolve())).rstrip("\\/")
+    target_str = os.path.normpath(str(target_dir.resolve())).rstrip("\\/")
+
+    if not msi_str or not target_str or re.fullmatch(r"[A-Za-z]:", target_str):
+        raise DownloadVerificationError(
+            "Invalid msiexec extraction path: empty or drive-root target directory is not allowed."
+        )
+    for label, raw_value in (("MSI path", msi_str), ("TARGETDIR", target_str)):
+        if any(ch in raw_value for ch in _MSIEXEC_FORBIDDEN_CHARS):
+            raise DownloadVerificationError(
+                f"Unsupported character in {label} for msiexec extraction; quotes, percent signs, and control characters are not allowed."
+            )
+
+    if windows_mode:
+        return f'msiexec /a "{msi_str}" /qn TARGETDIR="{target_str}"'
+    return ["msiexec", "/a", msi_str, "/qn", f"TARGETDIR={target_str}"]
+
+
+def _truncate_diagnostic_output(
+    text: str | None,
+    max_chars: int = _MSIEXEC_MAX_DIAGNOSTIC_CHARS,
+) -> str:
+    cleaned = re.sub(r"\s+", " ", (text or "").replace("\x00", "")).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > max_chars:
+        return f"{cleaned[: max_chars - 3].rstrip()}..."
+    return cleaned
+
+
+def _format_msiexec_failure(
+    returncode: int,
+    stderr: str | None = None,
+    stdout: str | None = None,
+) -> str:
+    hint = _MSIEXEC_EXIT_CODE_HINTS.get(returncode)
+    base = (
+        f"msiexec exited with code {returncode} ({hint}) while unpacking 7-Zip helper."
+        if hint
+        else f"msiexec exited with code {returncode} while unpacking 7-Zip helper."
+    )
+    detail = _truncate_diagnostic_output(stderr) or _truncate_diagnostic_output(stdout)
+    if detail:
+        return f"{base} Diagnostics: {detail}"
+    return base
+
+
 def _resolve_7z_extractor(
     work_dir: Path,
     *,
@@ -550,19 +614,19 @@ def _resolve_7z_extractor(
 
     extract_7z_dir = work_dir / "7z"
     extract_7z_dir.mkdir(parents=True, exist_ok=True)
+    msi_cmd = _build_msiexec_admin_command(msi_path, extract_7z_dir)
     kwargs: dict[str, Any] = {
         "capture_output": True,
         "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
         "timeout": 90,
         "check": False,
     }
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.run(
-            ["msiexec", "/a", str(msi_path), "/qn", f"TARGETDIR={extract_7z_dir}"],
-            **kwargs,
-        )
+        proc = subprocess.run(msi_cmd, **kwargs)
     except (OSError, subprocess.SubprocessError) as exc:
         raise DownloadVerificationError(
             f"Failed to unpack 7-Zip helper for Ghostscript extraction: {exc}"
@@ -570,7 +634,7 @@ def _resolve_7z_extractor(
 
     if proc.returncode != 0:
         raise DownloadVerificationError(
-            f"msiexec exited with code {proc.returncode} while unpacking 7-Zip helper."
+            _format_msiexec_failure(proc.returncode, proc.stderr, proc.stdout)
         )
 
     candidates = [

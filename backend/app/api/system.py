@@ -116,6 +116,72 @@ def trigger_tool_download(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _wipe_sqlite_database(db_path: Path) -> None:
+    """Checkpoint WAL, dispose engine, unlink main DB before sidecars, and fail closed on errors."""
+    if db_path.exists():
+        try:
+            engine = get_engine()
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        except SQLAlchemyError as exc:
+            emit_system_log(
+                f"Factory reset WAL checkpoint warning before DB wipe: {exc}",
+                level="WARNING",
+            )
+
+    reset_engine()
+
+    if db_path.exists():
+        with contextlib.suppress(OSError):
+            db_path.unlink(missing_ok=True)
+
+    db_unlinked = not db_path.exists()
+
+    if db_unlinked:
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists():
+                try:
+                    sidecar.unlink(missing_ok=True)
+                except OSError as exc:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=(
+                            "Factory reset removed the main SQLite database but could not remove "
+                            f"sidecar file '{sidecar.name}': {exc}"
+                        ),
+                        headers={"X-Error-Code": "FACTORY_RESET_DB_FAILED"},
+                    ) from exc
+        return
+
+    try:
+        engine = get_engine()
+        with engine.begin() as conn:
+            existing_tables = {
+                str(row[0])
+                for row in conn.exec_driver_sql(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            for tbl in ("job_logs", "job_items", "jobs", "settings"):
+                if tbl in existing_tables:
+                    conn.exec_driver_sql(f"DELETE FROM {tbl}")
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.exec_driver_sql("VACUUM")
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Factory reset could not wipe the SQLite database because it is locked "
+                f"or unavailable: {exc}"
+            ),
+            headers={"X-Error-Code": "FACTORY_RESET_DB_FAILED"},
+        ) from exc
+    finally:
+        reset_engine()
+
+
 @router.post("/factory-reset", response_model=FactoryResetResponse)
 def factory_reset_endpoint() -> FactoryResetResponse:
     """Wipe persisted SQLite job/settings rows and AppData caches/temp/logs/tools cleanly."""
@@ -153,31 +219,7 @@ def factory_reset_endpoint() -> FactoryResetResponse:
     reset_safe_storage_runtime_state()
     _close_logging_file_handlers()
 
-    reset_engine()
-    db_path = active.db_path
-    db_unlinked = False
-    for suffix in ("-wal", "-shm", ""):
-        target = Path(f"{db_path}{suffix}") if suffix else db_path
-        try:
-            if target.exists():
-                target.unlink(missing_ok=True)
-            if not suffix and not target.exists():
-                db_unlinked = True
-        except OSError:
-            pass
-
-    if not db_unlinked and db_path.exists():
-        engine = get_engine()
-        with engine.begin() as conn:
-            for tbl in ("job_logs", "job_items", "jobs", "settings"):
-                with contextlib.suppress(SQLAlchemyError):
-                    conn.exec_driver_sql(f"DELETE FROM {tbl}")
-        with (
-            engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn,
-            contextlib.suppress(SQLAlchemyError),
-        ):
-            conn.exec_driver_sql("VACUUM")
-        reset_engine()
+    _wipe_sqlite_database(active.db_path)
 
     wiped_dirs: list[str] = []
     for target_dir in (active.cache_dir, active.temp_dir, active.logs_dir, active.tools_dir):
