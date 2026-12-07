@@ -25,6 +25,7 @@ from app.core.ai_prompt import (
 from app.core.errors import AiClientError, is_fatal_ai_error, is_item_fatal_ai_error
 from app.core.provider_presets import get_provider_preset, normalize_legacy_provider
 from app.core.sanitizer import MalformedJsonError, sanitize_filename, sanitize_metadata
+from app.core.security import is_encrypted_secret_token
 from app.db.models import ItemStatus
 from app.services.category_service import resolve_categories
 from app.services.csv_service import SUPPORTED_PLATFORMS
@@ -181,20 +182,39 @@ def _resolve_provider_keys(merged: dict[str, Any], provider: str) -> tuple[str, 
     keys_map = merged.get("api_keys_by_provider")
     if not isinstance(keys_map, dict):
         return ()
-    candidates: list[str] = [provider]
+    candidates: list[str] = [provider.strip()]
     try:
         preset = get_provider_preset(provider)
         candidates.extend([preset.name, preset.id])
     except AiClientError:
         candidates.append(provider.strip().lower())
 
+    resolved_pool: list[str] = []
     for key_name in candidates:
+        if not key_name:
+            continue
         raw_pool = keys_map.get(key_name)
         if raw_pool:
             parsed = parse_api_keys(raw_pool)
             if parsed:
-                return tuple(parsed)
-    return ()
+                resolved_pool = parsed
+                break
+    if not resolved_pool:
+        lower_cands = {c.casefold() for c in candidates if c}
+        for key_name, raw_pool in keys_map.items():
+            if str(key_name or "").strip().casefold() in lower_cands and raw_pool:
+                parsed = parse_api_keys(raw_pool)
+                if parsed:
+                    resolved_pool = parsed
+                    break
+
+    if any(is_encrypted_secret_token(key) for key in resolved_pool):
+        raise AiClientError(
+            "OS safeStorage encryption is unavailable; stored API keys could not be decrypted. Restart the app or re-enter your API keys in Workspace -> AI Engine.",
+            code="SAFE_STORAGE_UNAVAILABLE",
+            status=503,
+        )
+    return tuple(resolved_pool)
 
 
 def _resolve_provider_model(merged: dict[str, Any], provider: str) -> str:

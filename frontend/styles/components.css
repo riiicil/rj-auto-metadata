@@ -429,6 +429,10 @@
     line-height: 1.45;
   }
 
+  .textarea-control.is-keys-masked {
+    -webkit-text-security: disc;
+  }
+
   .input-control:focus,
   .textarea-control:focus {
     border-color: var(--accent-primary);

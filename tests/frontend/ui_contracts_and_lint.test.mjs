@@ -675,3 +675,25 @@ test('Sub-Phase 6.10 contracts: v4.0.0 manifests, uv.lock, README, CHANGELOG, an
   assert.ok(buildPs1.includes("'SC.url'"), 'scripts/build.ps1 must package SC.url');
   assert.ok(buildPs1.includes("'SUPPORT ME.url'"), 'scripts/build.ps1 must package SUPPORT ME.url');
 });
+
+test('Sub-Phase 7.3 contracts: dev.ps1 Electron safeStorage ownership, quoted backendEntry, and password-style masked CSS', () => {
+  const devPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'dev.ps1'), 'utf-8');
+  assert.ok(
+    devPs1.includes('if ($SmokeTest)') && devPs1.includes('@("`"$backendEntry`"")'),
+    'scripts/dev.ps1 must quote $backendEntry and spawn backend/run.py directly only under -SmokeTest'
+  );
+  assert.ok(
+    devPs1.includes('$env:RJ_BRIDGE_PORT = "$Port"') &&
+      devPs1.includes('$env:RJ_META_BRIDGE_URL = "http://127.0.0.1:$Port"'),
+    'scripts/dev.ps1 must always propagate -Port to RJ_BRIDGE_PORT and RJ_META_BRIDGE_URL'
+  );
+  const compCss = fs.readFileSync(
+    path.join(repoRoot, 'frontend', 'styles', 'components.css'),
+    'utf-8'
+  );
+  assert.match(
+    compCss,
+    /\.textarea-control\.is-keys-masked\s*\{[^}]*-webkit-text-security:\s*disc/s,
+    'components.css must define .textarea-control.is-keys-masked with -webkit-text-security: disc'
+  );
+});

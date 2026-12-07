@@ -11,11 +11,40 @@ from app.core.ai_client import (
     parse_api_keys,
     verify_provider_api_keys,
 )
+from app.core.errors import AiClientError
 from app.core.provider_presets import (
     PROVIDER_PRESETS,
     get_provider_preset,
 )
-from app.core.security import unmask_preserved_secrets
+from app.core.security import (
+    MaskedSecretInputError,
+    is_encrypted_secret_token,
+    unmask_preserved_secrets,
+)
+
+
+def _lookup_provider_key_pool(keys_map: Any, provider: str, preset_name: str, preset_id: str) -> Any:
+    if not isinstance(keys_map, dict):
+        return []
+    candidates = [provider.strip(), preset_name, preset_id]
+    for cand in candidates:
+        if cand and cand in keys_map and keys_map[cand]:
+            return keys_map[cand]
+    lower_cands = {c.casefold() for c in candidates if c}
+    for key, val in keys_map.items():
+        if str(key or "").strip().casefold() in lower_cands and val:
+            return val
+    return []
+
+
+def _assert_no_encrypted_tokens(keys: list[str]) -> list[str]:
+    if any(is_encrypted_secret_token(key) for key in keys):
+        raise AiClientError(
+            "OS safeStorage encryption is unavailable; stored API keys could not be decrypted. Restart the app or re-enter your API keys in Workspace -> AI Engine.",
+            code="SAFE_STORAGE_UNAVAILABLE",
+            status=503,
+        )
+    return keys
 
 
 def list_providers_with_status(settings: dict[str, Any]) -> list[dict[str, Any]]:
@@ -54,25 +83,28 @@ def resolve_effective_keys(
     """Resolve plaintext keys from request payload, unmasking placeholders against stored keys."""
     preset = get_provider_preset(provider)
     keys_map = stored_settings.get("api_keys_by_provider") or {}
-    existing = parse_api_keys(keys_map.get(preset.name) or keys_map.get(preset.id) or [])
+    existing = parse_api_keys(_lookup_provider_key_pool(keys_map, provider, preset.name, preset.id))
 
     if incoming_keys is None:
-        return existing
+        return _assert_no_encrypted_tokens(existing)
 
-    if isinstance(incoming_keys, str):
-        parsed_in = parse_api_keys(incoming_keys)
-        if not parsed_in:
-            return existing
-        resolved = unmask_preserved_secrets(parsed_in, existing)
-        return parse_api_keys(resolved)
+    try:
+        if isinstance(incoming_keys, str):
+            parsed_in = parse_api_keys(incoming_keys)
+            if not parsed_in:
+                return _assert_no_encrypted_tokens(existing)
+            resolved = unmask_preserved_secrets(parsed_in, existing)
+            return _assert_no_encrypted_tokens(parse_api_keys(resolved))
 
-    if isinstance(incoming_keys, list):
-        if not incoming_keys:
-            return existing
-        resolved = unmask_preserved_secrets(incoming_keys, existing)
-        return parse_api_keys(resolved)
+        if isinstance(incoming_keys, list):
+            if not incoming_keys:
+                return _assert_no_encrypted_tokens(existing)
+            resolved = unmask_preserved_secrets(incoming_keys, existing)
+            return _assert_no_encrypted_tokens(parse_api_keys(resolved))
+    except MaskedSecretInputError as exc:
+        raise AiClientError(str(exc), code="API_KEY_INVALID", status=400) from exc
 
-    return existing
+    return _assert_no_encrypted_tokens(existing)
 
 
 def _resolve_custom_base_url(

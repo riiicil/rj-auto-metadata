@@ -25,7 +25,12 @@ from app.core.ai_prompt import sync_custom_bounds_override
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_system_log
 from app.core.provider_presets import resolve_provider_base_url
-from app.core.security import mask_settings_secrets, redact_secrets, validate_ai_base_url
+from app.core.security import (
+    is_encrypted_secret_token,
+    mask_settings_secrets,
+    redact_secrets,
+    validate_ai_base_url,
+)
 from app.db.database import get_engine
 from app.db.models import (
     ItemStatus,
@@ -908,6 +913,13 @@ class QueueService:
                 False,
                 "MODEL_SELECTION_REQUIRED",
                 "Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
+            )
+
+        if any(is_encrypted_secret_token(k) for k in config.api_keys):
+            return (
+                False,
+                "SAFE_STORAGE_UNAVAILABLE",
+                "OS safeStorage encryption is unavailable; stored API keys could not be decrypted. Restart the app or re-enter your API keys in Workspace -> AI Engine.",
             )
 
         if not config.api_keys and not is_allowed_local_llm_url(resolved_base):

@@ -12,6 +12,7 @@ JOB_FATAL_AI_ERROR_CODES: frozenset[str] = frozenset(
         "PROVIDER_NOT_CONFIGURED",
         "CUSTOM_BASE_URL_REQUIRED",
         "SSRF_BLOCKED",
+        "SAFE_STORAGE_UNAVAILABLE",
     }
 )
 

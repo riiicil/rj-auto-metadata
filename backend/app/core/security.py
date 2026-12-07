@@ -30,6 +30,7 @@ _ENC_V1_PREFIX = "enc:v1:"
 LOCAL_LLM_ALLOWED_PORTS = frozenset({11434, 1234})
 
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+BULLET_MASK_CHAR = "\u2022"
 _BULLET_MASK_RE = re.compile(r"^\u2022{4,}$")
 _SECRET_FIELD_KEYS = frozenset({"api_key", "api_keys", "api_keys_by_provider"})
 SECRET_FIELD_KEYS = _SECRET_FIELD_KEYS
@@ -45,6 +46,62 @@ _active_decrypt_failure_counter: contextvars.ContextVar[list[int] | None] = cont
 
 class SafeStorageUnavailableError(RuntimeError):
     """Raised when OS safeStorage encryption is unavailable and plaintext fallback is disabled."""
+
+
+class MaskedSecretInputError(ValueError):
+    """Raised when an incoming API key payload contains Unicode bullet mask characters."""
+
+
+def is_encrypted_secret_token(value: Any) -> bool:
+    """Return True when ``value`` is an undecrypted ``enc:v1:...`` ciphertext blob."""
+    return isinstance(value, str) and value.strip().startswith(_ENC_V1_PREFIX)
+
+
+def contains_bullet_mask_char(value: Any) -> bool:
+    """Return True when ``value`` contains the Unicode bullet mask character (``\\u2022``)."""
+    return isinstance(value, str) and BULLET_MASK_CHAR in value
+
+
+def assert_no_bullet_mask_secrets(value: Any) -> None:
+    """Reject any incoming secret string, list, or provider dict containing ``\\u2022`` fragments."""
+    if isinstance(value, str):
+        if BULLET_MASK_CHAR in value:
+            raise MaskedSecretInputError(
+                "API key input cannot contain bullet mask characters. Re-enter or paste valid API keys."
+            )
+        return
+    if isinstance(value, list):
+        for item in value:
+            assert_no_bullet_mask_secrets(item)
+        return
+    if isinstance(value, dict):
+        for entry in value.values():
+            assert_no_bullet_mask_secrets(entry)
+
+
+def normalize_provider_key_map(value: Any) -> Any:
+    """Normalize newline/comma string key pools inside a provider->keys dict into ``list[str]``."""
+    if not isinstance(value, dict):
+        return value
+    normalized: dict[str, Any] = {}
+    for prov, raw_pool in value.items():
+        if isinstance(raw_pool, str):
+            normalized[prov] = [
+                tok.strip() for tok in re.split(r"[\r\n,]+", raw_pool) if tok.strip()
+            ]
+        elif isinstance(raw_pool, list):
+            items: list[Any] = []
+            for entry in raw_pool:
+                if isinstance(entry, str):
+                    items.extend(
+                        tok.strip() for tok in re.split(r"[\r\n,]+", entry) if tok.strip()
+                    )
+                else:
+                    items.append(entry)
+            normalized[prov] = items
+        else:
+            normalized[prov] = raw_pool
+    return normalized
 
 
 def is_safe_storage_configured() -> bool:
@@ -439,71 +496,129 @@ def is_bullet_mask_placeholder(value: str) -> bool:
     return bool(_BULLET_MASK_RE.match(str(value or "").strip()))
 
 
+def _split_secret_pool_tokens(raw: str) -> list[str]:
+    return [tok.strip() for tok in re.split(r"[\r\n,]+", raw) if tok.strip()]
+
+
+def _unmask_secret_list(new_items: list[Any], existing_items: list[Any]) -> list[Any]:
+    old_items = [str(item) for item in existing_items if isinstance(item, str) and item.strip()]
+    old_masks = [mask_secret_value(old) for old in old_items]
+    used_old_indices: set[int] = set()
+
+    resolved_list: list[Any] = []
+    for idx, item in enumerate(new_items):
+        if not isinstance(item, str):
+            resolved_list.append(item)
+            continue
+        stripped = item.strip()
+        if not stripped:
+            continue
+        if BULLET_MASK_CHAR in stripped:
+            raise MaskedSecretInputError(
+                "API key input cannot contain bullet mask characters. Re-enter or paste valid API keys."
+            )
+
+        if idx < len(old_items) and idx not in used_old_indices and stripped == old_masks[idx]:
+            used_old_indices.add(idx)
+            resolved_list.append(old_items[idx])
+            continue
+
+        if stripped != "****":
+            match_idx = next(
+                (
+                    j
+                    for j, masked in enumerate(old_masks)
+                    if j not in used_old_indices and masked == stripped
+                ),
+                None,
+            )
+            if match_idx is not None:
+                used_old_indices.add(match_idx)
+                resolved_list.append(old_items[match_idx])
+                continue
+        else:
+            unused_star_indices = [
+                j
+                for j, masked in enumerate(old_masks)
+                if j not in used_old_indices and masked == "****"
+            ]
+            if len(unused_star_indices) == 1:
+                only_idx = unused_star_indices[0]
+                used_old_indices.add(only_idx)
+                resolved_list.append(old_items[only_idx])
+                continue
+
+        resolved_list.append(stripped)
+    return resolved_list
+
+
 def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
-    """Preserve stored secrets when a caller saves back unchanged masked placeholders."""
+    """Preserve stored secrets when a caller saves back unchanged masked previews.
+
+    Rejects any incoming value containing Unicode bullet mask characters (``\\u2022``)
+    so partial or ambiguous bullet placeholders can never corrupt or mis-delete real keys.
+    """
+    assert_no_bullet_mask_secrets(new_val)
+
     if isinstance(new_val, dict) and isinstance(existing_val, dict):
+        existing_by_lower: dict[str, Any] = {}
+        for existing_key, existing_entry in existing_val.items():
+            norm_key = str(existing_key or "").strip().casefold()
+            if norm_key and norm_key not in existing_by_lower:
+                existing_by_lower[norm_key] = existing_entry
+
         result: dict[str, Any] = {}
         for k, v in new_val.items():
             if k in existing_val:
                 result[k] = unmask_preserved_secrets(v, existing_val[k])
             else:
-                result[k] = v
+                norm_k = str(k or "").strip().casefold()
+                if norm_k in existing_by_lower:
+                    result[k] = unmask_preserved_secrets(v, existing_by_lower[norm_k])
+                else:
+                    result[k] = v
         return result
 
     if isinstance(new_val, list) and isinstance(existing_val, list):
-        old_items = [str(item) for item in existing_val if isinstance(item, str) and item.strip()]
-        masked_map = {
-            mask_secret_value(old): old
-            for old in old_items
-            if mask_secret_value(old) != "****"
-        }
-        resolved_list: list[Any] = []
-        for idx, item in enumerate(new_val):
-            if not isinstance(item, str):
-                resolved_list.append(item)
-                continue
-            stripped = item.strip()
-            if not stripped:
-                continue
-            if is_bullet_mask_placeholder(stripped):
-                if idx < len(old_items):
-                    resolved_list.append(old_items[idx])
-                continue
-            if idx < len(old_items) and stripped == mask_secret_value(old_items[idx]):
-                resolved_list.append(old_items[idx])
-            elif stripped in masked_map:
-                resolved_list.append(masked_map[stripped])
-            else:
-                resolved_list.append(stripped)
-        return resolved_list
+        return _unmask_secret_list(new_val, existing_val)
+
+    if isinstance(new_val, str) and isinstance(existing_val, list):
+        return _unmask_secret_list(_split_secret_pool_tokens(new_val), existing_val)
+
+    if isinstance(new_val, list) and isinstance(existing_val, str):
+        return _unmask_secret_list(new_val, _split_secret_pool_tokens(existing_val))
 
     if isinstance(new_val, str) and isinstance(existing_val, str):
         if "\n" in new_val or "," in new_val or "\n" in existing_val or "," in existing_val:
-            old_tokens: list[str] = [
-                tok.strip()
-                for tok in re.split(r"[\r\n,]+", existing_val)
-                if tok.strip()
-            ]
-            masked_to_raw = {
-                mask_secret_value(old): old
-                for old in old_tokens
-                if mask_secret_value(old) != "****"
-            }
+            old_tokens = _split_secret_pool_tokens(existing_val)
+            old_masks = [mask_secret_value(old) for old in old_tokens]
+            used_old_indices: set[int] = set()
             token_idx = 0
 
             def _resolve_token(stripped_tok: str) -> str:
                 nonlocal token_idx
                 if not stripped_tok:
                     return ""
-                if is_bullet_mask_placeholder(stripped_tok):
-                    resolved = old_tokens[token_idx] if token_idx < len(old_tokens) else ""
-                    token_idx += 1
-                    return resolved
                 resolved = stripped_tok
-                if token_idx < len(old_tokens) and stripped_tok == mask_secret_value(old_tokens[token_idx]):
+                if (
+                    token_idx < len(old_tokens)
+                    and token_idx not in used_old_indices
+                    and stripped_tok == old_masks[token_idx]
+                ):
+                    used_old_indices.add(token_idx)
                     resolved = old_tokens[token_idx]
-                elif stripped_tok in masked_to_raw:
-                    resolved = masked_to_raw[stripped_tok]
+                elif stripped_tok != "****":
+                    match_idx = next(
+                        (
+                            j
+                            for j, masked in enumerate(old_masks)
+                            if j not in used_old_indices and masked == stripped_tok
+                        ),
+                        None,
+                    )
+                    if match_idx is not None:
+                        used_old_indices.add(match_idx)
+                        resolved = old_tokens[match_idx]
                 token_idx += 1
                 return resolved
 
@@ -527,8 +642,6 @@ def unmask_preserved_secrets(new_val: Any, existing_val: Any) -> Any:
                         merged_lines.append(resolved_line)
             return "\n".join(merged_lines)
 
-        if is_bullet_mask_placeholder(new_val):
-            return existing_val
         if new_val.strip() and new_val.strip() == mask_secret_value(existing_val):
             return existing_val
         return new_val

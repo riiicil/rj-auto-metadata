@@ -27,6 +27,7 @@ from app.core.security import (
     LOCAL_LLM_ALLOWED_PORTS,
     assert_safe_redirect_async,
     is_blocked_hostname,
+    is_encrypted_secret_token,
     mask_secret_value,
     validate_ai_base_url,
     validate_ai_base_url_async,
@@ -347,6 +348,12 @@ def build_provider_headers(
     is_openrouter = not is_custom and (pname == "openrouter" or "openrouter.ai" in lower_base)
 
     if active_key:
+        if is_encrypted_secret_token(active_key):
+            raise AiClientError(
+                "OS safeStorage encryption is unavailable; stored API keys could not be decrypted. Restart the app or re-enter your API keys in Workspace -> AI Engine.",
+                code="SAFE_STORAGE_UNAVAILABLE",
+                status=503,
+            )
         if not active_key.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in active_key):
             raise AiClientError(
                 "API key contains invalid or non-ASCII characters. Open AI Engine Inspector, reveal your keys, and re-enter a valid API key.",

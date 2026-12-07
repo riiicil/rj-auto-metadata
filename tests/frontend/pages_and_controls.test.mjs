@@ -289,13 +289,17 @@ test('mountWorkspacePage supports multi-source staging, List/Grid thumbnails, AI
     assert.equal(doc.getElementById('wsPreviewShowGalleryBtn').disabled, true);
     doc.getElementById('wsPreviewCloseBtn').click();
 
-    // Custom -> Gemini -> Custom retains URL & keys (rendered as full-length hidden bullets matching 'key-custom-1' length 12) and triggers debounced autosave
+    // Custom -> Gemini -> Custom retains URL & keys (backed by real key visually masked via webkitTextSecurity) and triggers debounced autosave
     const geminiOpt = doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]');
     geminiOpt.click();
     assert.equal(doc.getElementById('wsCustomUrlInput').disabled, true);
     doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
     assert.equal(doc.getElementById('wsCustomUrlInput').value, 'http://127.0.0.1:11434/v1');
-    assert.equal(doc.getElementById('wsApiKeysInput').value, '\u2022'.repeat('key-custom-1'.length));
+    const customKeysEl = doc.getElementById('wsApiKeysInput');
+    assert.equal(customKeysEl.value, 'key-custom-1');
+    assert.equal(customKeysEl.readOnly, false);
+    assert.equal(customKeysEl.style.webkitTextSecurity, 'disc');
+    assert.equal(customKeysEl.classList.contains('is-keys-masked'), true);
 
     await ctx.autosave.flush();
     assert.ok(ctx.savedPatches.length >= 1);
@@ -1552,22 +1556,28 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     assert.equal(keysInput.getAttribute('spellcheck'), 'false');
     assert.equal(keysInput.getAttribute('autocomplete'), 'off');
     assert.equal(keysInput.getAttribute('autocapitalize'), 'off');
-    assert.equal(keysInput.value, `${'\u2022'.repeat(36)}\n${'\u2022'.repeat(36)}\n${'\u2022'.repeat(36)}`);
+    assert.equal(keysInput.readOnly, false);
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
 
-    // 3. True API key reveal on Eye toggle + full-length re-mask on hide and provider switch
-    doc.getElementById('wsToggleKeysMaskBtn').click();
+    // Wait for async password-style real-key hydration while visually masked (zero literal bullet chars)
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(revealCalls, ['Gemini']);
     assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+
+    // 3. Eye toggle reveals/hides visually via webkitTextSecurity without substituting literal bullets
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
     assert.equal(keysInput.style.webkitTextSecurity, 'none');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), false);
 
     doc.getElementById('wsToggleKeysMaskBtn').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(
-      keysInput.value,
-      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealInvalid2222'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
-    );
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
     assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
 
     doc.getElementById('wsToggleKeysMaskBtn').click();
     await new Promise((r) => setTimeout(r, 20));
@@ -1575,13 +1585,11 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(keysInput.style.webkitTextSecurity, 'disc');
-    assert.equal(keysInput.value, '\u2022'.repeat(36));
+    assert.equal(keysInput.value, 'sk-custom-secret-9999');
     doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]').click();
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal(
-      keysInput.value,
-      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealInvalid2222'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
-    );
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
 
     // 4. Compact Verify summary bar + invalid-first Details + Remove Invalid + dismiss
     doc.getElementById('wsVerifyKeysBtn').click();
@@ -1600,10 +1608,8 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.getElementById('wsRemoveInvalidKeysBtn').click();
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
-    assert.equal(
-      keysInput.value,
-      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
-    );
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealGamma3333');
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
     assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('2 valid'));
     assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('0 invalid'));
     doc.getElementById('wsDismissVerifyBtn').click();
@@ -4378,10 +4384,12 @@ test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synce
     const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
     const keysInput = doc.getElementById('wsApiKeysInput');
     assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
-    assert.equal(keysInput.value, `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(42)}`);
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
+    assert.equal(keysInput.value, 'av-a...1111\nav-b...2222');
 
-    // Append a 3rd newly pasted key while hidden -> untouched lines map 1:1 back to canonical placeholders without deduplicating
-    keysInput.value = `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(42)}\nav-new-pasted-key-333333333333`;
+    // Append a 3rd newly pasted key while hidden -> preserves canonical placeholders without literal bullet mapping
+    keysInput.value = 'av-a...1111\nav-b...2222\nav-new-pasted-key-333333333333';
     keysInput.dispatchEvent({ type: 'input', bubbles: true });
     await ctx.autosave.flush();
     const lastSavedKeys = ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene;
@@ -4586,19 +4594,19 @@ test('Workspace avoids re-mounting banners/notices during autosave cycles, never
     assert.equal(doc.getElementById('wsCsvZeroPlatformHint'), initialZeroHint);
     assert.equal(doc.querySelector('#wsPreflightBannerHost .banner'), initialFatalBanner);
 
-    // Corrupted/orphan bullet lines typed while hidden must NEVER leak into fetchProviderModels or saved settings
+    // Corrupted/orphan bullet lines typed while hidden must NEVER overwrite saved keys or leak into fetchProviderModels
     const keysInput = doc.getElementById('wsApiKeysInput');
     keysInput.value = `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(18)}`;
     keysInput.dispatchEvent({ type: 'input', bubbles: true });
     await ctx.autosave.flush();
-    const lastSavedKeys = ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Custom || [];
-    assert.equal(lastSavedKeys.some((k) => k.includes('\u2022')), false);
-    assert.deepEqual(lastSavedKeys, ['sk-a...1111']);
+    assert.equal(ctx.savedPatches.length, 0);
+    assert.ok(doc.getElementById('wsAiBannerHost').textContent.includes('bullet mask characters'));
 
     doc.getElementById('wsFetchModelsBtn').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(Array.isArray(fetchedKeysPayload));
     assert.equal(fetchedKeysPayload.some((k) => k.includes('\u2022')), false);
+    assert.deepEqual(fetchedKeysPayload, ['sk-a...1111']);
     unmountWs();
 
     // Results #resVideoCsvNote uses alertTriangle SVG matching Inspector amber warnings
@@ -5844,6 +5852,108 @@ test('Workspace consolidates multiple missing external tool warnings into one cl
     ctx.store.patchWorkspace({ inspection: { errors: [], warnings: [] } });
     assert.equal(host.hidden, true);
     assert.equal(host.innerHTML, '');
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 7.3: Workspace #wsApiKeysInput stays password-style editable while masked without bullet corruption or clipboard copy', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom, {
+      api: {
+        async revealProviderKeys(provider) {
+          if (provider === 'Aivene') {
+            return {
+              provider,
+              api_keys: ['av-alpha-key-111111111111', 'av-bravo-key-222222222222'],
+              count: 2
+            };
+          }
+          return { provider, api_keys: [], count: 0 };
+        }
+      }
+    });
+    ctx.store.patch({
+      providers: [
+        { id: 'aivene', name: 'Aivene', base_url: 'https://api.aivene.com/v1', is_custom: false }
+      ],
+      settings: {
+        ...ctx.store.getState().settings,
+        provider: 'Aivene',
+        api_keys_by_provider: {
+          Aivene: ['av-a...1111', 'av-b...2222']
+        },
+        api_key_lengths_by_provider: {
+          Aivene: [25, 25]
+        }
+      }
+    });
+
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    const keysInput = doc.getElementById('wsApiKeysInput');
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Hydrated with real keys while visually masked via -webkit-text-security: disc (not readOnly)
+    assert.equal(keysInput.readOnly, false);
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
+    assert.equal(keysInput.value, 'av-alpha-key-111111111111\nav-bravo-key-222222222222');
+
+    // Clipboard copy/cut blocked while masked like standard <input type="password">
+    let copyPrevented = false;
+    keysInput.dispatchEvent({
+      type: 'copy',
+      bubbles: true,
+      preventDefault() {
+        copyPrevented = true;
+      }
+    });
+    assert.equal(copyPrevented, true);
+
+    // Backspace 1 char on line 1 while STILL masked edits the real key cleanly without bullets
+    keysInput.value = 'av-alpha-key-11111111111\nav-bravo-key-222222222222';
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    assert.deepEqual(
+      ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene,
+      ['av-alpha-key-11111111111', 'av-bravo-key-222222222222']
+    );
+
+    // Deleting line 1 while STILL masked preserves key 2 accurately (zero positional mis-deletion)
+    keysInput.value = 'av-bravo-key-222222222222';
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    assert.deepEqual(
+      ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene,
+      ['av-bravo-key-222222222222']
+    );
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (1)');
+
+    // Pasting partial bullet fragment does not overwrite stored key
+    const saveCountBeforeBadPaste = ctx.savedPatches.length;
+    keysInput.value = '\u2022\u2022\u2022\u2022X';
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    assert.equal(ctx.savedPatches.length, saveCountBeforeBadPaste);
+
+    // Eye toggle allows copying once revealed
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(keysInput.style.webkitTextSecurity, 'none');
+    let revealedCopyPrevented = false;
+    keysInput.dispatchEvent({
+      type: 'copy',
+      bubbles: true,
+      preventDefault() {
+        revealedCopyPrevented = true;
+      }
+    });
+    assert.equal(revealedCopyPrevented, false);
 
     unmount();
     ctx.autosave.dispose();

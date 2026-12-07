@@ -552,3 +552,241 @@ def test_subphase67_ws_subscriber_queue_bounded_and_drops_oldest() -> None:
         unregister_listener("jobs", default_q)
         unregister_listener("jobs", small_q)
         clear_event_history("jobs")
+
+
+@pytest.mark.asyncio
+async def test_subphase73_enc_v1_rejected_locally_never_sent_outbound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from app.core.ai_client import build_provider_headers
+    from app.core.errors import AiClientError
+    from app.db.database import init_db, reset_engine
+    from app.main import app as fastapi_app
+    from app.services.pipeline_service import build_pipeline_config
+    from app.services.provider_service import (
+        fetch_models_service,
+        resolve_effective_keys,
+        verify_keys_service,
+    )
+
+    opaque = "enc:v1:dW5kZWNyeXB0ZWRDb250ZW50QmFzZTY0UGF5bG9hZDEyMzQ1Njc4OTA="
+
+    # 1. Direct header builder blocks enc:v1: locally
+    with pytest.raises(AiClientError) as exc_hdr:
+        build_provider_headers(provider_name="OpenAI", active_key=opaque)
+    assert exc_hdr.value.code == "SAFE_STORAGE_UNAVAILABLE"
+    assert exc_hdr.value.status == 503
+
+    # 2. Provider resolver and services reject enc:v1: without making any HTTP request
+    outbound_calls = 0
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        nonlocal outbound_calls
+        outbound_calls += 1
+        return httpx.Response(200, json={"data": []}, request=request)
+
+    stored_locked = {"api_keys_by_provider": {"OpenAI": [opaque]}}
+    with pytest.raises(AiClientError) as exc_resolve:
+        resolve_effective_keys("OpenAI", None, stored_locked)
+    assert exc_resolve.value.code == "SAFE_STORAGE_UNAVAILABLE"
+
+    with pytest.raises(AiClientError) as exc_models:
+        await fetch_models_service(
+            provider="OpenAI",
+            stored_settings=stored_locked,
+            transport=httpx.MockTransport(fail_if_called),
+        )
+    assert exc_models.value.code == "SAFE_STORAGE_UNAVAILABLE"
+
+    with pytest.raises(AiClientError) as exc_verify:
+        await verify_keys_service(
+            provider="OpenAI",
+            stored_settings=stored_locked,
+            transport=httpx.MockTransport(fail_if_called),
+        )
+    assert exc_verify.value.code == "SAFE_STORAGE_UNAVAILABLE"
+    assert outbound_calls == 0
+
+    # 3. Pipeline config builder rejects undecrypted enc:v1: tokens locally
+    with pytest.raises(AiClientError) as exc_pipe:
+        build_pipeline_config(
+            {
+                "provider": "OpenAI",
+                "model": "gpt-5-mini",
+                "api_keys_by_provider": {"OpenAI": [opaque]},
+            }
+        )
+    assert exc_pipe.value.code == "SAFE_STORAGE_UNAVAILABLE"
+
+    # 4. API endpoints return HTTP 503 SAFE_STORAGE_UNAVAILABLE when RJ_SAFE_STORAGE_KEY is missing
+    data_dir = tmp_path / "rjam_73_enc_v1_api"
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    out_dir.mkdir()
+    (in_dir / "sample.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_BRIDGE_TOKEN", "subphase-73-token")
+    monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "master-key-73-initial")
+    reset_safe_storage_runtime_state()
+    reset_engine()
+    init_db()
+    try:
+        with TestClient(fastapi_app, headers={"X-Bridge-Token": "subphase-73-token"}) as tc:
+            saved = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "gpt-5-mini",
+                    "api_keys_by_provider": {"OpenAI": ["sk-secret-key-73-realvalue"]},
+                },
+            )
+            assert saved.status_code == 200
+
+            # Simulate OS safeStorage unavailable on restart
+            monkeypatch.delenv("RJ_SAFE_STORAGE_KEY", raising=False)
+
+            models_resp = tc.post("/api/providers/models", json={"provider": "OpenAI"})
+            assert models_resp.status_code == 503
+            assert models_resp.headers.get("X-Error-Code") == "SAFE_STORAGE_UNAVAILABLE"
+
+            verify_resp = tc.post("/api/providers/verify-keys", json={"provider": "OpenAI"})
+            assert verify_resp.status_code == 503
+            assert verify_resp.headers.get("X-Error-Code") == "SAFE_STORAGE_UNAVAILABLE"
+
+            job_resp = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "auto_start": False,
+                },
+            )
+            assert job_resp.status_code == 503
+            assert job_resp.headers.get("X-Error-Code") == "SAFE_STORAGE_UNAVAILABLE"
+    finally:
+        reset_safe_storage_runtime_state()
+        reset_engine()
+
+
+def test_subphase73_string_pool_unmask_case_insensitive_and_bullet_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.core.security import MaskedSecretInputError
+    from app.db.database import init_db, reset_engine
+    from app.main import app as fastapi_app
+
+    # 1. Unit level: string-vs-list normalization + case-insensitive provider key matching
+    existing_map = {"OpenAI": ["sk-alpha1234567890", "sk-bravo9876543210"]}
+    resolved_str = unmask_preserved_secrets(
+        {"openai": "sk-a...7890\nsk-charlie11112222"},
+        existing_map,
+    )
+    assert resolved_str["openai"] == ["sk-alpha1234567890", "sk-charlie11112222"]
+
+    # Deleting line 1 while submitting line 2 masked preview preserves line 2 accurately
+    deleted_first = unmask_preserved_secrets(
+        {"OpenAI": ["sk-b...3210"]},
+        existing_map,
+    )
+    assert deleted_first["OpenAI"] == ["sk-bravo9876543210"]
+
+    # Any bullet mask character (pure or mixed) is rejected
+    for bad_payload in (
+        {"OpenAI": ["\u2022" * 16]},
+        {"OpenAI": ["\u2022" * 12 + "X"]},
+        {"OpenAI": "\u2022" * 12 + "X"},
+    ):
+        with pytest.raises(MaskedSecretInputError):
+            unmask_preserved_secrets(bad_payload, existing_map)
+
+    # 2. API level: PUT /api/settings and POST /api/jobs normalize string pools and reject bullets
+    data_dir = tmp_path / "rjam_73_unmask_api"
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    out_dir.mkdir()
+    (in_dir / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RJ_LOGS_DIR", str(data_dir / "logs"))
+    monkeypatch.setenv("RJ_BRIDGE_TOKEN", "subphase-73-unmask-token")
+    monkeypatch.setenv("RJ_SAFE_STORAGE_KEY", "master-key-73-unmask")
+    reset_safe_storage_runtime_state()
+    reset_engine()
+    init_db()
+    try:
+        with TestClient(fastapi_app, headers={"X-Bridge-Token": "subphase-73-unmask-token"}) as tc:
+            init_save = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "gpt-5-mini",
+                    "api_keys_by_provider": {"OpenAI": ["sk-alpha1234567890"]},
+                },
+            )
+            assert init_save.status_code == 200
+
+            # String key pool with masked preview + new key unmasks instead of overwriting with preview
+            str_save = tc.put(
+                "/api/settings",
+                json={
+                    "api_keys_by_provider": {
+                        "OpenAI": "sk-a...7890\nsk-second99998888",
+                    }
+                },
+            )
+            assert str_save.status_code == 200
+            revealed = tc.post("/api/settings/reveal-keys", json={"provider": "OpenAI"})
+            assert revealed.status_code == 200
+            assert revealed.json()["api_keys"] == ["sk-alpha1234567890", "sk-second99998888"]
+
+            # Partial bullet fragment rejected with 400 API_KEY_INVALID and stored keys remain intact
+            bad_save = tc.put(
+                "/api/settings",
+                json={"api_keys_by_provider": {"OpenAI": ["\u2022\u2022\u2022\u2022\u2022X"]}},
+            )
+            assert bad_save.status_code == 400
+            assert bad_save.headers.get("X-Error-Code") == "API_KEY_INVALID"
+
+            still_intact = tc.post("/api/settings/reveal-keys", json={"provider": "OpenAI"})
+            assert still_intact.json()["api_keys"] == ["sk-alpha1234567890", "sk-second99998888"]
+
+            # POST /api/jobs override with bullet fragment rejected with 400 API_KEY_INVALID
+            bad_job = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "auto_start": False,
+                    "settings_override": {
+                        "api_keys_by_provider": {"OpenAI": "\u2022\u2022\u2022\u2022X"}
+                    },
+                },
+            )
+            assert bad_job.status_code == 400
+            assert bad_job.headers.get("X-Error-Code") == "API_KEY_INVALID"
+
+            # POST /api/jobs override with string masked preview succeeds without corrupting keys
+            ok_job = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "auto_start": False,
+                    "settings_override": {
+                        "api_keys_by_provider": {"openai": "sk-a...7890"}
+                    },
+                },
+            )
+            assert ok_job.status_code == 201
+    finally:
+        reset_safe_storage_runtime_state()
+        reset_engine()
