@@ -1209,7 +1209,141 @@ test('Sub-Phase 6.7: ApiBridge reset endpoints, SettingsAutosave.cancel, and App
   assert.equal(store.getState().activeJob, null);
   assert.deepEqual(store.getState().activeItems, []);
   assert.deepEqual(store.getState().logs, []);
+  assert.deepEqual(store.getState().logsByJobId, {});
   assert.equal(store.getState().bridgeStatus, 'connected');
   assert.equal(store.getState().appVersion, '4.0.0-dev.0');
   assert.equal(store.getState().settings.skip_move_originals_confirm, false);
+});
+
+test('Sub-Phase 7.5: per-job hydrated logs survive 500+ newer live WS logs and item_update matches strictly by item_id', () => {
+  const store = new AppStore({ storage: null });
+
+  // 1. Pump 520 newer live WS log entries for Job #20 into the 500-entry live ring buffer
+  for (let i = 1; i <= 520; i += 1) {
+    const sec = String(i % 60).padStart(2, '0');
+    const min = String(Math.floor(i / 60)).padStart(2, '0');
+    store.applyWsEvent({
+      type: 'log',
+      job_id: 'uid-20',
+      db_job_id: 20,
+      level: 'INFO',
+      timestamp: `2026-12-07 12:${min}:${sec}.000`,
+      message: `Job 20 live line #${i}`
+    });
+  }
+  assert.equal(store.getState().logs.length, 500);
+
+  // Hydrating older Job #10 logs must NOT be evicted by Job #20's 500 live entries
+  store.setJobLogs(10, [
+    {
+      id: 101,
+      job_id: 'uid-10',
+      db_job_id: 10,
+      level: 'INFO',
+      timestamp: '2026-12-06 08:00:01.000',
+      message: 'Old Job 10 start'
+    },
+    {
+      id: 102,
+      job_id: 'uid-10',
+      db_job_id: 10,
+      level: 'SUCCESS',
+      timestamp: '2026-12-06 08:00:05.000',
+      message: 'Old Job 10 done'
+    }
+  ]);
+  assert.equal(store.getState().logs.length, 500, 'live ring buffer stays intact');
+  assert.deepEqual(
+    store.getJobLogs(10, 'uid-10').map((e) => e.message),
+    ['Old Job 10 start', 'Old Job 10 done']
+  );
+
+  // Additional live WS logs for Job #20 must not evict hydrated Job #10 logs
+  for (let i = 521; i <= 540; i += 1) {
+    store.applyWsEvent({
+      type: 'log',
+      job_id: 'uid-20',
+      db_job_id: 20,
+      level: 'INFO',
+      timestamp: `2026-12-07 13:00:${String(i - 520).padStart(2, '0')}.000`,
+      message: `Job 20 live line #${i}`
+    });
+  }
+  assert.deepEqual(
+    store.getJobLogs(10, 'uid-10').map((e) => e.message),
+    ['Old Job 10 start', 'Old Job 10 done']
+  );
+
+  // Duplicate WS log for Job #10 deduplicates cleanly against hydrated bucket
+  store.applyWsEvent({
+    type: 'log',
+    job_id: 'uid-10',
+    db_job_id: 10,
+    level: 'SUCCESS',
+    timestamp: '2026-12-06 08:00:05.000',
+    message: 'Old Job 10 done'
+  });
+  assert.equal(store.getJobLogs(10, 'uid-10').length, 2);
+
+  // removeJobLogs removes hydrated bucket as well as live entries
+  store.removeJobLogs(10, 'uid-10');
+  assert.deepEqual(store.getJobLogs(10, 'uid-10'), []);
+  assert.equal(store.getState().logsByJobId['10'], undefined);
+
+  // clearLogs clears both live ring buffer and hydrated per-job buckets
+  store.setJobLogs(20, [{ id: 201, db_job_id: 20, job_id: 'uid-20', level: 'INFO', timestamp: '2026-12-07 14:00:00.000', message: 'Persisted 20' }]);
+  store.clearLogs();
+  assert.deepEqual(store.getState().logs, []);
+  assert.deepEqual(store.getState().logsByJobId, {});
+
+  // 2. item_update matches strictly by evt.item_id when present (multi-folder duplicate filenames)
+  store.setActiveJob({ id: 50, job_uid: 'uid-50', status: 'running', total_items: 2 }, [
+    { id: 1, job_id: 50, filename: 'IMG_001.jpg', source_path: 'C:\\FolderA\\IMG_001.jpg', status: 'pending', title: 'Keep A', keywords: ['a'] },
+    { id: 2, job_id: 50, filename: 'IMG_001.jpg', source_path: 'C:\\FolderB\\IMG_001.jpg', status: 'pending', title: '', keywords: [] }
+  ]);
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 50,
+    item_id: 2,
+    filename: 'IMG_001.jpg',
+    status: 'completed',
+    title: 'Folder B Title',
+    keywords: ['folder-b']
+  });
+  const itemsAfterId2 = store.getState().activeItems;
+  assert.equal(itemsAfterId2.length, 2);
+  assert.equal(itemsAfterId2[0].id, 1);
+  assert.equal(itemsAfterId2[0].status, 'pending');
+  assert.equal(itemsAfterId2[0].title, 'Keep A');
+  assert.equal(itemsAfterId2[1].id, 2);
+  assert.equal(itemsAfterId2[1].status, 'completed');
+  assert.equal(itemsAfterId2[1].title, 'Folder B Title');
+
+  // New unseen item_id sharing duplicate filename appends instead of overwriting id=1
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 50,
+    item_id: 3,
+    filename: 'IMG_001.jpg',
+    status: 'running',
+    title: 'Folder C Title'
+  });
+  const itemsAfterId3 = store.getState().activeItems;
+  assert.equal(itemsAfterId3.length, 3);
+  assert.equal(itemsAfterId3[0].id, 1);
+  assert.equal(itemsAfterId3[0].title, 'Keep A');
+  assert.equal(itemsAfterId3[2].id, 3);
+  assert.equal(itemsAfterId3[2].title, 'Folder C Title');
+
+  // Filename fallback still works ONLY when evt.item_id is absent
+  store.applyWsEvent({
+    type: 'item_update',
+    job_id: 50,
+    filename: 'IMG_001.jpg',
+    status: 'running',
+    pipeline_step: 'prepare_media'
+  });
+  assert.equal(store.getState().activeItems[0].id, 1);
+  assert.equal(store.getState().activeItems[0].status, 'running');
+  assert.equal(store.getState().activeItems[0].pipeline_step, 'prepare_media');
 });

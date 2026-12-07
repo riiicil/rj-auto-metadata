@@ -1,6 +1,7 @@
 import { DEFAULT_SETTINGS, EXPORT_PLATFORMS } from './services/validators.js';
 
 const MAX_LOG_ENTRIES = 500;
+const MAX_CACHED_JOB_LOG_BUCKETS = 12;
 export const UI_SESSION_STORAGE_KEY = 'rjam.ui.session.v1';
 
 function normalizeLogTimestampText(rawTimestamp) {
@@ -119,6 +120,7 @@ function createInitialState(persisted = null) {
     activeJob: null,
     activeItems: [],
     logs: [],
+    logsByJobId: {},
     circuitBreaker: null,
     lastCsvExport: null,
     lastJobFinished: null,
@@ -330,17 +332,48 @@ export class AppStore {
     if (targetId === null && !targetUid) {
       return;
     }
-    const filtered = (this._state.logs || []).filter((entry) => {
+    const matchesTarget = (entry) => {
       if (targetId !== null && entry?.db_job_id != null && Number(entry.db_job_id) === targetId) {
-        return false;
+        return true;
       }
       if (targetUid && String(entry?.job_id || '').trim() === targetUid) {
-        return false;
+        return true;
       }
-      return true;
-    });
-    if (filtered.length !== (this._state.logs || []).length) {
-      this._state = { ...this._state, logs: filtered };
+      return false;
+    };
+
+    const currentLogs = this._state.logs || [];
+    const filtered = currentLogs.filter((entry) => !matchesTarget(entry));
+    let changed = filtered.length !== currentLogs.length;
+
+    const currentBuckets = this._state.logsByJobId || {};
+    let nextBuckets = currentBuckets;
+    const targetKey = targetId !== null ? String(targetId) : '';
+    if (targetKey && Object.prototype.hasOwnProperty.call(currentBuckets, targetKey)) {
+      nextBuckets = { ...currentBuckets };
+      delete nextBuckets[targetKey];
+      changed = true;
+    }
+    if (targetUid) {
+      for (const [bucketKey, bucketEntries] of Object.entries(nextBuckets)) {
+        const list = Array.isArray(bucketEntries) ? bucketEntries : [];
+        const kept = list.filter((entry) => !matchesTarget(entry));
+        if (kept.length !== list.length) {
+          if (nextBuckets === currentBuckets) {
+            nextBuckets = { ...currentBuckets };
+          }
+          if (kept.length === 0) {
+            delete nextBuckets[bucketKey];
+          } else {
+            nextBuckets[bucketKey] = kept;
+          }
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this._state = { ...this._state, logs: filtered, logsByJobId: nextBuckets };
       this._notify();
     }
   }
@@ -461,8 +494,13 @@ export class AppStore {
     this._notify();
   }
 
-  clearLogs() {
-    this._state = { ...this._state, logs: [] };
+  clearLogs(jobId = null) {
+    const targetId = sanitizePositiveId(jobId);
+    if (targetId !== null) {
+      this.removeJobLogs(targetId);
+      return;
+    }
+    this._state = { ...this._state, logs: [], logsByJobId: {} };
     this._notify();
   }
 
@@ -626,6 +664,53 @@ export class AppStore {
     this._notify();
   }
 
+  setJobLogs(jobId, entries = []) {
+    const targetId = sanitizePositiveId(jobId);
+    if (targetId === null || !Array.isArray(entries)) {
+      return;
+    }
+    const key = String(targetId);
+    const normalized = this._mergeLogLists([], entries);
+    const nextBuckets = { ...(this._state.logsByJobId || {}) };
+    delete nextBuckets[key];
+    nextBuckets[key] = normalized;
+    const keys = Object.keys(nextBuckets);
+    while (keys.length > MAX_CACHED_JOB_LOG_BUCKETS) {
+      const oldestKey = keys.shift();
+      if (oldestKey && oldestKey !== key) {
+        delete nextBuckets[oldestKey];
+      }
+    }
+    this._state = { ...this._state, logsByJobId: nextBuckets };
+    this._notify();
+  }
+
+  getJobLogs(jobId, jobUid = '') {
+    const targetId = sanitizePositiveId(jobId);
+    if (targetId === null) {
+      return [];
+    }
+    const targetStr = String(targetId);
+    const targetUid = String(jobUid || '').trim();
+    const hydrated = Array.isArray(this._state.logsByJobId?.[targetStr])
+      ? this._state.logsByJobId[targetStr]
+      : [];
+    const liveMatching = (this._state.logs || []).filter((entry) => {
+      const entryDbId = entry?.db_job_id != null ? String(entry.db_job_id) : '';
+      const entryUid = String(entry?.job_id || '').trim();
+      const matchesDb = entryDbId !== '' && entryDbId === targetStr;
+      const matchesUid = targetUid !== '' && entryUid === targetUid;
+      return matchesDb || matchesUid;
+    });
+    if (hydrated.length === 0 && liveMatching.length === 0) {
+      return [];
+    }
+    if (liveMatching.length === 0) {
+      return hydrated;
+    }
+    return this._mergeLogLists(hydrated, liveMatching);
+  }
+
   appendLog(entry) {
     const normalized = this._normalizeLogEntry(entry);
     const key = buildLogDedupKey(normalized);
@@ -762,13 +847,14 @@ export class AppStore {
           evt.job_id === active.id ||
           evt.job_uid === active.job_uid;
 
+      const hasItemId = evt.item_id !== undefined && evt.item_id !== null && evt.item_id !== '';
       let nextActiveItems = this._state.activeItems;
       if (matchesActive) {
         const items = [...this._state.activeItems];
-        const idx = items.findIndex(
-          (entry) =>
-            (evt.item_id !== undefined && entry.id === evt.item_id) ||
-            (evt.filename && entry.filename === evt.filename)
+        const idx = items.findIndex((entry) =>
+          hasItemId
+            ? entry.id === evt.item_id
+            : Boolean(evt.filename && entry.filename === evt.filename)
         );
         const existing = idx >= 0 ? items[idx] : {};
         const nextStatus = evt.status ?? existing.status ?? 'pending';
@@ -822,7 +908,7 @@ export class AppStore {
         Array.isArray(nextResults.items)
       ) {
         const updatedResultsItems = nextResults.items.map((entry) => {
-          if (entry.id !== evt.item_id) {
+          if (!hasItemId || entry.id !== evt.item_id) {
             return entry;
           }
           const nextStatus = evt.status ?? entry.status;

@@ -3321,12 +3321,16 @@ test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk 
     assert.equal(bulkPatchCalls.length, 2);
     assert.deepEqual(bulkPatchCalls[1].patch.replace_keywords, ['replaced one', 'replaced two']);
 
-    // 5. Cancel discards pending bulk edits without calling bulkPatchAssets
+    // 5. Cancel on dirty bulk edits prompts before discarding without calling bulkPatchAssets
     doc.getElementById('resEditCheckedBtn').click();
     const t2 = doc.getElementById('bulkModalTitleInput');
     t2.value = 'Discarded';
     t2.dispatchEvent({ type: 'input', bubbles: true });
     doc.getElementById('bulkModalCancelBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, false);
+    doc.getElementById('bulkModalConfirmProceedBtn').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(bulkPatchCalls.length, 2);
     assert.equal(doc.getElementById('modalRoot').hidden, true);
@@ -4211,9 +4215,9 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
 
     const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
     await new Promise((r) => setTimeout(r, 25));
-    // Without 'All Jobs', Logs auto-selects latest job (#11) and fetches /api/logs?job_id=11&limit=500
+    // Without 'All Jobs', Logs auto-selects latest job (#11) and fetches /api/logs?job_id=11&limit=500 into logsByJobId
     assert.deepEqual(logApiCalls[0], { job_id: 11, limit: 500 });
-    assert.equal(store.getState().logs.length, 1);
+    assert.equal(store.getJobLogs(11, 'job-11').length, 1);
     assert.equal(doc.querySelectorAll('.log-line').length, 1);
 
     // Switching job selector to #10 fetches /api/logs?job_id=10&limit=500 and syncs Results selectedJobId
@@ -4221,7 +4225,7 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
     await new Promise((r) => setTimeout(r, 25));
     assert.deepEqual(logApiCalls[1], { job_id: 10, limit: 500 });
     assert.equal(store.getState().results.selectedJobId, 10);
-    assert.equal(store.getState().logs.length, 3);
+    assert.equal(store.getJobLogs(10, 'job-10').length, 2);
     assert.equal(doc.querySelectorAll('.log-line').length, 2);
 
     // Duplicate WS log event matching DB timestamp+level+message+db_job_id must not duplicate
@@ -4233,7 +4237,8 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
       db_job_id: 10,
       message: 'Completed item hero.jpg'
     });
-    assert.equal(store.getState().logs.length, 3);
+    assert.equal(store.getJobLogs(10, 'job-10').length, 2);
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
 
     // Filtered-out level shows updated empty text
     doc.querySelector('#logsLevelHost [data-value="ERROR"]').click();
@@ -5957,6 +5962,241 @@ test('Sub-Phase 7.3: Workspace #wsApiKeysInput stays password-style editable whi
 
     unmount();
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 7.5: Logs renders older job history cleanly even after 500+ newer live logs', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom, {
+      api: {
+        getLogs: async ({ job_id }) => {
+          if (Number(job_id) === 10) {
+            return {
+              logs: [
+                { id: 1, db_job_id: 10, job_id: 'uid-10', level: 'INFO', timestamp: '2026-12-01T09:00:00Z', message: 'Legacy job 10 entry A' },
+                { id: 2, db_job_id: 10, job_id: 'uid-10', level: 'SUCCESS', timestamp: '2026-12-01T09:00:05Z', message: 'Legacy job 10 entry B' }
+              ],
+              total: 2,
+              source: 'sqlite'
+            };
+          }
+          return { logs: [], total: 0, source: 'sqlite' };
+        }
+      }
+    });
+    const { store } = ctx;
+    store.patch({
+      jobs: [
+        { id: 10, job_uid: 'uid-10', status: 'completed', output_dir: 'C:\\Out\\Older', total_items: 2, completed_items: 2 },
+        { id: 20, job_uid: 'uid-20', status: 'running', output_dir: 'C:\\Out\\Newer', total_items: 200, completed_items: 150 }
+      ]
+    });
+    for (let i = 1; i <= 510; i += 1) {
+      store.applyWsEvent({
+        type: 'log',
+        db_job_id: 20,
+        job_id: 'uid-20',
+        level: 'INFO',
+        timestamp: `2026-12-07T10:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z`,
+        message: `Newer job line ${i}`
+      });
+    }
+    assert.equal(store.getState().logs.length, 500);
+
+    const unmount = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Switch Logs selector to older job #10
+    doc.querySelector('#logsJobSelectHost [data-value="10"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('Legacy job 10 entry A'));
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('Legacy job 10 entry B'));
+
+    // More live logs arriving for Job #20 must not evict Job #10's rendered logs
+    for (let i = 511; i <= 525; i += 1) {
+      store.applyWsEvent({
+        type: 'log',
+        db_job_id: 20,
+        job_id: 'uid-20',
+        level: 'INFO',
+        timestamp: `2026-12-07T11:00:${String(i - 510).padStart(2, '0')}Z`,
+        message: `Newer job line ${i}`
+      });
+    }
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('Legacy job 10 entry B'));
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 7.5: Single and Bulk Metadata Editor modals protect unsaved edits on autosave failure, close, and mode switch', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const modalRoot = doc.getElementById('modalRoot');
+
+    // 1. Single Edit keeps modal open when flushAutosave rejects, then closes on Retry & Close or Discard & Close
+    let shouldFailPatch = true;
+    let patchAttempts = 0;
+    const singleItem = {
+      id: 7501,
+      job_id: 75,
+      filename: 'sunset.jpg',
+      extension: '.jpg',
+      output_path: 'C:\\Out\\sunset.jpg',
+      media_type: 'image',
+      status: 'completed',
+      exif_status: 'exif_ok',
+      title: 'Original Sunset',
+      description: 'Original Description',
+      keywords: ['sunset', 'sky'],
+      adobe_category_id: '11',
+      shutterstock_category: 'Nature',
+      platform_meta: {}
+    };
+    const singleApi = {
+      patchAsset: async (_id, body) => {
+        patchAttempts += 1;
+        if (shouldFailPatch) {
+          throw new Error('Bridge offline');
+        }
+        return { ...singleItem, ...body };
+      }
+    };
+
+    openItemDetailModal({ item: singleItem, settings: {}, api: singleApi });
+    const singleTitle = doc.getElementById('modalTitleInput');
+    singleTitle.value = 'Edited Sunset Title';
+    singleTitle.dispatchEvent({ type: 'input', bubbles: true });
+
+    // Close button, Escape, and backdrop click must all keep modal open while save fails
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('modalTitleInput').value, 'Edited Sunset Title');
+    assert.equal(doc.getElementById('modalUnsavedGuardHost').hidden, false);
+    assert.ok(patchAttempts >= 1);
+
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+
+    // Retry & Close once bridge recovers saves cleanly and closes modal
+    shouldFailPatch = false;
+    doc.getElementById('modalRetrySaveCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, true);
+
+    // Discard & Close escapes when bridge stays offline
+    shouldFailPatch = true;
+    openItemDetailModal({ item: singleItem, settings: {}, api: singleApi });
+    const singleTitle2 = doc.getElementById('modalTitleInput');
+    singleTitle2.value = 'Unsaved Offline Edit';
+    singleTitle2.dispatchEvent({ type: 'input', bubbles: true });
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+    doc.getElementById('modalDiscardCloseBtn').click();
+    assert.equal(modalRoot.hidden, true);
+
+    // 2. Bulk Edit prompts before closing on dirty Escape / backdrop / Close / Cancel, and guards Chips <-> Raw CSV switches
+    const bulkItems = [
+      { ...singleItem, id: 7511, filename: 'a.jpg', keywords: ['shared', 'only_a'] },
+      { ...singleItem, id: 7512, filename: 'b.jpg', keywords: ['shared', 'only_b'] }
+    ];
+    let bulkPatches = 0;
+    const bulkApi = {
+      bulkPatchAssets: async () => {
+        bulkPatches += 1;
+        return { updated_count: 2, items: bulkItems };
+      }
+    };
+
+    // Clean Bulk modal closes immediately without prompt
+    openBulkItemDetailModal({ items: bulkItems, settings: {}, api: bulkApi });
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    assert.equal(modalRoot.hidden, true);
+
+    // Dirty Bulk modal guards Chips -> Raw CSV switch with unsaved chip edits
+    openBulkItemDetailModal({ items: bulkItems, settings: {}, api: bulkApi });
+    const bulkTitle = doc.getElementById('bulkModalTitleInput');
+    bulkTitle.value = 'Updated Bulk Title';
+    bulkTitle.dispatchEvent({ type: 'input', bubbles: true });
+
+    const bulkChipIn = doc.getElementById('bulkModalKwChipInput');
+    bulkChipIn.value = 'new_tag';
+    bulkChipIn.dispatchEvent({ type: 'keydown', key: 'Enter', preventDefault() {} });
+
+    // Attempt switch to Raw CSV -> stays on Chips and displays inline kw-switch prompt
+    doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
+    assert.equal(doc.getElementById('bulkModalKwChipsMode').hidden, false);
+    assert.equal(doc.getElementById('bulkModalKwRawMode').hidden, true);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'kw-switch');
+
+    // Keep Chips Edits dismisses prompt and keeps added chip intact
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, true);
+    assert.ok(doc.getElementById('bulkKwAllChips').textContent.includes('new_tag'));
+
+    // Switching again and clicking Discard & Switch clears Chips edits, switches to Raw CSV, and preserves dirty Title
+    doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
+    doc.getElementById('bulkModalConfirmProceedBtn').click();
+    assert.equal(doc.getElementById('bulkModalKwChipsMode').hidden, true);
+    assert.equal(doc.getElementById('bulkModalKwRawMode').hidden, false);
+    assert.equal(doc.getElementById('bulkModalTitleInput').value, 'Updated Bulk Title');
+
+    // Dirty Raw CSV -> Chips switch also prompts and preserves edits on cancel
+    const bulkRawIn = doc.getElementById('bulkModalKwRawInput');
+    bulkRawIn.value = 'replacement_one, replacement_two';
+    bulkRawIn.dispatchEvent({ type: 'input', bubbles: true });
+
+    doc.querySelector('#bulkModalKwModeHost [data-value="chips"]').click();
+    assert.equal(doc.getElementById('bulkModalKwRawMode').hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'kw-switch');
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+    assert.equal(doc.getElementById('bulkModalKwRawInput').value, 'replacement_one, replacement_two');
+
+    // Dirty close via Escape, backdrop click, Close button, and Cancel button all prompt without discarding
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+    // Second Escape dismisses inline confirm prompt safely rather than discarding edits
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, true);
+
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+
+    doc.getElementById('bulkModalCloseBtn').click();
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+
+    doc.getElementById('bulkModalCancelBtn').click();
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+
+    // Confirming Discard Changes closes Bulk modal without calling bulkPatchAssets
+    doc.getElementById('bulkModalConfirmProceedBtn').click();
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(bulkPatches, 0);
   } finally {
     dom.cleanup();
   }

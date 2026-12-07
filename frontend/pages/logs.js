@@ -149,12 +149,15 @@ export function mountLogsPage(container, ctx) {
   }
 
   function getJobScopedLogs(state, targetId) {
-    const allLogs = state.logs || [];
     if (targetId === null) {
       return [];
     }
-    const targetStr = String(targetId);
     const targetJobUid = resolveJobUidForFilter(state, targetId);
+    if (typeof store.getJobLogs === 'function') {
+      return store.getJobLogs(targetId, targetJobUid);
+    }
+    const allLogs = state.logs || [];
+    const targetStr = String(targetId);
     return allLogs.filter((entry) => {
       const entryDbId = entry?.db_job_id != null ? String(entry.db_job_id) : '';
       const entryUid = String(entry?.job_id || '');
@@ -207,9 +210,13 @@ export function mountLogsPage(container, ctx) {
       if (disposed || seq !== hydrateSeq) {
         return;
       }
-      if (Array.isArray(res?.logs) && res.logs.length > 0) {
+      if (Array.isArray(res?.logs)) {
         lastRenderSignature = '';
-        store.mergeLogs(res.logs);
+        if (typeof store.setJobLogs === 'function') {
+          store.setJobLogs(targetJobId, res.logs);
+        } else if (res.logs.length > 0) {
+          store.mergeLogs(res.logs);
+        }
       }
     } catch {
       // Keep live WS logs intact when bridge is temporarily unavailable
@@ -324,9 +331,10 @@ export function mountLogsPage(container, ctx) {
     const countLabel = container.querySelector('#logsCountLabel');
     const scopedLogs = getJobScopedLogs(state, selectedJobId);
     const filtered = getFilteredLogs(state);
+    const head = scopedLogs[0];
     const tail = scopedLogs[scopedLogs.length - 1];
     const hasJobs = jobItems.length > 0;
-    const sig = `${hasJobs ? 1 : 0}:${scopedLogs.length}:${filtered.length}:${tail?.timestamp || ''}:${tail?.message || ''}:${selectedJobId ?? 'none'}:${levelFilter}:${searchFilter}`;
+    const sig = `${hasJobs ? 1 : 0}:${scopedLogs.length}:${filtered.length}:${head?.timestamp || ''}:${head?.message || ''}:${tail?.timestamp || ''}:${tail?.message || ''}:${selectedJobId ?? 'none'}:${levelFilter}:${searchFilter}`;
     if (sig === lastRenderSignature) {
       return;
     }

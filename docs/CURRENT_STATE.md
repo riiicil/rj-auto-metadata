@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-07*  
 *Active Branch: `task/hotfix-stability-data-safety`*  
-*Current Milestone: Phase 7 (`v4.0.1` Immediate Hotfix Patch — `Sub-Phase 7.4` `[COMPLETE]`)*
+*Current Milestone: Phase 7 (`v4.0.1` Immediate Hotfix Patch — `Sub-Phase 7.5` `[COMPLETE]`)*
 
 ---
 
@@ -15,7 +15,7 @@
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
 - **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[COMPLETE]` (`6.1`-`6.10` `[COMPLETE]`, shipped as `v4.0.0`)
-- **Phase 7 — v4.0.1 Immediate Hotfix Patch (Crash, Data Loss & Confirmed User Bugs)**: `[IN_PROGRESS]` (`7.1`-`7.4` `[COMPLETE]`, `7.5`-`7.6` `[PLANNED]`)
+- **Phase 7 — v4.0.1 Immediate Hotfix Patch (Crash, Data Loss & Confirmed User Bugs)**: `[IN_PROGRESS]` (`7.1`-`7.5` `[COMPLETE]`, `7.6` `[PLANNED]`)
 
 ---
 
@@ -25,7 +25,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4548bb2`, tag `v4.0.0`) | Stable `v4.0.0` production release baseline |
 | `dev` | Active Integration (`98ea255`) | Integration branch with Phases 0-6 merged `--no-ff` |
-| `task/hotfix-stability-data-safety` | Active (`7.1`-`7.4` `[COMPLETE]`) | Phase 7: `v4.0.1` hotfix patch (`7.1`-`7.6`) |
+| `task/hotfix-stability-data-safety` | Active (`7.1`-`7.5` `[COMPLETE]`) | Phase 7: `v4.0.1` hotfix patch (`7.1`-`7.6`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs) |
 
 ---
@@ -39,7 +39,7 @@
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py,cdp_smoke.mjs}`, complete `THIRD_PARTY_LICENSES.md` synced to `uv.lock` (`fastapi 0.165.1`, `uvicorn 0.55.0`, `resvg_py 0.5.0` MIT, `electron 45.6.1`, 0 placeholders), `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `SC.url` + `SUPPORT ME.url` bundled in `releases/v4.0.0.zip`, PyInstaller `--onedir` `backend/run.py`, `pnpm exec electron-builder`, `uv.lock`, `.github/workflows/ci.yml` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
 | **FastAPI Backend (`backend/`)** | Complete Phase 1-6 core + Sub-Phases `7.1`-`7.4`: `DecompressionBombError` & `run_job()` crash guards (`7.1`); manual category preservation & `inject_keywords` exemption/prepend (`7.2`); local `SAFE_STORAGE_UNAVAILABLE` rejection of undecrypted `enc:v1:` tokens, string key-pool normalization, case-insensitive provider unmasking & `\u2022` bullet-fragment rejection (`7.3`); Windows `msiexec /a` inner `TARGETDIR="..."` quoting + `1639`/`1618`/`1603` truncated stderr diagnostics & Factory Reset `PRAGMA wal_checkpoint(TRUNCATE)` + main-first unlink + fail-closed DB wipe (`7.4`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience + crash-safe queue | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `pnpm exec electron-builder --win` pack script, `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ async `safeStorage`, loopback `RJ_BRIDGE_PORT`/`RJ_META_BRIDGE_URL` parsing (`parseConfiguredBridgePort`) + `/health` `safe_storage_ok` sync (`probeBridgeHealth`/`buildExternalBridgeSafeStorageStatus`), consolidated `getToolsDir()`, cleaned allowlist, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, async DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
-| **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.9` & `7.3`: password-style directly editable masked `#wsApiKeysInput` (real-key hydration + `.is-keys-masked` `-webkit-text-security: disc` + `copy`/`cut` guard while masked, zero literal `\u2022` bullets), Results `#resTruncationNotice`, `"Don't show this dialog again"` (`skip_move_originals_confirm`), `openConfirmDialog()` mid-flight async lock, `Settings -> Maintenance & Reset`, Bulk PNG EXIF, 5-key sorts, offline/safeStorage banners, and accessible modals/tables | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[IN_PROGRESS]` |
+| **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.9`, `7.3`, & `7.5`: password-style directly editable masked `#wsApiKeysInput` (real-key hydration + `.is-keys-masked` `-webkit-text-security: disc` + `copy`/`cut` guard while masked, zero literal `\u2022` bullets), separated per-job `logsByJobId` hydrated log storage (`setJobLogs`/`getJobLogs`) immune to 500-entry live ring-buffer eviction, strict `evt.item_id` matching in `applyWsEvent('item_update')`, Single/Bulk Metadata Editor unsaved-edit guards (`#modalUnsavedGuardHost` & `#bulkModalConfirmHost`), Results `#resTruncationNotice`, `"Don't show this dialog again"` (`skip_move_originals_confirm`), `openConfirmDialog()` mid-flight async lock, `Settings -> Maintenance & Reset`, Bulk PNG EXIF, 5-key sorts, offline/safeStorage banners, and accessible modals/tables | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[COMPLETE]` |
 
 ---
 
@@ -55,7 +55,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Phase 7 (`v4.0.1` Hotfix Wave — `7.5`-`7.6`)**: `Logs` per-job buffer, `item_update` ID matching & Single/Bulk modal unsaved-edit guards (`7.5`); `v4.0.1` release prep & build (`7.6`).
+- **Phase 7 (`v4.0.1` Hotfix Wave — `7.6`)**: `v4.0.1` release prep (`package.json` `4.0.1` bump, manifest + `backend/uv.lock` sync, `CHANGELOG.md` `[4.0.1]`, `.\scripts\check.ps1`, `.\scripts\build.ps1 -Clean`, and packaged `cdp_smoke.mjs --mode dist`).
 
 ---
 
@@ -261,13 +261,18 @@
   - Updated `#wsApiKeysInput` in `frontend/pages/workspace.js` and `frontend/styles/components.css` (`.textarea-control.is-keys-masked`) to stay password-style directly editable (`readOnly = false`, `-webkit-text-security: disc`, `copy`/`cut` blocked while masked) backed by real decrypted keys hydrated on demand via `revealProviderKeys`, eliminating literal `\u2022` bullet editing corruption and positional mis-deletion.
   - Updated `scripts/dev.ps1` so Electron owns backend spawning & OS `safeStorage` in normal dev mode (spawning `backend/run.py` directly with quoted `@("`"$backendEntry`"")` only under `-SmokeTest`) and always propagates `-Port` into `RJ_BRIDGE_PORT`/`RJ_META_BRIDGE_URL`; updated `electron/src/main.ts` with `parseConfiguredBridgePort()`, `probeBridgeHealth()`, and `buildExternalBridgeSafeStorageStatus()` to honor loopback `RJ_BRIDGE_PORT`/`RJ_META_BRIDGE_URL` and sync `/health` `safe_storage_ok` when reusing an external bridge.
   - Added unit, API, Electron, and UI regression tests across `tests/backend/unit/{test_core_security_logger,test_ai_client}.py` and `tests/frontend/{pages_and_controls,preload_contract,ui_contracts_and_lint}.test.mjs`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `203` backend `pytest`, `78` frontend `node --test`, Electron `tsc`/build, Ruff clean) and live `.\scripts\dev.ps1 -SmokeTest -Port 8779` (`[SMOKE_OK]`).
-- **Sub-Phase 7.4 *(this commit)***:
+- **Sub-Phase 7.4 (`77aaf73`)**:
   - Fixed `_resolve_7z_extractor()` in `backend/app/services/dependency_service.py` by adding `_build_msiexec_admin_command()` (emitting `msiexec /a "<msi>" /qn TARGETDIR="<dir>"` with inner value quoting and no trailing backslash on Windows, `shell=False`, rejecting quotes/`%`/control chars and drive-root targets) and `_format_msiexec_failure()` (surfacing MSI exit codes `1639`/`1618`/`1603` with human-readable guidance and sanitized, truncated stderr/stdout diagnostics).
   - Fixed `factory_reset_endpoint()` in `backend/app/api/system.py` via `_wipe_sqlite_database()` to run `PRAGMA wal_checkpoint(TRUNCATE)` before disposing the engine, unlink `metadata.sqlite3` strictly before `-wal` and `-shm` (leaving sidecars intact when the main DB is locked so the SQL fallback cannot corrupt WAL state), and fail closed with HTTP `500` (`X-Error-Code: FACTORY_RESET_DB_FAILED`) when sidecar removal or fallback `DELETE`/`VACUUM` fails instead of silently suppressing `SQLAlchemyError`.
   - Added spaced-path `msiexec`, MSI exit-code/stderr-truncation, and Factory Reset WAL/unlink-order/error-surfacing regression tests in `tests/backend/unit/{test_dependency_service,test_db_and_settings}.py`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc` + build, `78` frontend `node --test`, `209` backend `pytest`, Ruff & git hygiene clean).
+- **Sub-Phase 7.5 *(this commit)***:
+  - Separated per-job hydrated log storage (`state.logsByJobId`, bounded to `12` LRU job buckets of `500` entries each via `setJobLogs()` / `getJobLogs()`) from the live 500-entry `state.logs` ring buffer across `frontend/state.js` and `frontend/pages/logs.js`, updating `removeJobLogs()`, `clearLogs()`, and `resetAllState()` so switching to older jobs never evicts their logs even after 500+ newer live WS logs arrive.
+  - Fixed `AppStore.applyWsEvent('item_update')` (`frontend/state.js`) to match strictly by `evt.item_id` whenever present (falling back to `evt.filename` only when `evt.item_id` is absent) so multi-folder batches with duplicate filenames never corrupt sibling items.
+  - Protected Single and Bulk Metadata Editor modals (`frontend/components/item_detail_modal.js`, `frontend/styles/components.css`) against silent unsaved-edit loss: Single Edit keeps the modal open with an inline `#modalUnsavedGuardHost` (`Retry & Close` / `Discard & Close`) if `flushAutosave()` rejects; Bulk Edit prompts via in-modal `#bulkModalConfirmHost` before discarding dirty edits on `Escape`/backdrop/`Close`/`Cancel` (with second-`Escape` safely dismissing the confirm prompt) and warns before clearing unsaved `Chips` <-> `Raw CSV` keyword edits on tab switch.
+  - Updated superseded modal/log assertions and added 3 Sub-Phase `7.5` regression suites in `tests/frontend/{state_and_bridge,pages_and_controls}.test.mjs`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc` + build, `81` frontend `node --test`, `209` backend `pytest`, Ruff & git hygiene clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 7.5** on `task/hotfix-stability-data-safety` (`fix(ui): fix Logs eviction, item_update ID match, and modal edit loss`): separate per-job hydrated log storage from the live 500-entry ring buffer across `frontend/state.js` and `frontend/pages/logs.js`, match `item_update` strictly by `evt.item_id` when present in `frontend/state.js`, and guard Single & Bulk Metadata Editor modals against silent unsaved-edit loss in `frontend/components/item_detail_modal.js`.
+- Execute **Sub-Phase 7.6** on `task/hotfix-stability-data-safety` (`chore(release): prepare v4.0.1 hotfix docs, changelog, and build`): bump root `package.json` to `4.0.1`, run `scripts/sync_version.py` + `uv lock --project backend`, update `CHANGELOG.md` `[4.0.1]` and governance docs, pass `.\scripts\check.ps1`, `.\scripts\build.ps1 -Clean`, and `node scripts/cdp_smoke.mjs --mode dist`, then pause for owner test-drive and cutover approval.
