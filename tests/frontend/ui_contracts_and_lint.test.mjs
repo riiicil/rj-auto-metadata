@@ -653,6 +653,24 @@ test('Sub-Phase 6.10 contracts: v4.0.0 manifests, uv.lock, README, CHANGELOG, an
 
   assert.ok(fs.existsSync(path.join(repoRoot, 'SC.url')), 'Expected SC.url in repo root');
   assert.ok(fs.existsSync(path.join(repoRoot, 'SUPPORT ME.url')), 'Expected SUPPORT ME.url in repo root');
+  const rootUrlFiles = fs
+    .readdirSync(repoRoot, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.url'))
+    .map((entry) => entry.name);
+  assert.ok(rootUrlFiles.length >= 2, 'Expected SC.url and SUPPORT ME.url in repo root');
+  for (const urlFile of rootUrlFiles) {
+    const content = fs.readFileSync(path.join(repoRoot, urlFile), 'utf-8');
+    assert.match(
+      content,
+      /^\[InternetShortcut\]\r?\nURL=https:\/\/[^\s]+/m,
+      `${urlFile} must declare [InternetShortcut] and an explicit URL=https://... scheme`
+    );
+  }
+  const indexDoc = fs.readFileSync(path.join(repoRoot, 'docs', 'INDEX.md'), 'utf-8');
+  assert.ok(
+    indexDoc.includes('SC.url') && indexDoc.includes('GitHub profile shortcut'),
+    'docs/INDEX.md must match SC.url GitHub profile target'
+  );
   const buildPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'build.ps1'), 'utf-8');
   assert.ok(buildPs1.includes("'SC.url'"), 'scripts/build.ps1 must package SC.url');
   assert.ok(buildPs1.includes("'SUPPORT ME.url'"), 'scripts/build.ps1 must package SUPPORT ME.url');

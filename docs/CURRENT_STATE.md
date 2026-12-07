@@ -2,7 +2,7 @@
 
 *Last Updated: 2026-12-07*  
 *Active Branch: `task/hotfix-stability-data-safety`*  
-*Current Milestone: Phase 7 (`v4.0.1` Immediate Hotfix Patch — `Sub-Phase 7.1` `[COMPLETE]`)*
+*Current Milestone: Phase 7 (`v4.0.1` Immediate Hotfix Patch — `Sub-Phase 7.2` `[COMPLETE]`)*
 
 ---
 
@@ -15,7 +15,7 @@
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
 - **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[COMPLETE]` (`6.1`-`6.10` `[COMPLETE]`, shipped as `v4.0.0`)
-- **Phase 7 — v4.0.1 Immediate Hotfix Patch (Crash, Data Loss & Confirmed User Bugs)**: `[IN_PROGRESS]` (`7.1` `[COMPLETE]`, `7.2`-`7.6` `[PLANNED]`)
+- **Phase 7 — v4.0.1 Immediate Hotfix Patch (Crash, Data Loss & Confirmed User Bugs)**: `[IN_PROGRESS]` (`7.1`-`7.2` `[COMPLETE]`, `7.3`-`7.6` `[PLANNED]`)
 
 ---
 
@@ -25,7 +25,7 @@
 | :--- | :--- | :--- |
 | `main` | Clean (`4548bb2`, tag `v4.0.0`) | Stable `v4.0.0` production release baseline |
 | `dev` | Active Integration (`98ea255`) | Integration branch with Phases 0-6 merged `--no-ff` |
-| `task/hotfix-stability-data-safety` | Active (`7.1` `[COMPLETE]`) | Phase 7: `v4.0.1` hotfix patch (`7.1`-`7.6`) |
+| `task/hotfix-stability-data-safety` | Active (`7.1`-`7.2` `[COMPLETE]`) | Phase 7: `v4.0.1` hotfix patch (`7.1`-`7.6`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs) |
 
 ---
@@ -37,7 +37,7 @@
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.0`), `pnpm-workspace.yaml`, `backend/pyproject.toml` (`4.0.0`), `backend/uv.lock` (`4.0.0`), `.github/workflows/ci.yml`, `SC.url`, `SUPPORT ME.url`; legacy `src/`, `assets/`, and 17 untracked v3 folders/zips removed | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
 | **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `README.md`, `CHANGELOG.md` (`[4.0.0]`), `CONTRIBUTING.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-01`..`04.md` synchronized through Sub-Phase `6.10` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11 & Phase 6 specs | `[COMPLETE]` |
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py,cdp_smoke.mjs}`, complete `THIRD_PARTY_LICENSES.md` synced to `uv.lock` (`fastapi 0.165.1`, `uvicorn 0.55.0`, `resvg_py 0.5.0` MIT, `electron 45.6.1`, 0 placeholders), `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `SC.url` + `SUPPORT ME.url` bundled in `releases/v4.0.0.zip`, PyInstaller `--onedir` `backend/run.py`, `pnpm exec electron-builder`, `uv.lock`, `.github/workflows/ci.yml` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
-| **FastAPI Backend (`backend/`)** | Complete Phase 1-6 core + Sub-Phase `7.1`: item-fatal `PIL.Image.DecompressionBombError` (`IMAGE_TOO_LARGE` / HTTP `422`) guards across media prep & thumbnails, `QueueService.run_job()` `except BaseException:` sibling-worker cancellation & terminal DB persistence, guarded `_cleanup_verified_originals()` `stat()`, `runner_task` done-callback, and stale-DB `RUNNING` reconciliation in `stop_job()` | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience + crash-safe queue | `[IN_PROGRESS]` |
+| **FastAPI Backend (`backend/`)** | Complete Phase 1-6 core + Sub-Phases `7.1`-`7.2`: item-fatal `PIL.Image.DecompressionBombError` (`IMAGE_TOO_LARGE` / HTTP `422`) guards, `QueueService.run_job()` `except BaseException:` crash recovery & stale-DB `stop_job()` reconciliation, explicit manual category preservation when `auto_kategori` is off (`category_service.py`, `pipeline_service.py`), and `inject_keywords` AI-blocklist/2-word exemption + prepend + verbatim EXIF embedding (`sanitizer.py`, `pipeline_service.py`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience + crash-safe queue | `[IN_PROGRESS]` |
 | **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `pnpm exec electron-builder --win` pack script, `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ async `safeStorage`, consolidated `getToolsDir()`, cleaned allowlist, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, async DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
 | **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.9`: Results `#resTruncationNotice`, `"Don't show this dialog again"` (`skip_move_originals_confirm`), `openConfirmDialog()` mid-flight async lock, `Settings -> Maintenance & Reset` (`Open Logs Folder`, `Reset Settings`, `Factory Reset`), `SettingsAutosave.cancel()`, `AppStore.resetUiPreferences`/`resetAllState`, Bulk PNG EXIF, 5-key sorts, offline/safeStorage banners, and accessible modals/tables | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[COMPLETE]` |
 
@@ -55,7 +55,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Phase 7 (`v4.0.1` Hotfix Wave — `7.2`-`7.6`)**: Manual category preservation when `auto_kategori` is off, `inject_keywords` exemption/prepend, `SC.url`/`SUPPORT ME.url` `https://` scheme (`7.2`); `enc:v1:` outbound header guard, hidden API key editing & `dev.ps1` `safeStorage`/`-Port` fixes (`7.3`); Windows `msiexec` space-quoting & Factory Reset WAL unlink ordering (`7.4`); `Logs` per-job buffer, `item_update` ID matching & Single/Bulk modal unsaved-edit guards (`7.5`); `v4.0.1` release prep & build (`7.6`).
+- **Phase 7 (`v4.0.1` Hotfix Wave — `7.3`-`7.6`)**: `enc:v1:` outbound header guard, hidden API key editing & `dev.ps1` `safeStorage`/`-Port` fixes (`7.3`); Windows `msiexec` space-quoting & Factory Reset WAL unlink ordering (`7.4`); `Logs` per-job buffer, `item_update` ID matching & Single/Bulk modal unsaved-edit guards (`7.5`); `v4.0.1` release prep & build (`7.6`).
 
 ---
 
@@ -246,13 +246,18 @@
   - Rewrote `README.md` for v4.0.0 MIT/Electron/FastAPI, authored `CHANGELOG.md` `[4.0.0]` (including MIT transition, fresh v4 configuration, and Windows SmartScreen notes while removing historical dingbat symbols), updated `CONTRIBUTING.md` (removing broken `Section 13`), synchronized `AGENTS.md`, `DESIGN.md`, `docs/INDEX.md`, `docs/GIT_POLICY.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, `docs/HANDOFF.md`, and `docs/agent-logs/2026-12-04.md` (with `EMOJI_TOTAL=0`).
   - Removed 17 untracked/ignored local v3 remnants (`v.3.12.1`, `v3.11.1`..`v3.12.3`, `dist_nuitka`, `installers`, `tools`, 6 `.zip` files, `setup.iss`), added `SC.url` + `SUPPORT ME.url` to root and wired them into `scripts/build.ps1`, consolidated Workspace preflight missing-tool banners + spacing (`frontend/pages/workspace.js`, `frontend/styles/{components,pages}.css`), eliminated the `5% -> 1%` dependency progress jump and fixed Ghostscript `[WinError 740]` via unelevated 7-Zip / `msiexec /a` extraction (`backend/app/services/dependency_service.py`), removed the redundant `Path` column and centered `Status`/`Action` in `.rc-dep-table` (`frontend/pages/settings.js`, `frontend/styles/components.css`), and added `Sub-Phase 6.10` release hygiene + banner + dependency regression tests.
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc` + build, `75` frontend `node --test`, `193` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-x64.exe`, `releases/v4.0.0.zip` with 7 verified entries and `FORBIDDEN_IN_DIST=0`, `dist/win-unpacked/resources/{LICENSE,THIRD_PARTY_LICENSES.md}` verified), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.0 bridge=http://127.0.0.1:8765 routes=5 errors=0`).
-- **Sub-Phase 7.1 *(this commit)***:
+- **Sub-Phase 7.1 (`0630013`)**:
   - Caught `PIL.Image.DecompressionBombError` across all Pillow open paths in `backend/app/services/media_prep_service.py` (`prepare_image_for_vision`, `rasterize_svg_to_vision_jpg`, `rasterize_eps_ai_to_thumbnail_jpg`, `_extract_gif_frames_pillow_sync`) and `backend/app/services/thumbnail_service.py` (`seed_thumbnail_from_preview`, `get_or_create_thumbnail`), adding `is_item_fatal` on `MediaPrepError` (propagated via `pipeline_service.py`) so oversized assets fail fast as item-fatal `IMAGE_TOO_LARGE` without auto-retries or tripping the circuit breaker, and thumbnail endpoints return HTTP `422` (`X-Error-Code: IMAGE_TOO_LARGE`).
   - Hardened `QueueService` (`backend/app/services/queue_service.py`): wrapped `run_job()` in `except BaseException:` to cancel/await orphaned `asset_task` and sibling workers, persist redacted terminal `FAILED`/`INTERRUPTED` DB state, and emit `job_finished` before clearing `_active_runtime`; guarded `out_path.stat()`/`is_file()`/`resolve()` in `_cleanup_verified_originals()`; attached a `runner_task` done-callback consuming exceptions and acting as a DB/runtime backstop; and reconciled stale DB `RUNNING`/`STOPPING` rows in `stop_job()` when no live runner exists.
   - Added 5 unit and integration regression tests (`tests/backend/unit/{test_media_prep_service,test_queue_and_pipeline}.py`, `tests/backend/integration/test_phase4_api_and_ws.py`), passing `.\.venv\Scripts\pytest.exe -c backend/pyproject.toml tests/backend/ -v` (`198 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`).
+- **Sub-Phase 7.2 *(this commit)***:
+  - Updated `resolve_adobe_stock_category()` and `resolve_shutterstock_category()` (`backend/app/services/category_service.py`) to normalize and return explicit/persisted category values even when `auto_category=False` (skipping only heuristic keyword-scoring and video default fallback), while gating AI-hallucinated category persistence in `backend/app/services/pipeline_service.py` when `config.auto_category` is `False`.
+  - Updated `sanitize_keywords()` (`backend/app/core/sanitizer.py`) so `inject_keywords` undergo lightweight structural normalization (`_normalize_single_manual_keyword`) without AI trademark/general blocklists or the 2-word cap and prepend ahead of sanitized AI keywords (trimming trailing AI tags under `target_count`, keeping Vecteezy filetype stripping on export), and updated `pipeline_service.py` to pass `preserve_manual_keywords=True` and `inject_keywords=""` to `embed_metadata()`.
+  - Updated `SC.url` (`URL=https://github.com/riiicil`) and `SUPPORT ME.url` (`URL=https://s.id/rjsupport`) to `[InternetShortcut]` with explicit `https://` schemes and aligned `docs/INDEX.md:43` (`GitHub profile shortcut`).
+  - Added unit and contract regression tests (`tests/backend/unit/{test_category_and_csv_service,test_ai_prompt_and_sanitizer,test_queue_and_pipeline}.py`, `tests/frontend/ui_contracts_and_lint.test.mjs`), passing `.\scripts\check.ps1` (`[CHECK_OK]`: `201` backend `pytest`, `75` frontend `node --test`, Ruff & Electron `tsc` clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- Execute **Sub-Phase 7.2** on `task/hotfix-stability-data-safety` (`fix(export): preserve manual categories, inject_keywords, and shortcuts`): preserve persisted manual Adobe Stock/Shutterstock categories when `auto_kategori` is off, exempt/prepend `inject_keywords` ahead of AI keywords (keeping Vecteezy filetype strip on export), and fix `https://` in `SC.url` and `SUPPORT ME.url` plus `docs/INDEX.md:43`.
+- Execute **Sub-Phase 7.3** on `task/hotfix-stability-data-safety` (`fix(secrets): block enc:v1 leaks, string bypass, and hidden key edits`): reject undecrypted `enc:v1:` tokens in outbound AI headers, normalize string key pools before unmasking, reject `\u2022` fragments, keep `#wsApiKeysInput` password-style editable while masked, and fix `scripts/dev.ps1` + Electron `RJ_BRIDGE_PORT`/`safe_storage_ok` sync.

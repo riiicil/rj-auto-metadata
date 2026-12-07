@@ -40,7 +40,7 @@ RJ_Auto_Metadata/
 ├── CONTRIBUTING.md                  # Bug report & contribution guidelines
 ├── LICENSE                          # MIT License (see ADR-007)
 ├── THIRD_PARTY_LICENSES.md          # Generated dependency & asset notices
-├── SC.url                           # GitHub repository shortcut packaged in release ZIP
+├── SC.url                           # GitHub profile shortcut packaged in release ZIP
 ├── SUPPORT ME.url                   # Support link shortcut packaged in release ZIP
 ├── package.json                     # Root workspace manifest (v4.0.0) & scripts
 ├── pnpm-lock.yaml                   # Locked Node/Electron dependency graph

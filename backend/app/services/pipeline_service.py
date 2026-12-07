@@ -570,15 +570,18 @@ async def process_single_asset(
             is_fatal=False,
         )
 
-    as_cat, ss_cat = resolve_categories(
-        ai_adobe_category=sanitized["adobe_stock_category"],
-        ai_shutterstock_category=sanitized["shutterstock_category"],
-        title=sanitized["title"],
-        description=sanitized["description"],
-        keywords=sanitized["keywords"],
-        is_video=prepared.is_video,
-        auto_category=config.auto_category,
-    )
+    if config.auto_category:
+        as_cat, ss_cat = resolve_categories(
+            ai_adobe_category=sanitized["adobe_stock_category"],
+            ai_shutterstock_category=sanitized["shutterstock_category"],
+            title=sanitized["title"],
+            description=sanitized["description"],
+            keywords=sanitized["keywords"],
+            is_video=prepared.is_video,
+            auto_category=True,
+        )
+    else:
+        as_cat, ss_cat = "", ""
 
     resolved_platform_meta: dict[str, str] = {}
     if config.auto_detect_mature_nudity:
@@ -657,7 +660,8 @@ async def process_single_asset(
             description=sanitized["description"],
             keywords=sanitized["keywords"],
             keyword_count=prompt_cfg.keyword_count,
-            inject_keywords=prompt_cfg.inject_keywords,
+            inject_keywords="",
+            preserve_manual_keywords=True,
         ),
         embedding_enabled=config.embedding_enabled,
         embed_png_xmp=config.embed_png_xmp,

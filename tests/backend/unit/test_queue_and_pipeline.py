@@ -1861,3 +1861,157 @@ async def test_subphase71_cleanup_guards_stat_and_stop_job_reconciles_stale_db_r
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase_72_pipeline_preserves_inject_keywords_exif_and_auto_category_off(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.core.ai_client import AsyncAiClient
+    from app.services.csv_service import CsvExportItem, export_items_to_csvs
+    from app.services.exif_service import ExifMetadata, format_exif_keywords
+    from app.services.pipeline_service import build_pipeline_config, process_single_asset
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        captured_exif: list[ExifMetadata] = []
+
+        async def fake_embed(
+            _file_path: Path | str,
+            metadata: ExifMetadata,
+            *_args,
+            **_kwargs,
+        ) -> ExifWriteResult:
+            captured_exif.append(metadata)
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        def ai_handler(request: httpx.Request) -> httpx.Response:
+            payload = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "title": "Minimal Studio Product Composition",
+                                    "description": "Clean studio photograph with soft daylight shadows.",
+                                    "keywords": [
+                                        "best",
+                                        "iPhone",
+                                        "three word ai phrase",
+                                        "minimal",
+                                        "studio",
+                                        "daylight",
+                                    ],
+                                    "adobe_stock_category": "11",
+                                    "shutterstock_category": "Nature",
+                                }
+                            )
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return httpx.Response(200, json=payload, request=request)
+
+        src = _create_sample_jpg(tmp_path / "in" / "product.jpg")
+        out_dir = tmp_path / "out"
+        work_dir = tmp_path / "work"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        settings_payload = {
+            "provider": "OpenAI",
+            "api_keys_by_provider": {"OpenAI": ["sk-test-subphase72-0001"]},
+            "selected_model_by_provider": {"OpenAI": "gpt-4o-mini"},
+            "output_dir": str(out_dir),
+            "auto_kategori": False,
+            "keyword_count": 7,
+            "inject_keywords": "white background, copy space, isolated, Apple, three word custom phrase, vector",
+            "embedding": "Enable",
+            "rename": False,
+        }
+        config = build_pipeline_config(settings_payload, output_dir=str(out_dir))
+        ai_client = AsyncAiClient(
+            provider="OpenAI",
+            model=config.model,
+            api_keys=["sk-test-subphase72-0001"],
+            transport=httpx.MockTransport(ai_handler),
+        )
+        try:
+            result = await process_single_asset(
+                src,
+                config=config,
+                ai_client=ai_client,
+                job_work_dir=work_dir,
+                force_cancel_event=asyncio.Event(),
+            )
+        finally:
+            await ai_client.aclose()
+
+        assert result.status == ItemStatus.COMPLETED
+        # auto_kategori=False must ignore AI-hallucinated categories during batch generation
+        assert result.adobe_category_id == ""
+        assert result.shutterstock_category == ""
+        # User-injected keywords prepend intact; trailing AI tags trim to keyword_count=7
+        assert result.keywords == (
+            "white background",
+            "copy space",
+            "isolated",
+            "Apple",
+            "three word custom phrase",
+            "vector",
+            "minimal",
+        )
+
+        # EXIF embed preserves injected phrases verbatim via preserve_manual_keywords=True & inject_keywords=""
+        assert len(captured_exif) == 1
+        exif_meta = captured_exif[0]
+        assert exif_meta.preserve_manual_keywords is True
+        assert exif_meta.inject_keywords == ""
+        formatted_exif_tags = format_exif_keywords(
+            exif_meta.keywords,
+            keyword_count=exif_meta.keyword_count,
+            inject_keywords=exif_meta.inject_keywords,
+            preserve_manual_keywords=exif_meta.preserve_manual_keywords,
+        )
+        assert formatted_exif_tags == list(result.keywords)
+
+        # CSV export keeps injected phrases across platforms and strips "vector" strictly on Vecteezy
+        csv_dir = tmp_path / "csv"
+        csv_res = export_items_to_csvs(
+            csv_dir,
+            [
+                CsvExportItem(
+                    filename="product.jpg",
+                    title=result.title,
+                    description=result.description,
+                    keywords=result.keywords,
+                    adobe_category=result.adobe_category_id,
+                    shutterstock_category=result.shutterstock_category,
+                )
+            ],
+            platforms=("adobe_stock", "vecteezy"),
+            auto_category=False,
+        )
+        assert csv_res.ok is True
+
+        as_rows = _read_csv_rows(csv_dir / PLATFORM_FILENAMES["adobe_stock"])
+        as_tags = [t.strip() for t in as_rows[1][2].split(",")]
+        assert as_tags == list(result.keywords)
+        assert as_rows[1][3] == ""
+
+        vz_rows = _read_csv_rows(csv_dir / PLATFORM_FILENAMES["vecteezy"])
+        vz_tags = [t.strip() for t in vz_rows[1][3].split(",")]
+        assert "white background" in vz_tags
+        assert "copy space" in vz_tags
+        assert "isolated" in vz_tags
+        assert "apple" in vz_tags
+        assert "three word custom phrase" in vz_tags
+        assert "minimal" in vz_tags
+        assert "vector" not in vz_tags
+    finally:
+        reset_engine()
+        reset_settings_cache()

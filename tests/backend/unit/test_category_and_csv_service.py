@@ -65,7 +65,11 @@ def test_adobe_stock_and_shutterstock_ai_first_category_resolution() -> None:
         resolve_adobe_stock_category("", "Fresh coffee cup", "", ["mountain", "landscape"]) == "11"
     )
     assert resolve_adobe_stock_category("", "zzz", "qqq", ["xxx"]) == ""
-    assert resolve_adobe_stock_category("11", "Mountain", "", ["nature"], auto_category=False) == ""
+    # auto_category=False preserves explicit/persisted categories while skipping keyword fallback
+    assert resolve_adobe_stock_category("11", "Mountain", "", ["nature"], auto_category=False) == "11"
+    assert resolve_adobe_stock_category("10584", "Mountain", "", ["nature"], auto_category=False) == "11"
+    assert resolve_adobe_stock_category("", "Mountain", "", ["nature"], auto_category=False) == ""
+    assert resolve_adobe_stock_category("invalid", "Mountain", "", ["nature"], auto_category=False) == ""
 
     # Shutterstock AI-first resolution + pure "Arts" label + typo fix
     assert resolve_shutterstock_category("Arts", "zzz", "", [], is_video=False) == "Arts"
@@ -91,13 +95,25 @@ def test_adobe_stock_and_shutterstock_ai_first_category_resolution() -> None:
     ):
         assert resolve_shutterstock_category(img_only, "zzz", "qqq", ["xxx"], is_video=True) == "Nature"
 
-    # auto_category=False disables BOTH image AND video Shutterstock categories consistently
+    # auto_category=False preserves explicit Shutterstock categories (image & video) while skipping fallback
     assert (
         resolve_shutterstock_category("Nature", "Mountain", "", ["nature"], is_video=False, auto_category=False)
-        == ""
+        == "Nature"
     )
     assert (
         resolve_shutterstock_category("Nature", "Mountain", "", ["nature"], is_video=True, auto_category=False)
+        == "Nature"
+    )
+    assert (
+        resolve_shutterstock_category("", "Mountain", "", ["nature"], is_video=False, auto_category=False)
+        == ""
+    )
+    assert (
+        resolve_shutterstock_category("", "Mountain", "", ["nature"], is_video=True, auto_category=False)
+        == ""
+    )
+    assert (
+        resolve_shutterstock_category("Celebrities", "Mountain", "", ["nature"], is_video=True, auto_category=False)
         == ""
     )
 
@@ -659,3 +675,128 @@ def test_csv_export_preserves_manual_editorial_and_multiword_keywords(tmp_path: 
     assert "white background" in vz_tags
     assert "new york city skyline" in vz_tags
     assert "vector" not in vz_tags
+
+
+def test_csv_export_preserves_manual_categories_when_auto_category_off(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    items = [
+        CsvExportItem(
+            filename="manual_photo.jpg",
+            title="Fresh Coffee Cup on Wooden Desk.",
+            description="Hot espresso cup on table.",
+            keywords=("coffee", "drink", "cafe"),
+            adobe_category="7",
+            shutterstock_category="Food and drink",
+            is_video=False,
+        ),
+        CsvExportItem(
+            filename="blank_photo.jpg",
+            title="Fresh Coffee Cup on Wooden Desk.",
+            description="Hot espresso cup on table.",
+            keywords=("coffee", "drink", "cafe"),
+            adobe_category="",
+            shutterstock_category="",
+            is_video=False,
+        ),
+        CsvExportItem(
+            filename="manual_clip.mp4",
+            title="Mountain River Aerial Clip.",
+            description="Drone view over alpine river.",
+            keywords=("mountain", "nature", "river"),
+            adobe_category="21",
+            shutterstock_category="Nature",
+            is_video=True,
+        ),
+        CsvExportItem(
+            filename="blank_clip.mp4",
+            title="Mountain River Aerial Clip.",
+            description="Drone view over alpine river.",
+            keywords=("mountain", "nature", "river"),
+            adobe_category="",
+            shutterstock_category="",
+            is_video=True,
+        ),
+    ]
+
+    csv_dir = tmp_path / "direct_export"
+    result = export_items_to_csvs(
+        csv_dir,
+        items,
+        platforms=("adobe_stock", "shutterstock"),
+        auto_category=False,
+    )
+    assert result.ok is True
+
+    as_rows = _read_csv(csv_dir / PLATFORM_FILENAMES["adobe_stock"])
+    assert [row[3] for row in as_rows[1:]] == ["7", "", "21", ""]
+
+    ss_rows = _read_csv(csv_dir / PLATFORM_FILENAMES["shutterstock"])
+    assert [row[3] for row in ss_rows[1:]] == ["Food and drink", "", "Nature", ""]
+
+    # Also verify SQLite export_job_csvs() honors persisted manual categories when auto_category=False
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "appdata"))
+    reset_engine()
+    try:
+        init_db()
+        db_csv_dir = tmp_path / "db_export"
+        with Session(get_engine()) as session:
+            job = Job(
+                job_uid="manual-cat-job",
+                status=JobStatus.COMPLETED,
+                input_dir=str(tmp_path),
+                output_dir=str(tmp_path),
+            )
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            assert job.id is not None
+
+            session.add(
+                JobItem(
+                    job_id=job.id,
+                    source_path=str(tmp_path / "manual_photo.jpg"),
+                    output_path=str(tmp_path / "manual_photo.jpg"),
+                    filename="manual_photo.jpg",
+                    media_type="image",
+                    status=ItemStatus.COMPLETED,
+                    title="Fresh Coffee Cup on Wooden Desk.",
+                    description="Hot espresso cup on table.",
+                    keywords_json=json.dumps(["coffee", "drink"]),
+                    adobe_category_id="7",
+                    shutterstock_category="Food and drink",
+                )
+            )
+            session.add(
+                JobItem(
+                    job_id=job.id,
+                    source_path=str(tmp_path / "blank_photo.jpg"),
+                    output_path=str(tmp_path / "blank_photo.jpg"),
+                    filename="blank_photo.jpg",
+                    media_type="image",
+                    status=ItemStatus.COMPLETED,
+                    title="Fresh Coffee Cup on Wooden Desk.",
+                    description="Hot espresso cup on table.",
+                    keywords_json=json.dumps(["coffee", "drink"]),
+                    adobe_category_id="",
+                    shutterstock_category="",
+                )
+            )
+            session.commit()
+
+            db_res = export_job_csvs(
+                session,
+                job.id,
+                db_csv_dir,
+                platforms=("adobe_stock", "shutterstock"),
+                auto_category=False,
+            )
+            assert db_res.ok is True
+
+        db_as_rows = _read_csv(db_csv_dir / PLATFORM_FILENAMES["adobe_stock"])
+        assert [row[3] for row in db_as_rows[1:]] == ["7", ""]
+        db_ss_rows = _read_csv(db_csv_dir / PLATFORM_FILENAMES["shutterstock"])
+        assert [row[3] for row in db_ss_rows[1:]] == ["Food and drink", ""]
+    finally:
+        reset_engine()

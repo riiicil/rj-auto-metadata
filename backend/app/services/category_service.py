@@ -255,12 +255,12 @@ def resolve_adobe_stock_category(
     *,
     auto_category: bool = True,
 ) -> str:
-    """Resolve Adobe Stock CSV ID (``1..21``) using AI output first and weighted keywords as fallback."""
+    """Resolve Adobe Stock CSV ID (``1..21``) honoring explicit values first, then optional weighted fallback."""
+    explicit_resolved = normalize_adobe_stock_ai_category(ai_category)
+    if explicit_resolved:
+        return explicit_resolved
     if not auto_category:
         return ""
-    ai_resolved = normalize_adobe_stock_ai_category(ai_category)
-    if ai_resolved:
-        return ai_resolved
     return _score_weighted_categories(
         ADOBE_STOCK_SEED_TERMS,
         title,
@@ -279,12 +279,12 @@ def resolve_shutterstock_category(
     is_video: bool = False,
     auto_category: bool = True,
 ) -> str:
-    """Resolve Shutterstock category using AI output first, honoring ``auto_category`` consistently."""
+    """Resolve Shutterstock category honoring explicit values first, then optional weighted fallback."""
+    explicit_resolved = normalize_shutterstock_ai_category(ai_category, is_video=is_video)
+    if explicit_resolved:
+        return explicit_resolved
     if not auto_category:
         return ""
-    ai_resolved = normalize_shutterstock_ai_category(ai_category, is_video=is_video)
-    if ai_resolved:
-        return ai_resolved
 
     allowed_keys = SHUTTERSTOCK_VIDEO_CATEGORIES if is_video else SHUTTERSTOCK_IMAGE_CATEGORIES
     candidates = {cat: SHUTTERSTOCK_SEED_TERMS[cat] for cat in allowed_keys}
