@@ -457,6 +457,7 @@ async def process_single_asset(
                 error_code=exc.code,
                 error_message=str(exc),
                 is_fatal=False,
+                is_item_fatal=exc.is_item_fatal,
             )
 
         if prepared.vision_paths:

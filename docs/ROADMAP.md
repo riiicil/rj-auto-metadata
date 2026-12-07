@@ -1,6 +1,6 @@
 # Project Roadmap — RJ Auto Metadata v4
 
-This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** across Phases 0-6, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
+This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** and post-release maintenance waves across Phases 0-7+, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
 
 ---
 
@@ -15,6 +15,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 4** | `task/queue-orchestrator-ws` | Curator-style `QueueService`, non-destructive pipeline, 3-failure circuit breaker, Graceful/Force Stop, REST & `/ws/jobs` | `[COMPLETE]` |
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
 | **Phase 6** | `task/packaging-release` | Pre-release hardening, cleanup & `v4.0.0` release readiness (`6.1`-`6.10`) | `[COMPLETE]` |
+| **Phase 7** | `task/hotfix-stability-data-safety` | `v4.0.1` immediate hotfix patch: crash recovery, data safety & confirmed user bugs (`7.1`-`7.6`) | `[IN_PROGRESS]` |
 
 ---
 
@@ -348,3 +349,27 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 - [x] Bump canonical root `package.json` to `4.0.0`, synchronize `electron/package.json` and `backend/pyproject.toml` via `scripts/sync_version.py`, refresh `backend/uv.lock` (`4.0.0`), sync `.venv` (`--extra dev --extra build --frozen`), and regenerate `THIRD_PARTY_LICENSES.md`.
 - [x] Clean up 17 untracked/ignored local v3 remnants (`v3.11.*`/`v3.12.*` folders/zips, `dist_nuitka/`, `installers/`, `tools/`, `setup.iss`), copy `SC.url` + `SUPPORT ME.url` to root and bundle them in `scripts/build.ps1` `releases/v4.0.0.zip`, and add `Sub-Phase 6.10` hygiene contracts to `tests/frontend/ui_contracts_and_lint.test.mjs`.
 - [x] Pass full `.\scripts\check.ps1` (`[VERSION_OK] 4.0.0`, Electron `tsc` + build, `74` frontend `node --test`, `192` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe`, `dist/RJ Auto Metadata-Portable-4.0.0-x64.exe`, `releases/v4.0.0.zip` w/ 7 verified entries), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.0 routes=5 errors=0`); awaiting owner approval for `Section 7.C` merge, tag, and push.
+
+---
+
+### Phase 7: v4.0.1 Immediate Hotfix Patch (`task/hotfix-stability-data-safety`) `[IN_PROGRESS]`
+
+#### Sub-Phase 7.1 — `fix(queue): guard DecompressionBombError and run_job crash wedge` `[COMPLETE]`
+- [x] Catch `PIL.Image.DecompressionBombError` across all Pillow open paths in `backend/app/services/media_prep_service.py` (`prepare_image_for_vision`, `rasterize_svg_to_vision_jpg`, `rasterize_eps_ai_to_thumbnail_jpg`, `_extract_gif_frames_pillow_sync`) and `backend/app/services/thumbnail_service.py` (`seed_thumbnail_from_preview`, `get_or_create_thumbnail`), mapping to item-fatal `MediaPrepError(code="IMAGE_TOO_LARGE", is_item_fatal=True)` (propagated via `pipeline_service.py`) and HTTP `422` `ThumbnailError(code="IMAGE_TOO_LARGE", status_code=422)`.
+- [x] Harden `QueueService` (`backend/app/services/queue_service.py`): guard `out_path.stat()`/`is_file()`/`resolve()` in `_cleanup_verified_originals()`; cancel/await orphaned `asset_task` and sibling workers on worker crash or cancellation; wrap `run_job()` in `except BaseException:` to persist terminal `FAILED`/`INTERRUPTED` DB state and emit `job_finished` before clearing `_active_runtime`; attach a `runner_task` done-callback consuming exceptions cleanly; and reconcile stale DB `RUNNING`/`STOPPING` jobs in `stop_job()` when no live in-memory runner exists.
+- [x] Add unit and integration regression tests (`tests/backend/unit/{test_media_prep_service,test_queue_and_pipeline}.py`, `tests/backend/integration/test_phase4_api_and_ws.py`); pass `.\.venv\Scripts\pytest.exe -c backend/pyproject.toml tests/backend/ -v` (`198 passed`), Ruff clean, and `.\scripts\check.ps1` (`[CHECK_OK]`) + inline docs updated & committed.
+
+#### Sub-Phase 7.2 — `fix(export): preserve manual categories, inject_keywords, and shortcuts` `[PLANNED]`
+- [ ] Honor persisted manual Adobe Stock / Shutterstock categories when `auto_kategori` is `False`; exempt `inject_keywords` from AI blocklists/2-word caps while prepending ahead of AI tags and retaining Vecteezy filetype stripping; fix `https://` in `SC.url` and `SUPPORT ME.url`.
+
+#### Sub-Phase 7.3 — `fix(secrets): block enc:v1 leaks, string bypass, and hidden key edits` `[PLANNED]`
+- [ ] Reject undecrypted `enc:v1:...` tokens in outbound headers, normalize string key pools before unmasking, reject `\u2022` fragments, make `#wsApiKeysInput` password-style editable while masked, and fix `scripts/dev.ps1` + Electron `RJ_BRIDGE_PORT` / `safe_storage_ok` sync.
+
+#### Sub-Phase 7.4 — `fix(tools): fix msiexec space quoting and Factory Reset WAL unlink` `[PLANNED]`
+- [ ] Fix Windows `msiexec /a` `TARGETDIR="..."` quoting for usernames with spaces in `dependency_service.py`, and run `PRAGMA wal_checkpoint(TRUNCATE)` + unlink `metadata.sqlite3` before `-wal`/`-shm` in `system.py`.
+
+#### Sub-Phase 7.5 — `fix(ui): fix Logs eviction, item_update ID match, and modal edit loss` `[PLANNED]`
+- [ ] Separate per-job hydrated logs from the live 500-entry ring buffer, match `item_update` strictly by `item_id` when present, and guard Single/Bulk Metadata Editor modals against silent unsaved-edit loss.
+
+#### Sub-Phase 7.6 — `chore(release): prepare v4.0.1 hotfix docs, changelog, and build` `[PLANNED]`
+- [ ] Bump version to `4.0.1`, sync manifests + `backend/uv.lock`, update `CHANGELOG.md` `[4.0.1]` and docs, pass `.\scripts\check.ps1`, `.\scripts\build.ps1 -Clean`, and `node scripts/cdp_smoke.mjs --mode dist`.

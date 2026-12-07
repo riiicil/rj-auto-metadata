@@ -727,3 +727,158 @@ def test_phase6_1_mixed_format_cleanup_force_stop_and_model_refusal_isolation(
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_subphase71_decompression_bomb_thumbnail_422_crash_recovery_and_stale_stop_rest(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+    from sqlmodel import Session, select
+
+    from app.db.database import get_engine
+    from app.db.models import ItemStatus, Job, JobItem, JobStatus
+    from app.services import media_prep_service, queue_service
+
+    _isolated_integration_env(monkeypatch, tmp_path)
+    try:
+        token = get_bridge_token()
+        with TestClient(app, headers={"X-Bridge-Token": token}) as tc:
+            put_res = tc.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "model": "test-vision-model",
+                    "selected_model_by_provider": {"OpenAI": "test-vision-model"},
+                    "api_keys_by_provider": {"OpenAI": ["sk-phase71-integration-key"]},
+                    "workers": 1,
+                    "delay": 0,
+                    "auto_retry": False,
+                    "auto_export_csv": False,
+                    "embedding": "Disable",
+                },
+            )
+            assert put_res.status_code == 200
+
+            in_dir = tmp_path / "in_p71_thumb"
+            out_dir = tmp_path / "out_p71_thumb"
+            bomb_img = _make_jpg(in_dir / "oversized_bomb.jpg")
+            ok_img = _make_jpg(in_dir / "normal_ok.jpg")
+
+            # Stage folder so /api/folders/thumbnail allowlists it
+            inspect_resp = tc.post(
+                "/api/folders/inspect-sources",
+                json={"source_paths": [str(in_dir)], "output_dir": str(out_dir)},
+            )
+            assert inspect_resp.status_code == 200
+
+            real_open = Image.open
+
+            def selective_bomb_open(fp, *args, **kwargs):
+                if "oversized_bomb" in str(fp):
+                    raise Image.DecompressionBombError(
+                        "Image size (250000000 pixels) exceeds limit of 178956970 pixels."
+                    )
+                return real_open(fp, *args, **kwargs)
+
+            monkeypatch.setattr(media_prep_service.Image, "open", selective_bomb_open)
+
+            # 1) /api/folders/thumbnail returns HTTP 422 IMAGE_TOO_LARGE (not 500)
+            folder_thumb = tc.get("/api/folders/thumbnail", params={"path": str(bomb_img)})
+            assert folder_thumb.status_code == 422
+            assert folder_thumb.headers.get("X-Error-Code") == "IMAGE_TOO_LARGE"
+
+            # 2) Batch completes with item-fatal DecompressionBombError; /api/assets/{id}/thumbnail returns 422
+            queue = get_queue_service()
+            queue._transport = httpx.MockTransport(
+                lambda req: httpx.Response(200, json=_chat_ok("Recovered Normal Asset"), request=req)
+            )
+            create_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_dir), "output_dir": str(out_dir)},
+            )
+            assert create_resp.status_code == 201
+            job1_id = create_resp.json()["job"]["id"]
+            done1 = _wait_for_job_terminal(tc, job1_id)
+            assert done1["status"] == "partial_failed"
+            assert done1["completed_items"] == 1
+            assert done1["failed_items"] == 1
+
+            items_resp = tc.get(f"/api/jobs/{job1_id}/items")
+            assert items_resp.status_code == 200
+            items_by_name = {it["filename"]: it for it in items_resp.json()["items"]}
+            bomb_item = items_by_name[bomb_img.name]
+            assert bomb_item["status"] == "failed"
+            assert bomb_item["error_code"] == "IMAGE_TOO_LARGE"
+            assert items_by_name[ok_img.name]["status"] == "completed"
+
+            asset_thumb = tc.get(f"/api/assets/{bomb_item['id']}/thumbnail")
+            assert asset_thumb.status_code == 422
+            assert asset_thumb.headers.get("X-Error-Code") == "IMAGE_TOO_LARGE"
+
+            # 3) Unhandled worker exception via REST transitions job to failed without wedging queue
+            orig_process = queue_service.process_single_asset
+
+            async def crash_worker(*_args, **_kwargs):
+                raise RuntimeError("Unhandled worker explosion")
+
+            monkeypatch.setattr(queue_service, "process_single_asset", crash_worker)
+            in_crash = tmp_path / "in_p71_crash"
+            out_crash = tmp_path / "out_p71_crash"
+            _make_jpg(in_crash / "boom.jpg")
+
+            crash_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_crash), "output_dir": str(out_crash)},
+            )
+            assert crash_resp.status_code == 201
+            crash_job_id = crash_resp.json()["job"]["id"]
+            crash_done = _wait_for_job_terminal(tc, crash_job_id)
+            assert crash_done["status"] == "failed"
+            assert "RuntimeError" in (crash_done["error_message"] or "")
+
+            # Subsequent job starts cleanly (NOT 409 JOB_ALREADY_RUNNING)
+            monkeypatch.setattr(queue_service, "process_single_asset", orig_process)
+            in_after = tmp_path / "in_p71_after"
+            out_after = tmp_path / "out_p71_after"
+            _make_jpg(in_after / "after.jpg")
+            after_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_after), "output_dir": str(out_after)},
+            )
+            assert after_resp.status_code == 201
+            after_done = _wait_for_job_terminal(tc, after_resp.json()["job"]["id"])
+            assert after_done["status"] == "completed"
+
+            # 4) Stale DB RUNNING row reconciled via POST /api/jobs/{id}/stop unblocks new jobs
+            with Session(get_engine()) as session:
+                stale_job = session.get(Job, after_done["id"])
+                assert stale_job is not None
+                stale_job.status = JobStatus.RUNNING
+                session.add(stale_job)
+                stale_item = session.exec(
+                    select(JobItem).where(JobItem.job_id == after_done["id"])
+                ).one()
+                stale_item.status = ItemStatus.RUNNING
+                session.add(stale_item)
+                session.commit()
+
+            blocked_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_after), "output_dir": str(out_after)},
+            )
+            assert blocked_resp.status_code == 409
+
+            reconcile_resp = tc.post(f"/api/jobs/{after_done['id']}/stop", json={"mode": "force"})
+            assert reconcile_resp.status_code == 200
+            assert reconcile_resp.json()["status"] == "interrupted"
+
+            unblocked_resp = tc.post(
+                "/api/jobs",
+                json={"input_dir": str(in_after), "output_dir": str(out_after), "auto_start": False},
+            )
+            assert unblocked_resp.status_code == 201
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()
