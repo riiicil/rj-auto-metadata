@@ -1,8 +1,8 @@
 # Current Project State — RJ Auto Metadata
 
-*Last Updated: 2026-12-07*  
-*Active Branch: `task/hotfix-stability-data-safety`*  
-*Current Milestone: Phase 7 (`v4.0.1` Immediate Hotfix Patch — `Sub-Phase 7.6` `[COMPLETE]`, awaiting owner test-drive & release approval)*
+*Last Updated: 2026-12-12*  
+*Active Branch: `task/security-electron-hardening`*  
+*Current Milestone: Phase 8 (`v4.0.2` Security, Electron Lifecycle & Active-Job Locking Patch — `Sub-Phase 8.1` `[COMPLETE]`)*
 
 ---
 
@@ -15,7 +15,8 @@
 - **Phase 4 — Queue Service, Orchestrator, Stop & WebSocket API**: `[COMPLETE]` (`Sub-Phase 4.1` `[COMPLETE]`, `Sub-Phase 4.2` `[COMPLETE]`)
 - **Phase 5 — Electron Shell, Zero-Build Vanilla ESM & Addendum 4/5/6/7/8/9/10/11 Studio UI**: `[COMPLETE]` (`5.1`-`5.42` + post-5.42 polish `[COMPLETE]`)
 - **Phase 6 — Pre-Release Hardening, Cleanup & v4.0.0 Release Readiness**: `[COMPLETE]` (`6.1`-`6.10` `[COMPLETE]`, shipped as `v4.0.0`)
-- **Phase 7 — v4.0.1 Immediate Hotfix Patch (Crash, Data Loss & Confirmed User Bugs)**: `[COMPLETE]` (`7.1`-`7.6` `[COMPLETE]`, paused at Owner Checkpoint for `v4.0.1` test-drive & cutover)
+- **Phase 7 — v4.0.1 Immediate Hotfix Patch (Crash, Data Loss & Confirmed User Bugs)**: `[COMPLETE]` (`7.1`-`7.6` `[COMPLETE]`, merged to `dev` `b192b83`, shipped as `v4.0.1` `fb2c94e`)
+- **Phase 8 — v4.0.2 Security, Electron Lifecycle & Active-Job Locking Patch**: `[IN_PROGRESS]` (`Sub-Phase 8.1` `[COMPLETE]`; `8.2`-`8.5` `[PLANNED]`)
 
 ---
 
@@ -23,9 +24,9 @@
 
 | Branch | Status | Purpose |
 | :--- | :--- | :--- |
-| `main` | Clean (`4548bb2`, tag `v4.0.0`) | Stable `v4.0.0` production release baseline |
-| `dev` | Active Integration (`98ea255`) | Integration branch with Phases 0-6 merged `--no-ff` |
-| `task/hotfix-stability-data-safety` | Active (`7.1`-`7.6` `[COMPLETE]`, awaiting owner test-drive & merge) | Phase 7: `v4.0.1` hotfix patch (`7.1`-`7.6`) |
+| `main` | Clean (`fb2c94e`, tag `v4.0.1`) | Stable `v4.0.1` production release baseline |
+| `dev` | Active Integration (`b192b83`) | Integration branch with Phases 0-7 merged `--no-ff` |
+| `task/security-electron-hardening` | Active (`8.1` `[COMPLETE]`; `8.2`-`8.5` `[PLANNED]`) | Phase 8: `v4.0.2` security, Electron & active-job locking patch (`8.1`-`8.5`) |
 | `legacy` | Archive (`4c9d519`) | Read-only v3.12.3 archive branch (preserves AGPL-3.0 codebase & legacy docs) |
 
 ---
@@ -35,9 +36,9 @@
 | Subsystem | Current State | Target v4 State | Status |
 | :--- | :--- | :--- | :---: |
 | **Git & Workspace Root** | `legacy` archived at `4c9d519`; `.gitattributes`, anchored `.gitignore`, `LICENSE` (MIT), `package.json` (`4.0.1`), `pnpm-workspace.yaml`, `backend/pyproject.toml` (`4.0.1`), `backend/uv.lock` (`4.0.1`), `.github/workflows/ci.yml`, `SC.url`, `SUPPORT ME.url`; legacy `src/`, `assets/`, and 17 untracked v3 folders/zips removed | Clean `main`/`dev`/`legacy` + `pnpm` workspace + gitignored `bahan/`, `scratch/`, `/v*/`, `/tools/` | `[COMPLETE]` |
-| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `README.md` (`4.0.1`), `CHANGELOG.md` (`[4.0.1]`), `CONTRIBUTING.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-{01,02,03,04,07}.md` synchronized through Sub-Phase `7.6` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11, Phase 6 & Phase 7 specs | `[COMPLETE]` |
+| **Governance & Reference Specs** | `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `README.md` (`4.0.1`), `CHANGELOG.md` (`[4.0.1]`), `CONTRIBUTING.md`, `docs/{INDEX,DOCS_STYLE,ARCHITECTURE,GIT_POLICY,CURRENT_STATE,HANDOFF,ROADMAP,DECISIONS}.md`, `docs/references/{platform_csv_schemas,exiftool_format_matrix}.md`, `docs/agent-logs/2026-11-{28,29,30}.md`, `2026-12-{01,02,03,04,07,12}.md` synchronized through Sub-Phase `8.1` | Full English zero-emoji governance suite + formal ADRs + Addendum 4-11, Phase 6, Phase 7 & Phase 8 specs | `[COMPLETE]` |
 | **Packaging, Scripts & Licenses (`scripts/`, `THIRD_PARTY_LICENSES.md`)** | `scripts/{dev.ps1,app.ps1,app.bat,check.ps1,build.ps1,generate_licenses.py,sync_version.py,cdp_smoke.mjs}`, complete `THIRD_PARTY_LICENSES.md` synced to `uv.lock` (`fastapi 0.165.1`, `uvicorn 0.55.0`, `resvg_py 0.5.0` MIT, `electron 45.6.1`, 0 placeholders), `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `SC.url` + `SUPPORT ME.url` (`https://`) bundled in `releases/v4.0.1.zip`, PyInstaller `--onedir` `backend/run.py`, `pnpm exec electron-builder`, `uv.lock`, `.github/workflows/ci.yml` | Unified v4 dev/app launchers, offline verifier, single-source SemVer sync, PyInstaller + NSIS/Portable build, clean `THIRD_PARTY_LICENSES.md` | `[COMPLETE]` |
-| **FastAPI Backend (`backend/`)** | Complete Phase 1-6 core + Sub-Phases `7.1`-`7.4`: `DecompressionBombError` & `run_job()` crash guards (`7.1`); manual category preservation & `inject_keywords` exemption/prepend (`7.2`); local `SAFE_STORAGE_UNAVAILABLE` rejection of undecrypted `enc:v1:` tokens, string key-pool normalization, case-insensitive provider unmasking & `\u2022` bullet-fragment rejection (`7.3`); Windows `msiexec /a` inner `TARGETDIR="..."` quoting + `1639`/`1618`/`1603` truncated stderr diagnostics & Factory Reset `PRAGMA wal_checkpoint(TRUNCATE)` + main-first unlink + fail-closed DB wipe (`7.4`) | FastAPI + SQLite WAL + `X-Bridge-Token` + SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience + crash-safe queue | `[COMPLETE]` |
+| **FastAPI Backend (`backend/`)** | Complete Phase 1-7 core + Sub-Phase `8.1`: `SSRFBlockedError`, IDNA/`httpx.URL` hostname normalization & parser-differential rejection, `PinnedSafeAsyncNetworkBackend`/`SafePinnedAsyncHTTPTransport` resolved-IP pinning, redirect `allow_local_llm` propagation, disabled `/openapi.json` (`debug=False`), removed CWD `.env` loading, `_EPHEMERAL_BRIDGE_TOKEN` + JSON-quoted secret redaction, and `len >= 14` secret masking threshold | FastAPI + SQLite WAL + `X-Bridge-Token` + hardened IP-pinned SSRF guard + fail-closed secrets + persistent `560px` thumbnails + `job_logs` + `.psd` + CSV lock + EXIF resilience + crash-safe queue | `[COMPLETE]` |
 | **Electron Shell (`electron/`)** | Upgraded to `electron@^45.6.1` (`45.6.1`), hardened (`sandbox: true`, `contextIsolation: true`, `app://rjam/`), `pnpm exec electron-builder --win` pack script, `LICENSE` + `THIRD_PARTY_LICENSES.md` in `extraResources`, `BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000` + `waitForProcessExit()` before `taskkill /T /F`, unified shared `safe_storage.bin` w/ async `safeStorage`, loopback `RJ_BRIDGE_PORT`/`RJ_META_BRIDGE_URL` parsing (`parseConfiguredBridgePort`) + `/health` `safe_storage_ok` sync (`probeBridgeHealth`/`buildExternalBridgeSafeStorageStatus`), consolidated `getToolsDir()`, cleaned allowlist, unused privileged IPC removed | Hardened supported Electron shell with 9s graceful teardown, async DPAPI master key, minimized IPC surface, dynamic SemVer & secret-redacted logs | `[COMPLETE]` |
 | **Vanilla ESM UI (`frontend/`)** | Complete Phase 5 Studio UI + Sub-Phases `6.4`-`6.9`, `7.3`, & `7.5`: password-style directly editable masked `#wsApiKeysInput` (real-key hydration + `.is-keys-masked` `-webkit-text-security: disc` + `copy`/`cut` guard while masked, zero literal `\u2022` bullets), separated per-job `logsByJobId` hydrated log storage (`setJobLogs`/`getJobLogs`) immune to 500-entry live ring-buffer eviction, strict `evt.item_id` matching in `applyWsEvent('item_update')`, Single/Bulk Metadata Editor unsaved-edit guards (`#modalUnsavedGuardHost` & `#bulkModalConfirmHost`), Results `#resTruncationNotice`, `"Don't show this dialog again"` (`skip_move_originals_confirm`), `openConfirmDialog()` mid-flight async lock, `Settings -> Maintenance & Reset`, Bulk PNG EXIF, 5-key sorts, offline/safeStorage banners, and accessible modals/tables | Hardened 5-route Raycast Dark Precision UI (`Workspace`, `Results`, `Logs`, `Settings`, `About`) with offline recovery, safeStorage banners, destructive confirm, selective retry, and accessible modals/tables | `[COMPLETE]` |
 
@@ -46,7 +47,7 @@
 ## 4. What Exists
 
 - **Root Manifests, CI & Git Config**: `.gitattributes`, `.gitignore`, `.github/workflows/ci.yml`, `package.json` (`4.0.1`), `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `AGENTS.md`, `CLAUDE.md`, `DESIGN.md`, `LICENSE` (MIT), `README.md` (`4.0.1`), `CHANGELOG.md` (`[4.0.1]`), `CONTRIBUTING.md`, `THIRD_PARTY_LICENSES.md`, `SC.url`, `SUPPORT ME.url`.
-- **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md`, `references/`, `agent-logs/2026-11-{28,29,30}.md`, `agent-logs/2026-12-{01,02,03,04,07}.md`.
+- **Governance & Specs (`docs/`)**: `INDEX.md`, `DOCS_STYLE.md`, `ARCHITECTURE.md`, `GIT_POLICY.md`, `CURRENT_STATE.md`, `HANDOFF.md`, `ROADMAP.md`, `DECISIONS.md`, `references/`, `agent-logs/2026-11-{28,29,30}.md`, `agent-logs/2026-12-{01,02,03,04,07,12}.md`.
 - **Backend (`backend/`)**: `run.py`, `pyproject.toml`, `uv.lock`, `app/{main.py,core/*,data/tools_manifest.json,db/{models,database}.py,schemas/schemas.py,api/{health,settings,providers,system,folders,jobs,logs,exports}.py,services/{dependency_service,provider_service,media_prep_service,thumbnail_service,exif_service,category_service,csv_service,pipeline_service,queue_service}.py}`.
 - **Desktop Shell & UI (`electron/`, `frontend/`)**: `electron/src/{main,preload}.ts`, `resources/icons/`, `frontend/{index.html,app.js,router.js,state.js,styles/*,services/*,pages/*,components/*}` (including `frontend/components/modal_focus.js` and 3 variable `.woff2` fonts in `frontend/assets/fonts/`).
 - **Test Suites & Scripts (`tests/`, `scripts/`)**: `tests/backend/{conftest.py,unit/*,integration/{test_phase4_api_and_ws,test_phase5_studio_api}.py}`, `tests/frontend/{_dom_shim.mjs,preload_contract.test.mjs,state_and_bridge.test.mjs,pages_and_controls.test.mjs,ui_contracts_and_lint.test.mjs}`, `scripts/{dev,app,check,build}.ps1`, `scripts/app.bat`, `scripts/{generate_licenses,sync_version}.py`, `scripts/cdp_smoke.mjs`.
@@ -55,7 +56,7 @@
 
 ## 5. What Does NOT Exist Yet
 
-- **Owner Cutover for `v4.0.1` (`Phase 7` complete)**: Awaiting owner test-drive of `dist/setup.exe` / `dist/win-unpacked/RJ Auto Metadata.exe` and explicit authorization for `dev` -> `main` merge, `v4.0.1` tag, push, and GitHub Release before starting Phase 8 (`v4.0.2` security & Electron hardening wave).
+- **Phase 8 (`v4.0.2` Security, Electron Lifecycle & Active-Job Locking Patch)**: Sub-Phases `8.2`-`8.5` (`Electron` IPC/protocol/CSP/Fuses hardening, bridge crash recovery / clean exit / `userData` isolation, API timeouts / WS watchdog / active-job locks, and `v4.0.2` release build).
 
 ---
 
@@ -270,13 +271,17 @@
   - Fixed `AppStore.applyWsEvent('item_update')` (`frontend/state.js`) to match strictly by `evt.item_id` whenever present (falling back to `evt.filename` only when `evt.item_id` is absent) so multi-folder batches with duplicate filenames never corrupt sibling items.
   - Protected Single and Bulk Metadata Editor modals (`frontend/components/item_detail_modal.js`, `frontend/styles/components.css`) against silent unsaved-edit loss: Single Edit keeps the modal open with an inline `#modalUnsavedGuardHost` (`Retry & Close` / `Discard & Close`) if `flushAutosave()` rejects; Bulk Edit prompts via in-modal `#bulkModalConfirmHost` before discarding dirty edits on `Escape`/backdrop/`Close`/`Cancel` (with second-`Escape` safely dismissing the confirm prompt) and warns before clearing unsaved `Chips` <-> `Raw CSV` keyword edits on tab switch.
   - Updated superseded modal/log assertions and added 3 Sub-Phase `7.5` regression suites in `tests/frontend/{state_and_bridge,pages_and_controls}.test.mjs`, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.0`, Electron `tsc` + build, `81` frontend `node --test`, `209` backend `pytest`, Ruff & git hygiene clean).
-- **Sub-Phase 7.6 *(this commit)***:
+- **Sub-Phase 7.6 (`c7c5c2b`, merged to `dev` `b192b83` and released as `v4.0.1` `fb2c94e`)**:
   - Verified Sub-Phase `7.5` (`09ed4da`) against `bahan/post_release_backlog_2026-12-05.md` with zero code findings.
   - Bumped canonical root `package.json` to `4.0.1`, synchronized `electron/package.json` (`4.0.1`) and `backend/pyproject.toml` (`4.0.1`) via `scripts/sync_version.py`, refreshed `backend/uv.lock` (`4.0.1`) and `.venv` (`--extra dev --extra build --frozen`), updated `README.md`, authored `CHANGELOG.md` `[4.0.1]`, updated release contracts in `tests/frontend/ui_contracts_and_lint.test.mjs`, and synchronized governance docs (`docs/{ROADMAP,CURRENT_STATE,HANDOFF,agent-logs/2026-12-07}.md`).
   - Passed full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.1`, Electron `tsc` + build, `81` frontend `node --test`, `209` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe` `141.41 MB`, `dist/RJ Auto Metadata-Portable-4.0.1-x64.exe` `129.33 MB`, `dist/win-unpacked/RJ Auto Metadata.exe` with `resources/{LICENSE,THIRD_PARTY_LICENSES.md}`, `releases/v4.0.1.zip` `141.43 MB` with 7 verified entries), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.1 bridge=http://127.0.0.1:8765 routes=5 errors=0`).
+- **Sub-Phase 8.1 *(this commit)***:
+  - Verified Sub-Phase `7.6` (`c7c5c2b`) against `bahan/post_release_backlog_2026-12-05.md` with zero code findings and backfilled `c7c5c2b` across `HANDOFF.md`, `CURRENT_STATE.md`, and `docs/agent-logs/2026-12-07.md`.
+  - Hardened SSRF & secret hygiene (`backend/app/core/{security,ai_client,config}.py`, `backend/app/main.py`): added `SSRFBlockedError`, `_normalize_hostname_ascii()`, `is_allowed_local_llm_url()`, IDNA/`httpx.URL` hostname normalization + parser-differential guards, resolved-IP pinning via `PinnedSafeAsyncNetworkBackend` + `SafePinnedAsyncHTTPTransport` preserving TLS SNI/`Host`, hop-level `initial_is_local` redirect propagation, disabled `/openapi.json` (`debug=False`), removed CWD `env_file=".env"`, redacted `_EPHEMERAL_BRIDGE_TOKEN` + JSON-quoted secret keys, and enforced `len >= 14` on `mask_secret_value()`.
+  - Added 5 regression tests in `tests/backend/unit/{test_core_security_logger,test_ai_client}.py`, passing `pytest` targeted (`67 passed`) and full `.\scripts\check.ps1` (`[CHECK_OK]`: `[VERSION_OK] 4.0.1`, Electron `tsc` + build, `81` frontend `node --test`, `214` backend `pytest`, Ruff `All checks passed!`, git hygiene clean).
 
 ---
 
 ## 7. Immediate Next Step
 
-- **Owner Checkpoint (`v4.0.1` Test-Drive & Release Approval)**: Stop cleanly on `task/hotfix-stability-data-safety` so the owner can test-drive `dist/setup.exe` / `dist/win-unpacked/RJ Auto Metadata.exe` and explicitly authorize `dev` -> `main` merge, `v4.0.1` annotated tag, remote push, and GitHub Release before starting Phase 8 (`v4.0.2`).
+- **Sub-Phase 8.2 (`fix(electron): harden IPC scope, app protocol, CSP, and Fuses`)**: Add IPC sender/frame validation, exact `dynamicAllowedFiles` for `select-file`/`read-text-file`, `open-path` root/UNC rejection & `realpathSync`, `app://rjam/` `stats.isFile()` + `realpathSync`, `will-attach-webview`/`will-redirect`, `try/catch` `shell.openExternal`, atomic `safe_storage.bin` writes, unified port-pinned CSP, and `@electron/fuses` `afterPack`.

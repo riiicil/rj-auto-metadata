@@ -14,11 +14,14 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
+import httpcore
+import httpx
 from starlette.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
@@ -50,6 +53,10 @@ class SafeStorageUnavailableError(RuntimeError):
 
 class MaskedSecretInputError(ValueError):
     """Raised when an incoming API key payload contains Unicode bullet mask characters."""
+
+
+class SSRFBlockedError(ValueError):
+    """Raised when a URL, redirect target, or resolved IP violates SSRF policy."""
 
 
 def is_encrypted_secret_token(value: Any) -> bool:
@@ -156,9 +163,15 @@ def get_safe_storage_status() -> dict[str, Any]:
     }
 
 _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(Authorization\s*[:=]\s*Bearer\s+)[^\s,;\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+    (
+        re.compile(r"(Authorization['\"]?\s*[:=]\s*['\"]?Bearer\s+)[^\s,;\"'\}]+", re.IGNORECASE),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._\-+/=]{8,}"), "Bearer [REDACTED]"),
-    (re.compile(r"(X-Bridge-Token\s*[:=]\s*)[^\s,;\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+    (
+        re.compile(r"(X-Bridge-Token['\"]?\s*[:=]\s*['\"]?)[^\s,;\"'\}]+", re.IGNORECASE),
+        r"\1[REDACTED]",
+    ),
     (
         re.compile(
             r"([?&](?:api[_-]?key|token|key|secret|password)=)[^&\s\"']+",
@@ -168,7 +181,7 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"((?:api[_-]?key|bridge[_-]?token|secret)\s*[:=]\s*['\"]?)[^\s,;\"']+",
+            r"((?:api[_-]?key|bridge[_-]?token|secret)['\"]?\s*[:=]\s*['\"]?)[^\s,;\"'\}]+",
             re.IGNORECASE,
         ),
         r"\1[REDACTED]",
@@ -268,12 +281,13 @@ def redact_secrets(text: Any) -> str:
     output = str(text)
     for pattern, replacement in _SECRET_REDACTION_PATTERNS:
         output = pattern.sub(replacement, output)
-    env_token = (os.environ.get("RJ_BRIDGE_TOKEN") or "").strip()
-    if env_token and len(env_token) >= 8 and env_token in output:
-        output = output.replace(env_token, "[REDACTED]")
-    safe_key = (os.environ.get("RJ_SAFE_STORAGE_KEY") or "").strip()
-    if safe_key and len(safe_key) >= 8 and safe_key in output:
-        output = output.replace(safe_key, "[REDACTED]")
+    for runtime_secret in (
+        get_bridge_token(),
+        _EPHEMERAL_BRIDGE_TOKEN,
+        (os.environ.get("RJ_SAFE_STORAGE_KEY") or "").strip(),
+    ):
+        if runtime_secret and len(runtime_secret) >= 8 and runtime_secret in output:
+            output = output.replace(runtime_secret, "[REDACTED]")
     return output
 
 
@@ -303,7 +317,7 @@ def mask_secret_value(secret: Any) -> Any:
         return "****"
     if trimmed.startswith("****") or ("..." in trimmed and len(trimmed) <= 16):
         return trimmed
-    if len(trimmed) <= 8:
+    if len(trimmed) < 14:
         return "****"
     return f"{trimmed[:4]}...{trimmed[-4:]}"
 
@@ -664,14 +678,41 @@ def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     return bool(isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK)
 
 
-def is_blocked_hostname(hostname: str) -> bool:
-    """Return True when a hostname or IP literal targets loopback, link-local, metadata, or private ranges."""
-    host = (hostname or "").lower().strip().rstrip(".")
+def _normalize_hostname_ascii(hostname: str) -> str:
+    """Normalize a hostname or IP literal to canonical lowercase ASCII/IDNA form."""
+    host = (hostname or "").strip()
+    if not host:
+        return ""
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
     if "%" in host:
         host = host.split("%", 1)[0]
+    if not host:
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in host):
+        raise SSRFBlockedError(f"Invalid hostname characters in {hostname!r}.")
 
+    if ":" in host:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise SSRFBlockedError(f"Invalid IPv6 hostname {hostname!r}: {exc}") from exc
+        return str(ip).lower()
+
+    try:
+        return host.encode("idna").decode("ascii").lower().strip()
+    except UnicodeError as exc:
+        raise SSRFBlockedError(f"Invalid IDNA hostname {hostname!r}: {exc}") from exc
+
+
+def is_blocked_hostname(hostname: str) -> bool:
+    """Return True when a hostname or IP literal targets loopback, link-local, metadata, or private ranges."""
+    try:
+        normalized = _normalize_hostname_ascii(hostname)
+    except ValueError:
+        return True
+
+    host = normalized.rstrip(".")
     if not host:
         return True
     if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "::", "metadata", "metadata.google.internal"):
@@ -690,12 +731,55 @@ def is_blocked_hostname(hostname: str) -> bool:
     return bool(labels and all(_NON_CANONICAL_NUMERIC_LABEL_RE.match(label) for label in labels))
 
 
-def _validate_resolved_dns(hostname: str, port: int) -> None:
-    try:
-        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise ValueError(f"Failed to resolve host '{hostname}': {exc}") from exc
+def resolve_and_validate_host_ips(
+    hostname: str,
+    port: int,
+    *,
+    allow_local_llm: bool = False,
+) -> list[str]:
+    """Resolve and validate every returned IP for ``hostname:port``, returning unique safe IP strings."""
+    host_ascii = _normalize_hostname_ascii(hostname)
+    host_cmp = host_ascii.rstrip(".")
 
+    if is_blocked_hostname(host_cmp):
+        if allow_local_llm and host_cmp in ("localhost", "127.0.0.1", "::1") and port in LOCAL_LLM_ALLOWED_PORTS:
+            if host_cmp in ("127.0.0.1", "::1"):
+                return [host_cmp]
+            infos = socket.getaddrinfo("localhost", port, type=socket.SOCK_STREAM)
+            local_ips: list[str] = []
+            for info in infos:
+                addr = info[4][0]
+                if "%" in addr:
+                    addr = addr.split("%", 1)[0]
+                try:
+                    ip = ipaddress.ip_address(addr)
+                except ValueError:
+                    continue
+                if getattr(ip, "ipv4_mapped", None) is not None:
+                    ip = ip.ipv4_mapped
+                if not ip.is_loopback:
+                    raise SSRFBlockedError(
+                        f"Blocked base_url host '{host_ascii}': resolved IP '{addr}' is not loopback."
+                    )
+                ip_str = str(ip)
+                if ip_str not in local_ips:
+                    local_ips.append(ip_str)
+            if not local_ips:
+                raise OSError(f"No loopback IP addresses resolved for host '{host_ascii}'")
+            return local_ips
+
+        raise SSRFBlockedError(
+            f"Blocked base_url host '{host_cmp}': private, link-local, metadata, and unauthorized loopback addresses are rejected."
+        )
+
+    try:
+        ip = ipaddress.ip_address(host_cmp)
+        return [str(ip)]
+    except ValueError:
+        pass
+
+    infos = socket.getaddrinfo(host_ascii, port, type=socket.SOCK_STREAM)
+    resolved_ips: list[str] = []
     for info in infos:
         addr = info[4][0]
         if "%" in addr:
@@ -705,9 +789,25 @@ def _validate_resolved_dns(hostname: str, port: int) -> None:
         except ValueError:
             continue
         if _is_blocked_ip(ip):
-            raise ValueError(
-                f"Blocked base_url host '{hostname}': resolved IP '{addr}' is private or restricted."
+            raise SSRFBlockedError(
+                f"Blocked base_url host '{host_ascii}': resolved IP '{addr}' is private or restricted."
             )
+        ip_str = str(ip)
+        if ip_str not in resolved_ips:
+            resolved_ips.append(ip_str)
+
+    if not resolved_ips:
+        raise OSError(f"No IP addresses resolved for host '{host_ascii}'")
+    return resolved_ips
+
+
+def _validate_resolved_dns(hostname: str, port: int) -> None:
+    try:
+        resolve_and_validate_host_ips(hostname, port, allow_local_llm=False)
+    except SSRFBlockedError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"Failed to resolve host '{hostname}': {exc}") from exc
 
 
 def validate_ai_base_url(
@@ -724,37 +824,179 @@ def validate_ai_base_url(
     cleaned = (base_url or "").strip()
     if not cleaned:
         raise ValueError("base_url cannot be empty.")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise SSRFBlockedError("base_url cannot contain whitespace or control characters.")
 
     parsed = urlparse(cleaned)
+    try:
+        hx_url = httpx.URL(cleaned)
+    except httpx.InvalidURL as exc:
+        raise SSRFBlockedError(f"Invalid URL syntax: {exc}") from exc
+
     scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
+    hx_scheme = (hx_url.scheme or "").lower()
+    if scheme not in ("http", "https") or scheme != hx_scheme:
         raise ValueError(f"Unsupported URL scheme '{scheme}'. Only http and https are allowed.")
 
-    if parsed.username or parsed.password:
+    if parsed.username or parsed.password or hx_url.username or hx_url.password:
         raise ValueError("URL credentials (user:pass@) are not allowed.")
 
-    hostname = (parsed.hostname or "").lower().strip()
-    if not hostname:
+    parsed_host_raw = (parsed.hostname or "").strip()
+    hx_raw_host = hx_url.raw_host.decode("ascii", errors="strict").strip()
+    if not parsed_host_raw or not hx_raw_host:
         raise ValueError("base_url must contain a valid hostname.")
 
     try:
         explicit_port = parsed.port
     except ValueError as exc:
         raise ValueError(f"Invalid URL port: {exc}") from exc
+    if explicit_port is not None and not (1 <= explicit_port <= 65535):
+        raise SSRFBlockedError(f"Invalid URL port: {explicit_port}")
 
-    if is_blocked_hostname(hostname):
-        is_explicit_loopback = hostname in ("localhost", "127.0.0.1", "::1")
+    default_port = 443 if scheme == "https" else 80
+    parsed_eff_port = explicit_port if explicit_port is not None else default_port
+    hx_eff_port = hx_url.port if hx_url.port is not None else default_port
+    if parsed_eff_port != hx_eff_port:
+        raise SSRFBlockedError("URL port mismatch detected across URL parsers.")
+
+    parsed_host_ascii = _normalize_hostname_ascii(parsed_host_raw)
+    hx_host_ascii = _normalize_hostname_ascii(hx_raw_host)
+    if parsed_host_ascii != hx_host_ascii:
+        raise SSRFBlockedError(
+            f"Blocked base_url host '{parsed_host_raw}': hostname normalization mismatch."
+        )
+
+    if is_blocked_hostname(hx_host_ascii):
+        raw_lower = parsed_host_raw.lower()
+        if raw_lower.startswith("[") and raw_lower.endswith("]"):
+            raw_lower = raw_lower[1:-1]
+        is_explicit_loopback = (
+            raw_lower in ("localhost", "127.0.0.1", "::1")
+            and hx_host_ascii in ("localhost", "127.0.0.1", "::1")
+        )
         if allow_local_llm and is_explicit_loopback and explicit_port in LOCAL_LLM_ALLOWED_PORTS:
             return cleaned
-        raise ValueError(
-            f"Blocked base_url host '{hostname}': private, link-local, metadata, and unauthorized loopback addresses are rejected."
+        raise SSRFBlockedError(
+            f"Blocked base_url host '{hx_host_ascii}': private, link-local, metadata, and unauthorized loopback addresses are rejected."
         )
 
     if resolve_dns:
-        effective_port = explicit_port or (443 if scheme == "https" else 80)
-        _validate_resolved_dns(hostname, effective_port)
+        _validate_resolved_dns(hx_host_ascii, parsed_eff_port)
 
     return cleaned
+
+
+def is_allowed_local_llm_url(base_url: str) -> bool:
+    """Return True if ``base_url`` targets an explicit local LLM loopback port (11434/1234)."""
+    try:
+        validate_ai_base_url(base_url, allow_local_llm=True, resolve_dns=False)
+    except ValueError:
+        return False
+    try:
+        validate_ai_base_url(base_url, allow_local_llm=False, resolve_dns=False)
+    except ValueError:
+        return True
+    return False
+
+
+class PinnedSafeAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Async network backend that validates DNS results and pins TCP sockets to verified IPs."""
+
+    def __init__(
+        self,
+        *,
+        allow_local_llm: bool = False,
+        inner: httpcore.AsyncNetworkBackend | None = None,
+    ) -> None:
+        self._allow_local_llm = bool(allow_local_llm)
+        self._inner = inner or httpcore.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            validated_ips = await asyncio.to_thread(
+                resolve_and_validate_host_ips,
+                host,
+                port,
+                allow_local_llm=self._allow_local_llm,
+            )
+        except SSRFBlockedError:
+            raise
+        except ValueError as exc:
+            raise SSRFBlockedError(str(exc)) from exc
+        except OSError as exc:
+            raise httpcore.ConnectError(f"Failed to resolve host '{host}': {exc}") from exc
+
+        last_exc: BaseException | None = None
+        for ip_str in validated_ips:
+            try:
+                return await self._inner.connect_tcp(
+                    host=ip_str,
+                    port=port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise httpcore.ConnectError(f"Failed to connect to resolved IPs for '{host}'")
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        raise SSRFBlockedError("Unix domain sockets are disabled for outbound HTTP requests.")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class SafePinnedAsyncHTTPTransport(httpx.AsyncHTTPTransport):
+    """HTTPX async transport enforcing resolved-IP pinning without TOCTOU DNS rebinding."""
+
+    def __init__(
+        self,
+        *,
+        allow_local_llm: bool = False,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: Any = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: httpx.Limits | None = None,
+        retries: int = 0,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+        network_backend: httpcore.AsyncNetworkBackend | None = None,
+    ) -> None:
+        effective_limits = limits or httpx.Limits(max_connections=100, max_keepalive_connections=20)
+        ssl_context = httpx.create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
+        self._pinned_backend = PinnedSafeAsyncNetworkBackend(
+            allow_local_llm=allow_local_llm,
+            inner=network_backend,
+        )
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=ssl_context,
+            max_connections=effective_limits.max_connections,
+            max_keepalive_connections=effective_limits.max_keepalive_connections,
+            keepalive_expiry=effective_limits.keepalive_expiry,
+            http1=http1,
+            http2=http2,
+            retries=retries,
+            local_address=local_address,
+            network_backend=self._pinned_backend,
+            socket_options=socket_options,
+        )
 
 
 def validate_redirect_url(

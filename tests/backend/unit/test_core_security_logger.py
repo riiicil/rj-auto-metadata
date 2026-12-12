@@ -790,3 +790,101 @@ def test_subphase73_string_pool_unmask_case_insensitive_and_bullet_rejection(
     finally:
         reset_safe_storage_runtime_state()
         reset_engine()
+
+
+def test_subphase81_idna_fullwidth_dot_and_parser_differential_ssrf_guards() -> None:
+    from app.core.security import SSRFBlockedError
+
+    for blocked_host in (
+        "127\u30020\u30020\u30021",
+        "127\uff0e0\uff0e0\uff0e1",
+        "127\uff610\uff610\uff611",
+        "169\u3002254\u3002169\u3002254",
+        "localhost\u3002",
+        "internal\u3002local",
+        "\uff11\uff12\uff17.\uff10.\uff10.\uff11",
+    ):
+        assert is_blocked_hostname(blocked_host) is True, blocked_host
+
+    for bad_url in (
+        "http://127\u30020\u30020\u30021:8765/v1",
+        "http://127\uff0e0\uff0e0\uff0e1:8765/v1",
+        "http://127\uff610\uff610\uff611:8765/v1",
+        "http://127\u30020\u30020\u30021:11434/v1",
+        "http://169\u3002254\u3002169\u3002254/latest",
+        "http://localhost\u3002:8765/v1",
+        "http://internal\u3002local/v1",
+        "http://\uff11\uff12\uff17.\uff10.\uff10.\uff11:8765/v1",
+        "https://api.openai.com\n/v1",
+    ):
+        with pytest.raises((ValueError, SSRFBlockedError)):
+            validate_ai_base_url(bad_url, allow_local_llm=True, resolve_dns=False)
+
+    assert validate_ai_base_url("https://api.openai.com/v1") == "https://api.openai.com/v1"
+    assert validate_ai_base_url("https://api.openai.com:443/v1") == "https://api.openai.com:443/v1"
+    assert validate_ai_base_url("https://b\u00fccher.example.com/v1") == "https://b\u00fccher.example.com/v1"
+    assert validate_ai_base_url("http://127.0.0.1:11434/v1") == "http://127.0.0.1:11434/v1"
+    assert validate_ai_base_url("http://[::1]:1234/v1") == "http://[::1]:1234/v1"
+
+
+def test_subphase81_openapi_disabled_and_cwd_dotenv_ignored(
+    unauth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.core.config import Settings
+
+    assert app.openapi_url is None
+    assert unauth_client.get("/openapi.json").status_code == 404
+
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("DEBUG=true\nHOST=0.0.0.0\nPORT=9999\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for var in ("DEBUG", "HOST", "PORT"):
+        monkeypatch.delenv(var, raising=False)
+
+    cwd_settings = Settings()
+    assert cwd_settings.debug is False
+    assert cwd_settings.host == "127.0.0.1"
+    assert cwd_settings.port == 8765
+
+    monkeypatch.setenv("PORT", "8777")
+    env_settings = Settings()
+    assert env_settings.port == 8777
+
+
+def test_subphase81_redaction_ephemeral_token_json_keys_and_mask_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RJ_BRIDGE_TOKEN", raising=False)
+    ephemeral_tok = get_bridge_token()
+    assert len(ephemeral_tok) >= 32
+    redacted_ephemeral = redact_secrets(f"bridge leaked token={ephemeral_tok} in log")
+    assert ephemeral_tok not in redacted_ephemeral
+
+    json_cases = [
+        ('{"api_key": "custom-secret-val"}', "custom-secret-val"),
+        ('{"bridge_token":"tok-12345678","ok":true}', "tok-12345678"),
+        ("{'secret': 'my-secret-value'}", "my-secret-value"),
+        (
+            '{"X-Bridge-Token": "tok-xyz98765", "Authorization": "Bearer tok-bearer-999"}',
+            "tok-xyz98765",
+        ),
+    ]
+    for raw, secret_val in json_cases:
+        cleaned = redact_secrets(raw)
+        assert secret_val not in cleaned
+        assert "[REDACTED]" in cleaned
+
+    assert '"ok":true' in redact_secrets('{"bridge_token":"tok-12345678","ok":true}')
+    assert "tok-bearer-999" not in redact_secrets(
+        '{"X-Bridge-Token": "tok-xyz98765", "Authorization": "Bearer tok-bearer-999"}'
+    )
+    assert redact_secrets('{"api_key": ""}') == '{"api_key": ""}'
+
+    for short_secret in ("123456789", "12345678901", "123456789012", "1234567890123"):
+        assert mask_secret_value(short_secret) == "****", short_secret
+
+    assert mask_secret_value("12345678901234") == "1234...1234"
+    assert mask_secret_value("1234...1234") == "1234...1234"
+    assert mask_secret_value("sk-a...6789") == "sk-a...6789"
