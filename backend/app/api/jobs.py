@@ -25,7 +25,13 @@ from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, flush_db_log_queue
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.sanitizer import sanitize_description, sanitize_manual_keywords, sanitize_title
-from app.core.security import unmask_preserved_secrets, validate_ai_base_url
+from app.core.security import (
+    MaskedSecretInputError,
+    assert_no_bullet_mask_secrets,
+    normalize_provider_key_map,
+    unmask_preserved_secrets,
+    validate_ai_base_url,
+)
 from app.db.database import get_session
 from app.db.models import (
     ItemStatus,
@@ -616,10 +622,19 @@ def _merge_runtime_override(
             if val is None or key not in AppSettingsSchema.model_fields:
                 continue
             if key == "api_keys_by_provider" and isinstance(val, dict):
-                resolved_val = unmask_preserved_secrets(
-                    val,
-                    stored.get("api_keys_by_provider") or {},
-                )
+                try:
+                    assert_no_bullet_mask_secrets(val)
+                    normalized_val = normalize_provider_key_map(val)
+                    resolved_val = unmask_preserved_secrets(
+                        normalized_val,
+                        stored.get("api_keys_by_provider") or {},
+                    )
+                except MaskedSecretInputError as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=str(exc),
+                        headers={"X-Error-Code": "API_KEY_INVALID"},
+                    ) from exc
             else:
                 resolved_val = val
             merged[key] = resolved_val
@@ -667,7 +682,14 @@ async def create_job_endpoint(
         in_dir = (payload.input_dir or validated_settings.get("input_dir") or "").strip()
     out_dir = (payload.output_dir or validated_settings.get("output_dir") or "").strip()
 
-    cfg = build_pipeline_config(validated_settings, input_dir=in_dir, output_dir=out_dir)
+    try:
+        cfg = build_pipeline_config(validated_settings, input_dir=in_dir, output_dir=out_dir)
+    except AiClientError as exc:
+        raise HTTPException(
+            status_code=exc.status or 400,
+            detail=str(exc),
+            headers={"X-Error-Code": exc.code},
+        ) from exc
 
     if payload.auto_start:
         try:

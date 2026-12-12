@@ -835,3 +835,119 @@ async def test_subphase67_thumbnail_bounding_box_and_throttled_offloaded_evictio
     finally:
         reset_thumbnail_eviction_state()
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase71_decompression_bomb_converted_to_item_fatal_and_http_422(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.core.config import reset_settings_cache
+    from app.services.media_prep_service import (
+        _extract_gif_frames_pillow_sync,
+        prepare_image_for_vision,
+    )
+    from app.services.thumbnail_service import ThumbnailError
+
+    monkeypatch.setenv("RJ_APP_DATA_DIR", str(tmp_path / "bomb_app_data"))
+    reset_settings_cache()
+    try:
+        src_jpg = tmp_path / "huge_panorama.jpg"
+        _write_solid_png(src_jpg, size=(64, 64))
+        src_psd = tmp_path / "huge_layered.psd"
+        src_psd.write_bytes(b"8BPS" + b"\x00" * 32)
+        src_svg = tmp_path / "huge_vector.svg"
+        src_svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+            '<rect width="64" height="64" fill="#14b8a6"/></svg>',
+            encoding="utf-8",
+        )
+        src_eps = tmp_path / "huge_vector.eps"
+        src_eps.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n")
+        src_gif = tmp_path / "huge_loop.gif"
+        Image.new("RGB", (32, 32), color=(10, 20, 30)).save(src_gif, format="GIF")
+        preview_jpg = tmp_path / "preview.jpg"
+        Image.new("RGB", (64, 64), color=(10, 20, 30)).save(preview_jpg, format="JPEG")
+
+        def raise_bomb(*_args, **_kwargs):
+            raise Image.DecompressionBombError(
+                "Image size (250000000 pixels) exceeds limit of 178956970 pixels."
+            )
+
+        monkeypatch.setattr(Image, "open", raise_bomb)
+
+        # 1) prepare_image_for_vision (raster + PSD) -> item-fatal IMAGE_TOO_LARGE
+        with pytest.raises(MediaPrepError) as exc_jpg:
+            prepare_image_for_vision(src_jpg, tmp_path / "out_jpg.jpg")
+        assert exc_jpg.value.code == "IMAGE_TOO_LARGE"
+        assert exc_jpg.value.is_item_fatal is True
+
+        with pytest.raises(MediaPrepError) as exc_psd:
+            prepare_image_for_vision(src_psd, tmp_path / "out_psd.jpg")
+        assert exc_psd.value.code == "IMAGE_TOO_LARGE"
+        assert exc_psd.value.is_item_fatal is True
+
+        # 2) rasterize_svg_to_vision_jpg -> item-fatal IMAGE_TOO_LARGE
+        with pytest.raises(MediaPrepError) as exc_svg:
+            rasterize_svg_to_vision_jpg(src_svg, tmp_path / "out_svg.jpg")
+        assert exc_svg.value.code == "IMAGE_TOO_LARGE"
+        assert exc_svg.value.is_item_fatal is True
+
+        # 3) _extract_gif_frames_pillow_sync -> item-fatal IMAGE_TOO_LARGE
+        with pytest.raises(MediaPrepError) as exc_gif:
+            _extract_gif_frames_pillow_sync(
+                src_gif,
+                tmp_path / "gif_work",
+                num_frames=2,
+                max_edge_px=512,
+                jpeg_quality=80,
+                cancel_event=None,
+            )
+        assert exc_gif.value.code == "IMAGE_TOO_LARGE"
+        assert exc_gif.value.is_item_fatal is True
+
+        # 4) rasterize_eps_ai_to_thumbnail_jpg -> item-fatal IMAGE_TOO_LARGE
+        class FakeGsProc:
+            pid = 77701
+            returncode = 0
+
+            def __init__(self, out_file: Path) -> None:
+                self._out = out_file
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                self._out.parent.mkdir(parents=True, exist_ok=True)
+                self._out.write_bytes(b"\xff\xd8\xff\xd9")
+                return b"", b""
+
+        async def fake_gs_exec(*cmd: str, **_kwargs):
+            out_arg = next(a for a in cmd if a.startswith("-sOutputFile="))
+            return FakeGsProc(Path(out_arg.split("=", 1)[1]))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_gs_exec)
+        with pytest.raises(MediaPrepError) as exc_eps:
+            await rasterize_eps_ai_to_thumbnail_jpg(
+                src_eps,
+                tmp_path / "out_eps_thumb.jpg",
+                work_dir=tmp_path / "eps_work",
+                ghostscript_path="C:/gs/gswin64c.exe",
+            )
+        assert exc_eps.value.code == "IMAGE_TOO_LARGE"
+        assert exc_eps.value.is_item_fatal is True
+
+        # 5) seed_thumbnail_from_preview returns None cleanly without crashing
+        assert seed_thumbnail_from_preview(src_jpg, preview_jpg) is None
+
+        # 6) get_or_create_thumbnail maps DecompressionBombError to HTTP 422 ThumbnailError
+        with pytest.raises(ThumbnailError) as exc_thumb:
+            await get_or_create_thumbnail(src_jpg, max_size=560)
+        assert exc_thumb.value.status_code == 422
+        assert exc_thumb.value.code == "IMAGE_TOO_LARGE"
+
+        # Direct defense-in-depth catch if a helper raises DecompressionBombError directly
+        monkeypatch.setattr(thumbnail_service, "prepare_image_for_vision", raise_bomb)
+        with pytest.raises(ThumbnailError) as exc_direct:
+            await get_or_create_thumbnail(src_jpg, max_size=560)
+        assert exc_direct.value.status_code == 422
+        assert exc_direct.value.code == "IMAGE_TOO_LARGE"
+    finally:
+        reset_settings_cache()

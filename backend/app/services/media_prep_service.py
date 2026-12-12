@@ -113,9 +113,16 @@ _SAFE_INLINE_DATA_IMAGE_RE = re.compile(
 class MediaPrepError(RuntimeError):
     """Structured error raised during image, vector, or video preprocessing."""
 
-    def __init__(self, message: str, *, code: str = "MEDIA_PREP_FAILED") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MEDIA_PREP_FAILED",
+        is_item_fatal: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.is_item_fatal = bool(is_item_fatal)
 
 
 @dataclass(frozen=True)
@@ -387,6 +394,12 @@ def prepare_image_for_vision(
             )
     except MediaPrepError:
         raise
+    except Image.DecompressionBombError as exc:
+        raise MediaPrepError(
+            f"Image '{src.name}' exceeds Pillow's safe pixel limit: {exc}",
+            code="IMAGE_TOO_LARGE",
+            is_item_fatal=True,
+        ) from exc
     except (OSError, ValueError, EOFError, SyntaxError, NotImplementedError, AttributeError) as exc:
         if is_psd:
             raise MediaPrepError(
@@ -548,6 +561,12 @@ def rasterize_svg_to_vision_jpg(
                 max_edge_px=safe_edge,
                 jpeg_quality=jpeg_quality,
             )
+    except Image.DecompressionBombError as exc:
+        raise MediaPrepError(
+            f"Rasterized SVG '{src.name}' exceeds Pillow's safe pixel limit: {exc}",
+            code="IMAGE_TOO_LARGE",
+            is_item_fatal=True,
+        ) from exc
     except (OSError, ValueError) as exc:
         raise MediaPrepError(
             f"Failed to encode rasterized SVG '{src.name}': {exc}",
@@ -714,21 +733,35 @@ async def rasterize_eps_ai_to_thumbnail_jpg(
             def _finalize_thumb() -> Path:
                 safe_edge = max(64, int(max_edge_px))
                 use_direct = False
-                with Image.open(raw_jpg) as img:
-                    if max(img.size) <= safe_edge and img.mode == "RGB":
-                        use_direct = True
-                    else:
-                        return _save_pil_for_vision(
-                            img,
-                            dest,
-                            max_edge_px=safe_edge,
-                            jpeg_quality=jpeg_quality,
-                        )
-                if use_direct:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(raw_jpg, dest)
+                try:
+                    with Image.open(raw_jpg) as img:
+                        if max(img.size) <= safe_edge and img.mode == "RGB":
+                            use_direct = True
+                        else:
+                            return _save_pil_for_vision(
+                                img,
+                                dest,
+                                max_edge_px=safe_edge,
+                                jpeg_quality=jpeg_quality,
+                            )
+                    if use_direct:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(raw_jpg, dest)
+                        return dest
                     return dest
-                return dest
+                except MediaPrepError:
+                    raise
+                except Image.DecompressionBombError as exc:
+                    raise MediaPrepError(
+                        f"Rasterized vector thumbnail for '{src.name}' exceeds Pillow's safe pixel limit: {exc}",
+                        code="IMAGE_TOO_LARGE",
+                        is_item_fatal=True,
+                    ) from exc
+                except (OSError, ValueError) as exc:
+                    raise MediaPrepError(
+                        f"Failed to finalize vector thumbnail for '{src.name}': {exc}",
+                        code="GHOSTSCRIPT_FAILED",
+                    ) from exc
 
             return await asyncio.to_thread(_finalize_thumb)
         finally:
@@ -984,6 +1017,14 @@ def _extract_gif_frames_pillow_sync(
         for path in extracted:
             path.unlink(missing_ok=True)
         raise
+    except Image.DecompressionBombError as exc:
+        for path in extracted:
+            path.unlink(missing_ok=True)
+        raise MediaPrepError(
+            f"GIF '{src.name}' exceeds Pillow's safe pixel limit: {exc}",
+            code="IMAGE_TOO_LARGE",
+            is_item_fatal=True,
+        ) from exc
     except (OSError, ValueError, EOFError) as exc:
         for path in extracted:
             path.unlink(missing_ok=True)

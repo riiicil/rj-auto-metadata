@@ -367,3 +367,72 @@ test('electron bridge shutdown budget waits cleanly before taskkill fallback and
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('Sub-Phase 7.3: Electron main honors loopback RJ_BRIDGE_PORT / RJ_META_BRIDGE_URL and syncs /health safe_storage_ok', async () => {
+  const require = createRequire(import.meta.url);
+  const mainMod = require(path.join(repoRoot, 'electron', 'dist', 'main.js'));
+
+  // Port parsing honors RJ_BRIDGE_PORT, falls back to loopback RJ_META_BRIDGE_URL, rejects non-loopback/invalid
+  assert.equal(mainMod.parseConfiguredBridgePort({ RJ_BRIDGE_PORT: '8770' }), 8770);
+  assert.equal(
+    mainMod.parseConfiguredBridgePort({ RJ_META_BRIDGE_URL: 'http://127.0.0.1:8772' }),
+    8772
+  );
+  assert.equal(
+    mainMod.parseConfiguredBridgePort({ RJ_META_BRIDGE_URL: 'http://localhost:8773' }),
+    8773
+  );
+  assert.equal(
+    mainMod.parseConfiguredBridgePort({
+      RJ_BRIDGE_PORT: '8775',
+      RJ_META_BRIDGE_URL: 'http://127.0.0.1:8772'
+    }),
+    8775
+  );
+  assert.equal(
+    mainMod.parseConfiguredBridgePort({ RJ_META_BRIDGE_URL: 'https://evil.example:9999' }),
+    mainMod.BRIDGE_PORT
+  );
+  assert.equal(
+    mainMod.parseConfiguredBridgePort({ RJ_META_BRIDGE_URL: 'http://192.168.1.50:8770' }),
+    mainMod.BRIDGE_PORT
+  );
+  assert.equal(mainMod.parseConfiguredBridgePort({ RJ_BRIDGE_PORT: '0' }), mainMod.BRIDGE_PORT);
+  assert.equal(mainMod.parseConfiguredBridgePort({ RJ_BRIDGE_PORT: '70000' }), mainMod.BRIDGE_PORT);
+  assert.equal(mainMod.parseConfiguredBridgePort({ RJ_BRIDGE_PORT: 'abc' }), mainMod.BRIDGE_PORT);
+
+  // probeBridgeHealth reads safe_storage_ok from /health and buildExternalBridgeSafeStorageStatus syncs accurately
+  const mockFetchUnavailable = async (url) => {
+    if (String(url).endsWith('/health')) {
+      return {
+        ok: true,
+        async json() {
+          return { status: 'ok', app_name: mainMod.EXPECTED_APP_NAME, safe_storage_ok: false };
+        }
+      };
+    }
+    return { ok: true, async json() { return {}; } };
+  };
+  const probeFalse = await mainMod.probeBridgeHealth(mockFetchUnavailable, 'test-token');
+  assert.deepEqual(probeFalse, { ok: true, safeStorageOk: false });
+  const statusFalse = mainMod.buildExternalBridgeSafeStorageStatus(probeFalse.safeStorageOk, '');
+  assert.equal(statusFalse.available, false);
+  assert.equal(statusFalse.reason, 'external_bridge_safe_storage_unavailable');
+
+  const mockFetchAvailable = async (url) => {
+    if (String(url).endsWith('/health')) {
+      return {
+        ok: true,
+        async json() {
+          return { status: 'ok', app_name: mainMod.EXPECTED_APP_NAME, safe_storage_ok: true };
+        }
+      };
+    }
+    return { ok: true, async json() { return {}; } };
+  };
+  const probeTrue = await mainMod.probeBridgeHealth(mockFetchAvailable, 'test-token');
+  assert.deepEqual(probeTrue, { ok: true, safeStorageOk: true });
+  const statusTrue = mainMod.buildExternalBridgeSafeStorageStatus(probeTrue.safeStorageOk, '');
+  assert.equal(statusTrue.available, true);
+  assert.equal(statusTrue.reason, 'external_bridge');
+});

@@ -808,3 +808,249 @@ def test_subphase67_settings_reset_factory_reset_and_tools_path_consolidation(
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_factory_reset_checkpoints_wal_unlinks_main_before_sidecars_and_surfaces_db_errors(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from app.api import system as system_api
+    from app.services.queue_service import reset_queue_service
+
+    # Case 1: PRAGMA wal_checkpoint(TRUNCATE) executes before engine disposal,
+    # and metadata.sqlite3 is unlinked strictly before -wal and -shm.
+    with monkeypatch.context() as mp:
+        try:
+            data_root = _isolated_db_env(mp, tmp_path / "case1")
+            mp.setenv("RJ_SAFE_STORAGE_KEY", "subphase74-reset-key")
+            reset_settings_cache()
+
+            resp_save = client.put(
+                "/api/settings",
+                json={
+                    "provider": "OpenAI",
+                    "api_keys_by_provider": {"OpenAI": ["sk-wal-test-123456"]},
+                },
+            )
+            assert resp_save.status_code == 200
+
+            db_path = data_root / "metadata.sqlite3"
+            wal_path = Path(f"{db_path}-wal")
+            shm_path = Path(f"{db_path}-shm")
+            if not wal_path.exists():
+                wal_path.write_bytes(b"wal-sentinel")
+            if not shm_path.exists():
+                shm_path.write_bytes(b"shm-sentinel")
+
+            events: list[tuple[str, str]] = []
+            real_reset_engine = system_api.reset_engine
+            real_get_engine = system_api.get_engine
+            real_unlink = Path.unlink
+
+            class _RecordingConn:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def exec_driver_sql(self, sql, *args, **kwargs):
+                    if "wal_checkpoint(TRUNCATE)" in str(sql):
+                        events.append(("checkpoint", str(sql)))
+                    return self._inner.exec_driver_sql(sql, *args, **kwargs)
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, *args):
+                    return self._inner.__exit__(*args)
+
+                def execution_options(self, **kwargs):
+                    return _RecordingConn(self._inner.execution_options(**kwargs))
+
+            class _RecordingEngine:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def connect(self):
+                    return _RecordingConn(self._inner.connect())
+
+                def __getattr__(self, item):
+                    return getattr(self._inner, item)
+
+            get_engine_call_count = 0
+
+            def spy_get_engine():
+                nonlocal get_engine_call_count
+                get_engine_call_count += 1
+                eng = real_get_engine()
+                # Call 1 is the active-job Session check; Call 2 is the pre-dispose WAL checkpoint
+                if get_engine_call_count == 2:
+                    return _RecordingEngine(eng)
+                return eng
+
+            def spy_reset_engine():
+                events.append(("reset_engine", "disposed"))
+                real_reset_engine()
+                # Re-seed dummy sidecars right after engine disposal if SQLite auto-cleaned them
+                # so we explicitly verify main DB unlink precedes sidecar unlinks.
+                if db_path.exists():
+                    if not wal_path.exists():
+                        wal_path.write_bytes(b"wal-after-dispose")
+                    if not shm_path.exists():
+                        shm_path.write_bytes(b"shm-after-dispose")
+
+            def spy_unlink(self: Path, *args, **kwargs):
+                if self.name.startswith("metadata.sqlite3"):
+                    events.append(("unlink", self.name))
+                return real_unlink(self, *args, **kwargs)
+
+            mp.setattr(system_api, "get_engine", spy_get_engine)
+            mp.setattr(system_api, "reset_engine", spy_reset_engine)
+            mp.setattr(Path, "unlink", spy_unlink)
+
+            reset_resp = client.post("/api/system/factory-reset")
+            assert reset_resp.status_code == 200
+
+            checkpoint_idx = next(i for i, e in enumerate(events) if e[0] == "checkpoint")
+            reset_idx = next(i for i, e in enumerate(events) if e[0] == "reset_engine")
+            main_unlink_idx = next(
+                i for i, e in enumerate(events) if e == ("unlink", "metadata.sqlite3")
+            )
+            wal_unlink_idx = next(
+                i for i, e in enumerate(events) if e == ("unlink", "metadata.sqlite3-wal")
+            )
+            shm_unlink_idx = next(
+                i for i, e in enumerate(events) if e == ("unlink", "metadata.sqlite3-shm")
+            )
+            assert checkpoint_idx < reset_idx < main_unlink_idx < wal_unlink_idx < shm_unlink_idx
+        finally:
+            reset_queue_service()
+            reset_engine()
+            reset_settings_cache()
+
+    # Case 2: When metadata.sqlite3 unlink raises OSError (file locked on Windows),
+    # -wal and -shm are NOT unlinked, and the fallback SQL DELETE + VACUUM wipes DB cleanly.
+    with monkeypatch.context() as mp:
+        try:
+            _isolated_db_env(mp, tmp_path / "case2")
+            mp.setenv("RJ_SAFE_STORAGE_KEY", "subphase74-reset-key-2")
+            reset_settings_cache()
+
+            assert (
+                client.put(
+                    "/api/settings",
+                    json={
+                        "provider": "OpenAI",
+                        "api_keys_by_provider": {"OpenAI": ["sk-locked-123456"]},
+                    },
+                ).status_code
+                == 200
+            )
+            with Session(get_engine()) as session:
+                session.add(
+                    Job(job_uid="locked-fallback-job", label="locked", status=JobStatus.COMPLETED)
+                )
+                session.commit()
+
+            unlink_attempts: list[str] = []
+            real_unlink = Path.unlink
+
+            def lock_main_db_unlink(self: Path, *args, **kwargs):
+                if self.name.startswith("metadata.sqlite3"):
+                    unlink_attempts.append(self.name)
+                if self.name == "metadata.sqlite3":
+                    raise PermissionError("Simulated Windows lock on metadata.sqlite3")
+                return real_unlink(self, *args, **kwargs)
+
+            mp.setattr(Path, "unlink", lock_main_db_unlink)
+
+            resp = client.post("/api/system/factory-reset")
+            assert resp.status_code == 200
+            assert unlink_attempts == ["metadata.sqlite3"]
+            with Session(get_engine()) as session:
+                assert session.exec(select(Job)).all() == []
+                assert session.exec(select(AppSetting)).all() == []
+        finally:
+            reset_queue_service()
+            reset_engine()
+            reset_settings_cache()
+
+    # Case 3: DB wipe errors during fallback DELETE/VACUUM are NOT silently masked (HTTP 500).
+    with monkeypatch.context() as mp:
+        try:
+            _isolated_db_env(mp, tmp_path / "case3")
+            mp.setenv("RJ_SAFE_STORAGE_KEY", "subphase74-reset-key-3")
+            reset_settings_cache()
+
+            assert (
+                client.put(
+                    "/api/settings",
+                    json={
+                        "provider": "OpenAI",
+                        "api_keys_by_provider": {"OpenAI": ["sk-err-123456"]},
+                    },
+                ).status_code
+                == 200
+            )
+
+            real_unlink = Path.unlink
+
+            def always_lock_main_db(self: Path, *args, **kwargs):
+                if self.name == "metadata.sqlite3":
+                    raise PermissionError("Simulated locked main DB")
+                return real_unlink(self, *args, **kwargs)
+
+            real_get_engine = system_api.get_engine
+            get_engine_calls = 0
+
+            class _FailingDeleteConn:
+                def __init__(self, ctx):
+                    self._ctx = ctx
+                    self._conn = None
+
+                def exec_driver_sql(self, sql, *args, **kwargs):
+                    if str(sql).startswith("DELETE FROM settings"):
+                        raise OperationalError(
+                            "DELETE FROM settings", {}, Exception("database is locked")
+                        )
+                    return self._conn.exec_driver_sql(sql, *args, **kwargs)
+
+                def __enter__(self):
+                    self._conn = self._ctx.__enter__()
+                    return self
+
+                def __exit__(self, *args):
+                    return self._ctx.__exit__(*args)
+
+            class _FailingEngine:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def begin(self):
+                    return _FailingDeleteConn(self._inner.begin())
+
+                def __getattr__(self, item):
+                    return getattr(self._inner, item)
+
+            def fail_fallback_engine():
+                nonlocal get_engine_calls
+                get_engine_calls += 1
+                eng = real_get_engine()
+                # Call 1 = running_job check, Call 2 = pre-dispose WAL checkpoint, Call 3 = fallback wipe
+                if get_engine_calls == 3:
+                    return _FailingEngine(eng)
+                return eng
+
+            mp.setattr(Path, "unlink", always_lock_main_db)
+            mp.setattr(system_api, "get_engine", fail_fallback_engine)
+
+            err_resp = client.post("/api/system/factory-reset")
+            assert err_resp.status_code == 500
+            assert err_resp.headers.get("X-Error-Code") == "FACTORY_RESET_DB_FAILED"
+            assert "could not wipe" in err_resp.json()["detail"].lower()
+        finally:
+            reset_queue_service()
+            reset_engine()
+            reset_settings_cache()

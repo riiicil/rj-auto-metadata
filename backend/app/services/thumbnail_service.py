@@ -248,7 +248,7 @@ def seed_thumbnail_from_preview(
         if _should_run_throttled_eviction():
             _run_throttled_eviction(cache_dir)
         return cache_path
-    except (OSError, ValueError):
+    except (OSError, ValueError, Image.DecompressionBombError):
         tmp_path.unlink(missing_ok=True)
         return None
 
@@ -404,6 +404,12 @@ async def get_or_create_thumbnail(
     except MediaPrepError as exc:
         status = 503 if exc.code in ("GHOSTSCRIPT_NOT_FOUND", "VIDEO_BACKEND_MISSING") else 422
         raise ThumbnailError(str(exc), code=exc.code, status_code=status) from exc
+    except Image.DecompressionBombError as exc:
+        raise ThumbnailError(
+            f"Image '{src.name}' exceeds Pillow's safe pixel limit: {exc}",
+            code="IMAGE_TOO_LARGE",
+            status_code=422,
+        ) from exc
     except OSError as exc:
         raise ThumbnailError(
             f"Thumbnail write failed for '{src.name}': {exc}",

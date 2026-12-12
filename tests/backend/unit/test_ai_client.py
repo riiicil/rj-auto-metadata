@@ -716,12 +716,20 @@ def test_providers_api_endpoints_auth_saved_keys_and_ssrf(
         assert verify_resp.json()["valid_count"] == 1
         assert "sk-or-v1-secretkey9876" not in verify_resp.text
 
-        # Bullet placeholder sent to /api/providers/models resolves back to stored ASCII key safely
+        # Bullet placeholders sent to /api/providers/models are rejected cleanly (400 API_KEY_INVALID)
         bullet_models_resp = client.post(
             "/api/providers/models",
             json={"provider": "OpenRouter", "api_keys": ["\u2022" * 22], "show_all": False},
         )
-        assert bullet_models_resp.status_code == 200
+        assert bullet_models_resp.status_code == 400
+        assert bullet_models_resp.headers.get("X-Error-Code") == "API_KEY_INVALID"
+
+        # Canonical masked preview resolves back to stored ASCII key safely
+        masked_models_resp = client.post(
+            "/api/providers/models",
+            json={"provider": "OpenRouter", "api_keys": ["sk-o...9876"], "show_all": False},
+        )
+        assert masked_models_resp.status_code == 200
     finally:
         reset_engine()
 
@@ -842,12 +850,13 @@ async def test_multi_key_dead_key_failover_expanded_http_errors_and_non_ascii_ke
     retry_ok = await retry_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
     assert retry_ok["raw_content"] == '{"title":"ok"}'
 
-    # 5. Non-ASCII / Unicode bullet key guard: never crashes httpx with UnicodeEncodeError
-    assert unmask_preserved_secrets(["\u2022" * 42, "sk-new"], ["sk-real-secret-key"]) == [
-        "sk-real-secret-key",
-        "sk-new",
-    ]
-    assert unmask_preserved_secrets(["\u2022" * 42], []) == []
+    # 5. Non-ASCII / Unicode bullet key guard: rejected cleanly without index guesswork or UnicodeEncodeError
+    from app.core.security import MaskedSecretInputError
+
+    with pytest.raises(MaskedSecretInputError):
+        unmask_preserved_secrets(["\u2022" * 42, "sk-new"], ["sk-real-secret-key"])
+    with pytest.raises(MaskedSecretInputError):
+        unmask_preserved_secrets(["\u2022" * 10 + "X"], ["sk-real-secret-key"])
 
     with pytest.raises(AiClientError) as exc_non_ascii:
         await fetch_provider_models(

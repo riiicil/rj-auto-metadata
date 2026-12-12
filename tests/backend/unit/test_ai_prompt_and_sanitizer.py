@@ -468,3 +468,57 @@ def test_sanitize_manual_keywords_preserves_editorial_general_and_multiword_tags
     # Empty manual edits clear keywords cleanly
     assert sanitize_manual_keywords([], target_count=50) == []
     assert sanitize_manual_keywords(" , ; ", target_count=50) == []
+
+
+def test_inject_keywords_exempt_from_ai_blocklists_and_prepended() -> None:
+    tags = sanitize_keywords(
+        [
+            "white background",  # duplicate of injected (AI blocklist would also drop)
+            "Apple",  # duplicate of injected (trademark blocklist would also drop)
+            "Nike",  # AI-generated trademark -> must still be stripped
+            "best",  # AI-generated spam -> must still be stripped
+            "very long three word ai phrase",  # AI-generated 3+ words -> must still be stripped
+            "mountain",
+            "sunset",
+            "alpine lake",
+        ],
+        target_count=7,
+        inject_keywords="  white   background!, copy space, isolated, Apple, three word custom phrase, vector  ",
+        platform="default",
+    )
+    # Injected keywords are preserved with lightweight normalization and prepended ahead of AI tags;
+    # target_count=7 trims trailing AI tags ("sunset", "alpine lake") instead of user-injected tags.
+    assert tags == [
+        "white background",
+        "copy space",
+        "isolated",
+        "Apple",
+        "three word custom phrase",
+        "vector",
+        "mountain",
+    ]
+
+    # When platform="vecteezy", filetype keywords ("vector") are stripped while manual phrases stay intact
+    vz_tags = sanitize_keywords(
+        ["sunset", "vector", "best"],
+        target_count=10,
+        inject_keywords="white background, copy space, vector, three word custom phrase",
+        platform="vecteezy",
+    )
+    assert vz_tags == ["white background", "copy space", "three word custom phrase", "sunset"]
+
+    # End-to-end sanitize_metadata preserves injected phrases alongside sanitized AI tags
+    sanitized = sanitize_metadata(
+        '{"title": "Studio Product Shot", "description": "Clean minimalist composition", '
+        '"keywords": ["best", "iPhone", "minimal", "studio", "lighting"]}',
+        inject_keywords="white background, copy space, isolated, Apple, three word custom phrase",
+        keyword_count=6,
+    )
+    assert sanitized["keywords"] == [
+        "white background",
+        "copy space",
+        "isolated",
+        "Apple",
+        "three word custom phrase",
+        "minimal",
+    ]

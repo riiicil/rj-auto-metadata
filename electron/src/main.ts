@@ -26,8 +26,39 @@ const {
 export const BRIDGE_HOST = '127.0.0.1';
 export const BRIDGE_PORT = 8765;
 export const BRIDGE_BASE_URL = `http://${BRIDGE_HOST}:${BRIDGE_PORT}`;
-let activeBridgePort = BRIDGE_PORT;
-let activeBridgeBaseUrl = BRIDGE_BASE_URL;
+
+export function parseConfiguredBridgePort(
+  env: NodeJS.ProcessEnv = process.env,
+  fallbackPort: number = BRIDGE_PORT
+): number {
+  const rawPort = (env.RJ_BRIDGE_PORT || '').trim();
+  if (/^\d{1,5}$/.test(rawPort)) {
+    const parsed = Number.parseInt(rawPort, 10);
+    if (parsed >= 1 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  const rawUrl = (env.RJ_META_BRIDGE_URL || '').trim();
+  if (rawUrl) {
+    try {
+      const parsedUrl = new URL(rawUrl);
+      const host = parsedUrl.hostname.toLowerCase();
+      if (parsedUrl.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) {
+        const portNum = parsedUrl.port ? Number.parseInt(parsedUrl.port, 10) : 80;
+        if (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535) {
+          return portNum;
+        }
+      }
+    } catch {
+      // Ignore malformed bridge URL and fall back to loopback default
+    }
+  }
+  return fallbackPort;
+}
+
+const configuredBridgePort = parseConfiguredBridgePort(process.env, BRIDGE_PORT);
+let activeBridgePort = configuredBridgePort;
+let activeBridgeBaseUrl = `http://${BRIDGE_HOST}:${activeBridgePort}`;
 
 const getBridgeHealthUrl = (): string => `${activeBridgeBaseUrl}/health`;
 const getBridgeSettingsUrl = (): string => `${activeBridgeBaseUrl}/api/settings`;
@@ -112,8 +143,7 @@ const MAX_READ_TEXT_BYTES = 512 * 1024;
 const bridgeToken: string =
   (process.env.RJ_BRIDGE_TOKEN || '').trim() || crypto.randomBytes(32).toString('hex');
 process.env.RJ_BRIDGE_TOKEN = bridgeToken;
-process.env.RJ_META_BRIDGE_URL =
-  (process.env.RJ_META_BRIDGE_URL || '').trim() || BRIDGE_BASE_URL;
+process.env.RJ_META_BRIDGE_URL = activeBridgeBaseUrl;
 
 let mainWindow: BrowserWindowType | null = null;
 let managedBridgeProcess: ChildProcess | null = null;
@@ -872,10 +902,32 @@ export function appendDailyDebugLog(source: string, message: string): void {
   }
 }
 
-export async function checkBridgeHealth(
+export interface BridgeHealthProbeResult {
+  ok: boolean;
+  safeStorageOk: boolean | null;
+}
+
+export function buildExternalBridgeSafeStorageStatus(
+  safeStorageOk: boolean | null,
+  envSafeKey: string = (process.env.RJ_SAFE_STORAGE_KEY || '').trim()
+): SafeStorageStatus {
+  const available = typeof safeStorageOk === 'boolean' ? safeStorageOk : Boolean(envSafeKey);
+  return {
+    available,
+    keyReset: false,
+    migratedFromDevKey: false,
+    reason: available
+      ? envSafeKey
+        ? 'env_override'
+        : 'external_bridge'
+      : 'external_bridge_safe_storage_unavailable'
+  };
+}
+
+export async function probeBridgeHealth(
   fetchImpl: typeof fetch = fetch,
   tokenOverride: string = bridgeToken
-): Promise<boolean> {
+): Promise<BridgeHealthProbeResult> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), bridgeHealthRequestTimeoutMs);
 
@@ -885,23 +937,41 @@ export async function checkBridgeHealth(
       headers: { 'X-Bridge-Token': tokenOverride }
     });
     if (!response.ok) {
-      return false;
+      return { ok: false, safeStorageOk: null };
     }
-    const payload = (await response.json()) as { status?: unknown; app_name?: unknown };
+    const payload = (await response.json()) as {
+      status?: unknown;
+      app_name?: unknown;
+      safe_storage_ok?: unknown;
+    };
     if (payload?.status !== 'ok' || payload?.app_name !== EXPECTED_APP_NAME) {
-      return false;
+      return { ok: false, safeStorageOk: null };
     }
 
     const authProbe = await fetchImpl(getBridgeSettingsUrl(), {
       signal: controller.signal,
       headers: { 'X-Bridge-Token': tokenOverride }
     });
-    return authProbe.ok;
+    if (!authProbe.ok) {
+      return { ok: false, safeStorageOk: null };
+    }
+    return {
+      ok: true,
+      safeStorageOk: typeof payload.safe_storage_ok === 'boolean' ? payload.safe_storage_ok : null
+    };
   } catch {
-    return false;
+    return { ok: false, safeStorageOk: null };
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+export async function checkBridgeHealth(
+  fetchImpl: typeof fetch = fetch,
+  tokenOverride: string = bridgeToken
+): Promise<boolean> {
+  const probe = await probeBridgeHealth(fetchImpl, tokenOverride);
+  return probe.ok;
 }
 
 async function waitForBridgeHealth(proc?: ChildProcess | null): Promise<boolean> {
@@ -1179,17 +1249,18 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
 
   appendDailyDebugLog('electron:bridge', `Checking FastAPI health at ${getBridgeHealthUrl()}`);
 
-  if (await checkBridgeHealth()) {
+  const existingHealth = await probeBridgeHealth();
+  if (existingHealth.ok) {
     const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
-    const osSafeAvailable = await isSafeStorageAvailable(safeStorage);
     activeSafeStorageKey = envSafeKey;
-    lastSafeStorageStatus = {
-      available: Boolean(envSafeKey || osSafeAvailable),
-      keyReset: false,
-      migratedFromDevKey: false,
-      reason: envSafeKey ? 'env_override' : 'external_bridge'
-    };
-    appendDailyDebugLog('electron:bridge', 'Reusing existing FastAPI dev bridge with matching token.');
+    lastSafeStorageStatus = buildExternalBridgeSafeStorageStatus(
+      existingHealth.safeStorageOk,
+      envSafeKey
+    );
+    appendDailyDebugLog(
+      'electron:bridge',
+      `Reusing existing FastAPI dev bridge at ${activeBridgeBaseUrl} (safe_storage_ok=${String(existingHealth.safeStorageOk)}).`
+    );
     return;
   }
 
@@ -1202,7 +1273,7 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
     return;
   }
 
-  const selectedPort = await pickAvailableBridgePort(BRIDGE_PORT);
+  const selectedPort = await pickAvailableBridgePort(activeBridgePort);
   setActiveBridgePort(selectedPort);
 
   const venvScripts = path.join(repositoryRoot, '.venv', 'Scripts');
@@ -1253,20 +1324,18 @@ async function startFastApiBridgeForProduction(): Promise<void> {
     return;
   }
 
-  if (await checkBridgeHealth()) {
+  const existingHealth = await probeBridgeHealth();
+  if (existingHealth.ok) {
     const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
-    const osSafeAvailable = await isSafeStorageAvailable(safeStorage);
     activeSafeStorageKey = envSafeKey;
-    lastSafeStorageStatus = {
-      available: Boolean(envSafeKey || osSafeAvailable),
-      keyReset: false,
-      migratedFromDevKey: false,
-      reason: envSafeKey ? 'env_override' : 'external_bridge'
-    };
+    lastSafeStorageStatus = buildExternalBridgeSafeStorageStatus(
+      existingHealth.safeStorageOk,
+      envSafeKey
+    );
     return;
   }
 
-  const selectedPort = await pickAvailableBridgePort(BRIDGE_PORT);
+  const selectedPort = await pickAvailableBridgePort(activeBridgePort);
   setActiveBridgePort(selectedPort);
 
   const productionBackendPath = resolvePackagedBackendExePath();

@@ -1524,3 +1524,494 @@ async def test_subphase67_sql_rollup_constant_queries_and_size_bytes_persistence
     finally:
         reset_engine()
         reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase71_decompression_bomb_is_item_fatal_isolated_in_batch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.services import media_prep_service
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "auto_retry": True,
+                "workers": 1,
+                "auto_export_csv": False,
+                "embedding": "Disable",
+            }
+        )
+
+        in_dir = tmp_path / "in_bomb_batch"
+        out_dir = tmp_path / "out_bomb_batch"
+        for name in ("01_bomb.jpg", "02_bomb.jpg", "03_bomb.jpg", "04_valid.jpg"):
+            _create_sample_jpg(in_dir / name)
+
+        real_open = Image.open
+
+        def selective_bomb_open(fp: Any, *args: Any, **kwargs: Any):
+            if "bomb" in Path(str(fp)).name.lower():
+                raise Image.DecompressionBombError(
+                    "Image size (220000000 pixels) exceeds limit of 178956970 pixels."
+                )
+            return real_open(fp, *args, **kwargs)
+
+        monkeypatch.setattr(media_prep_service.Image, "open", selective_bomb_open)
+
+        http_calls = 0
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal http_calls
+            http_calls += 1
+            return httpx.Response(
+                200,
+                json=_chat_completion_payload("Safe Fourth Panorama"),
+                request=request,
+            )
+
+        queue = QueueService(
+            transport=httpx.MockTransport(ok_handler),
+            consecutive_failure_threshold=2,
+            max_auto_retries=2,
+        )
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        clear_event_history()
+        finished = await queue.run_job(job.id)
+
+        assert finished.status == JobStatus.PARTIAL_FAILED
+        assert finished.completed_items == 1
+        assert finished.failed_items == 3
+        assert finished.cancelled_items == 0
+        assert http_calls == 1
+        assert queue.active_job_id is None
+
+        breaker_events = [e for e in get_recent_events("jobs") if e.get("type") == "circuit_breaker"]
+        assert breaker_events == []
+        finished_events = [
+            e for e in get_recent_events("jobs")
+            if e.get("type") == "job_finished" and e.get("job_id") == job.id
+        ]
+        assert len(finished_events) == 1
+
+        with Session(get_engine()) as session:
+            db_items = session.exec(
+                select(JobItem).where(JobItem.job_id == job.id).order_by(JobItem.id)
+            ).all()
+            assert [it.status for it in db_items] == [
+                ItemStatus.FAILED,
+                ItemStatus.FAILED,
+                ItemStatus.FAILED,
+                ItemStatus.COMPLETED,
+            ]
+            assert [it.error_code for it in db_items[:3]] == [
+                "IMAGE_TOO_LARGE",
+                "IMAGE_TOO_LARGE",
+                "IMAGE_TOO_LARGE",
+            ]
+            assert all(it.retry_count == 0 for it in db_items[:3])
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase71_run_job_crash_cancels_siblings_persists_terminal_and_unblocks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.db.models import Job
+    from app.services import queue_service
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(
+            extra={
+                "auto_retry": False,
+                "workers": 2,
+                "auto_export_csv": False,
+                "embedding": "Disable",
+            }
+        )
+
+        in_dir = tmp_path / "in_crash"
+        out_dir = tmp_path / "out_crash"
+        _create_sample_jpg(in_dir / "01_crash.jpg")
+        _create_sample_jpg(in_dir / "02_sibling.jpg")
+        _create_sample_jpg(in_dir / "03_queued.jpg")
+
+        sibling_started = asyncio.Event()
+        sibling_cancelled = asyncio.Event()
+        crash_armed = asyncio.Event()
+
+        async def crashing_process_single_asset(source_path: Path, **_kwargs: Any):
+            if source_path.name == "02_sibling.jpg":
+                sibling_started.set()
+                crash_armed.set()
+                try:
+                    await asyncio.sleep(10)
+                except asyncio.CancelledError:
+                    sibling_cancelled.set()
+                    raise
+            if source_path.name == "01_crash.jpg":
+                await asyncio.wait_for(sibling_started.wait(), timeout=2.0)
+                raise RuntimeError("Simulated unhandled worker crash with sk-secret-token-12345")
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(queue_service, "process_single_asset", crashing_process_single_asset)
+
+        queue = QueueService(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json=_chat_completion_payload("Ok"), request=req)
+            )
+        )
+        job1 = queue.create_job(str(in_dir), str(out_dir))
+        assert job1.id is not None
+
+        clear_event_history()
+        task1 = queue.start_job(job1.id)
+        with pytest.raises(RuntimeError, match="Simulated unhandled worker crash"):
+            await asyncio.wait_for(task1, timeout=3.0)
+
+        # Sibling worker was cancelled and awaited before run_job exited
+        assert sibling_cancelled.is_set()
+        assert queue.active_job_id is None
+        queue._assert_no_active_job()
+
+        with Session(get_engine()) as session:
+            db_job1 = session.get(Job, job1.id)
+            assert db_job1 is not None
+            assert db_job1.status == JobStatus.FAILED
+            assert db_job1.finished_at is not None
+            assert "RuntimeError" in (db_job1.error_message or "")
+            assert "sk-secret-token-12345" not in (db_job1.error_message or "")
+            items1 = session.exec(
+                select(JobItem).where(JobItem.job_id == job1.id).order_by(JobItem.id)
+            ).all()
+            assert all(it.status != ItemStatus.RUNNING for it in items1)
+            assert all(it.status != ItemStatus.PENDING for it in items1)
+
+        finished_evts1 = [
+            e for e in get_recent_events("jobs")
+            if e.get("type") == "job_finished" and e.get("job_id") == job1.id
+        ]
+        assert len(finished_evts1) == 1
+        assert finished_evts1[0]["status"] == JobStatus.FAILED.value
+
+        # Cancelling runner_task directly persists JobStatus.INTERRUPTED and emits job_finished
+        in_cancel = tmp_path / "in_cancel"
+        out_cancel = tmp_path / "out_cancel"
+        _create_sample_jpg(in_cancel / "01_wait.jpg")
+        _create_sample_jpg(in_cancel / "02_wait.jpg")
+
+        wait_started = asyncio.Event()
+
+        async def slow_process_single_asset(_source_path: Path, **_kwargs: Any):
+            wait_started.set()
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(queue_service, "process_single_asset", slow_process_single_asset)
+        job2 = queue.create_job(str(in_cancel), str(out_cancel))
+        assert job2.id is not None
+
+        clear_event_history()
+        task2 = queue.start_job(job2.id)
+        await asyncio.wait_for(wait_started.wait(), timeout=2.0)
+        task2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task2, timeout=3.0)
+
+        assert queue.active_job_id is None
+        queue._assert_no_active_job()
+        with Session(get_engine()) as session:
+            db_job2 = session.get(Job, job2.id)
+            assert db_job2 is not None
+            assert db_job2.status == JobStatus.INTERRUPTED
+            assert db_job2.finished_at is not None
+            items2 = session.exec(select(JobItem).where(JobItem.job_id == job2.id)).all()
+            assert all(it.status != ItemStatus.RUNNING for it in items2)
+
+        finished_evts2 = [
+            e for e in get_recent_events("jobs")
+            if e.get("type") == "job_finished" and e.get("job_id") == job2.id
+        ]
+        assert len(finished_evts2) == 1
+        assert finished_evts2[0]["status"] == JobStatus.INTERRUPTED.value
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase71_cleanup_guards_stat_and_stop_job_reconciles_stale_db_running(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.db.models import Job
+    from app.services.csv_service import CsvExportResult, PlatformCsvOutcome
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        _seed_provider_settings(extra={"auto_export_csv": False, "embedding": "Disable"})
+
+        in_dir = tmp_path / "in_stat"
+        out_dir = tmp_path / "out_stat"
+        src1 = _create_sample_jpg(in_dir / "01_vanish.jpg")
+        src2 = _create_sample_jpg(in_dir / "02_keep_ok.jpg")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out1 = _create_sample_jpg(out_dir / "01_vanish.jpg")
+        out2 = _create_sample_jpg(out_dir / "02_keep_ok.jpg")
+        csv_file = out_dir / "adobe_stock_export.csv"
+        csv_file.write_text("Filename,Title\n01_vanish.jpg,T1\n02_keep_ok.jpg,T2\n", encoding="utf-8")
+
+        queue = QueueService()
+        job = queue.create_job(str(in_dir), str(out_dir))
+        assert job.id is not None
+
+        with Session(get_engine()) as session:
+            items = session.exec(
+                select(JobItem).where(JobItem.job_id == job.id).order_by(JobItem.id)
+            ).all()
+            items[0].status = ItemStatus.COMPLETED
+            items[0].output_path = str(out1)
+            items[0].exif_status = ExifStatus.OK.value
+            items[1].status = ItemStatus.COMPLETED
+            items[1].output_path = str(out2)
+            items[1].exif_status = ExifStatus.OK.value
+            session.add(items[0])
+            session.add(items[1])
+            session.commit()
+            id1, id2 = items[0].id, items[1].id
+            assert id1 is not None and id2 is not None
+
+        real_stat = Path.stat
+        out1_stat_calls = 0
+
+        def flaky_stat(self: Path, *args: Any, **kwargs: Any):
+            nonlocal out1_stat_calls
+            if self == out1:
+                out1_stat_calls += 1
+                if out1_stat_calls >= 2:
+                    raise FileNotFoundError("vanished between is_file and stat")
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", flaky_stat)
+        fake_csv = CsvExportResult(
+            ok=True,
+            output_dir=out_dir,
+            exported_files={"adobe_stock": csv_file},
+            outcomes={
+                "adobe_stock": PlatformCsvOutcome(
+                    platform="adobe_stock",
+                    ok=True,
+                    path=csv_file,
+                    row_count=2,
+                    exported_item_ids=(id1, id2),
+                )
+            },
+        )
+        queue._cleanup_verified_originals(job.id, job.job_uid, job.label, csv_result=fake_csv)
+        monkeypatch.setattr(Path, "stat", real_stat)
+
+        # Item 1 skipped safely after stat race without raising; item 2 cleaned up normally
+        assert out1_stat_calls >= 2
+        assert src1.is_file()
+        assert not src2.exists()
+
+        # Reconcile stale DB RUNNING job when stop_job() is called with no active in-memory runner
+        in_stale = tmp_path / "in_stale"
+        out_stale = tmp_path / "out_stale"
+        _create_sample_jpg(in_stale / "stale.jpg")
+        stale_job = queue.create_job(str(in_stale), str(out_stale))
+        assert stale_job.id is not None
+
+        with Session(get_engine()) as session:
+            db_job = session.get(Job, stale_job.id)
+            assert db_job is not None
+            db_job.status = JobStatus.RUNNING
+            session.add(db_job)
+            db_item = session.exec(select(JobItem).where(JobItem.job_id == stale_job.id)).one()
+            db_item.status = ItemStatus.RUNNING
+            session.add(db_item)
+            session.commit()
+
+        clear_event_history()
+        reconciled = await queue.stop_job(stale_job.id, mode="force")
+        assert reconciled.status == JobStatus.INTERRUPTED
+        assert reconciled.failed_items == 1
+        assert reconciled.finished_at is not None
+        queue._assert_no_active_job()
+
+        with Session(get_engine()) as session:
+            refreshed_item = session.exec(
+                select(JobItem).where(JobItem.job_id == stale_job.id)
+            ).one()
+            assert refreshed_item.status == ItemStatus.FAILED
+            assert refreshed_item.error_code == "INTERRUPTED"
+
+        finished_evts = [
+            e for e in get_recent_events("jobs")
+            if e.get("type") == "job_finished" and e.get("job_id") == stale_job.id
+        ]
+        assert len(finished_evts) == 1
+        assert finished_evts[0]["status"] == JobStatus.INTERRUPTED.value
+    finally:
+        reset_engine()
+        reset_settings_cache()
+
+
+@pytest.mark.asyncio
+async def test_subphase_72_pipeline_preserves_inject_keywords_exif_and_auto_category_off(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.core.ai_client import AsyncAiClient
+    from app.services.csv_service import CsvExportItem, export_items_to_csvs
+    from app.services.exif_service import ExifMetadata, format_exif_keywords
+    from app.services.pipeline_service import build_pipeline_config, process_single_asset
+
+    _setup_isolated_env(monkeypatch, tmp_path)
+    try:
+        captured_exif: list[ExifMetadata] = []
+
+        async def fake_embed(
+            _file_path: Path | str,
+            metadata: ExifMetadata,
+            *_args,
+            **_kwargs,
+        ) -> ExifWriteResult:
+            captured_exif.append(metadata)
+            return ExifWriteResult(ok=True, status=ExifStatus.OK, profile="xmp_iptc")
+
+        monkeypatch.setattr("app.services.pipeline_service.embed_metadata", fake_embed)
+
+        def ai_handler(request: httpx.Request) -> httpx.Response:
+            payload = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "title": "Minimal Studio Product Composition",
+                                    "description": "Clean studio photograph with soft daylight shadows.",
+                                    "keywords": [
+                                        "best",
+                                        "iPhone",
+                                        "three word ai phrase",
+                                        "minimal",
+                                        "studio",
+                                        "daylight",
+                                    ],
+                                    "adobe_stock_category": "11",
+                                    "shutterstock_category": "Nature",
+                                }
+                            )
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return httpx.Response(200, json=payload, request=request)
+
+        src = _create_sample_jpg(tmp_path / "in" / "product.jpg")
+        out_dir = tmp_path / "out"
+        work_dir = tmp_path / "work"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        settings_payload = {
+            "provider": "OpenAI",
+            "api_keys_by_provider": {"OpenAI": ["sk-test-subphase72-0001"]},
+            "selected_model_by_provider": {"OpenAI": "gpt-4o-mini"},
+            "output_dir": str(out_dir),
+            "auto_kategori": False,
+            "keyword_count": 7,
+            "inject_keywords": "white background, copy space, isolated, Apple, three word custom phrase, vector",
+            "embedding": "Enable",
+            "rename": False,
+        }
+        config = build_pipeline_config(settings_payload, output_dir=str(out_dir))
+        ai_client = AsyncAiClient(
+            provider="OpenAI",
+            model=config.model,
+            api_keys=["sk-test-subphase72-0001"],
+            transport=httpx.MockTransport(ai_handler),
+        )
+        try:
+            result = await process_single_asset(
+                src,
+                config=config,
+                ai_client=ai_client,
+                job_work_dir=work_dir,
+                force_cancel_event=asyncio.Event(),
+            )
+        finally:
+            await ai_client.aclose()
+
+        assert result.status == ItemStatus.COMPLETED
+        # auto_kategori=False must ignore AI-hallucinated categories during batch generation
+        assert result.adobe_category_id == ""
+        assert result.shutterstock_category == ""
+        # User-injected keywords prepend intact; trailing AI tags trim to keyword_count=7
+        assert result.keywords == (
+            "white background",
+            "copy space",
+            "isolated",
+            "Apple",
+            "three word custom phrase",
+            "vector",
+            "minimal",
+        )
+
+        # EXIF embed preserves injected phrases verbatim via preserve_manual_keywords=True & inject_keywords=""
+        assert len(captured_exif) == 1
+        exif_meta = captured_exif[0]
+        assert exif_meta.preserve_manual_keywords is True
+        assert exif_meta.inject_keywords == ""
+        formatted_exif_tags = format_exif_keywords(
+            exif_meta.keywords,
+            keyword_count=exif_meta.keyword_count,
+            inject_keywords=exif_meta.inject_keywords,
+            preserve_manual_keywords=exif_meta.preserve_manual_keywords,
+        )
+        assert formatted_exif_tags == list(result.keywords)
+
+        # CSV export keeps injected phrases across platforms and strips "vector" strictly on Vecteezy
+        csv_dir = tmp_path / "csv"
+        csv_res = export_items_to_csvs(
+            csv_dir,
+            [
+                CsvExportItem(
+                    filename="product.jpg",
+                    title=result.title,
+                    description=result.description,
+                    keywords=result.keywords,
+                    adobe_category=result.adobe_category_id,
+                    shutterstock_category=result.shutterstock_category,
+                )
+            ],
+            platforms=("adobe_stock", "vecteezy"),
+            auto_category=False,
+        )
+        assert csv_res.ok is True
+
+        as_rows = _read_csv_rows(csv_dir / PLATFORM_FILENAMES["adobe_stock"])
+        as_tags = [t.strip() for t in as_rows[1][2].split(",")]
+        assert as_tags == list(result.keywords)
+        assert as_rows[1][3] == ""
+
+        vz_rows = _read_csv_rows(csv_dir / PLATFORM_FILENAMES["vecteezy"])
+        vz_tags = [t.strip() for t in vz_rows[1][3].split(",")]
+        assert "white background" in vz_tags
+        assert "copy space" in vz_tags
+        assert "isolated" in vz_tags
+        assert "apple" in vz_tags
+        assert "three word custom phrase" in vz_tags
+        assert "minimal" in vz_tags
+        assert "vector" not in vz_tags
+    finally:
+        reset_engine()
+        reset_settings_cache()

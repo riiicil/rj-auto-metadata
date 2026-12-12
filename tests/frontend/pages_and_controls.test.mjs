@@ -289,13 +289,17 @@ test('mountWorkspacePage supports multi-source staging, List/Grid thumbnails, AI
     assert.equal(doc.getElementById('wsPreviewShowGalleryBtn').disabled, true);
     doc.getElementById('wsPreviewCloseBtn').click();
 
-    // Custom -> Gemini -> Custom retains URL & keys (rendered as full-length hidden bullets matching 'key-custom-1' length 12) and triggers debounced autosave
+    // Custom -> Gemini -> Custom retains URL & keys (backed by real key visually masked via webkitTextSecurity) and triggers debounced autosave
     const geminiOpt = doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]');
     geminiOpt.click();
     assert.equal(doc.getElementById('wsCustomUrlInput').disabled, true);
     doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
     assert.equal(doc.getElementById('wsCustomUrlInput').value, 'http://127.0.0.1:11434/v1');
-    assert.equal(doc.getElementById('wsApiKeysInput').value, '\u2022'.repeat('key-custom-1'.length));
+    const customKeysEl = doc.getElementById('wsApiKeysInput');
+    assert.equal(customKeysEl.value, 'key-custom-1');
+    assert.equal(customKeysEl.readOnly, false);
+    assert.equal(customKeysEl.style.webkitTextSecurity, 'disc');
+    assert.equal(customKeysEl.classList.contains('is-keys-masked'), true);
 
     await ctx.autosave.flush();
     assert.ok(ctx.savedPatches.length >= 1);
@@ -1552,22 +1556,28 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     assert.equal(keysInput.getAttribute('spellcheck'), 'false');
     assert.equal(keysInput.getAttribute('autocomplete'), 'off');
     assert.equal(keysInput.getAttribute('autocapitalize'), 'off');
-    assert.equal(keysInput.value, `${'\u2022'.repeat(36)}\n${'\u2022'.repeat(36)}\n${'\u2022'.repeat(36)}`);
+    assert.equal(keysInput.readOnly, false);
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
 
-    // 3. True API key reveal on Eye toggle + full-length re-mask on hide and provider switch
-    doc.getElementById('wsToggleKeysMaskBtn').click();
+    // Wait for async password-style real-key hydration while visually masked (zero literal bullet chars)
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(revealCalls, ['Gemini']);
     assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+
+    // 3. Eye toggle reveals/hides visually via webkitTextSecurity without substituting literal bullets
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
     assert.equal(keysInput.style.webkitTextSecurity, 'none');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), false);
 
     doc.getElementById('wsToggleKeysMaskBtn').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(
-      keysInput.value,
-      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealInvalid2222'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
-    );
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
     assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
 
     doc.getElementById('wsToggleKeysMaskBtn').click();
     await new Promise((r) => setTimeout(r, 20));
@@ -1575,13 +1585,11 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.querySelector('#wsProviderSelectHost [data-value="Custom"]').click();
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(keysInput.style.webkitTextSecurity, 'disc');
-    assert.equal(keysInput.value, '\u2022'.repeat(36));
+    assert.equal(keysInput.value, 'sk-custom-secret-9999');
     doc.querySelector('#wsProviderSelectHost [data-value="Gemini"]').click();
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal(
-      keysInput.value,
-      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealInvalid2222'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
-    );
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealInvalid2222\nAIzaSyRealGamma3333');
 
     // 4. Compact Verify summary bar + invalid-first Details + Remove Invalid + dismiss
     doc.getElementById('wsVerifyKeysBtn').click();
@@ -1600,10 +1608,8 @@ test('mountWorkspacePage enforces Addendum 6 Workspace controls, key reveal, com
     doc.getElementById('wsRemoveInvalidKeysBtn').click();
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
-    assert.equal(
-      keysInput.value,
-      `${'\u2022'.repeat('AIzaSyRealAlpha1111'.length)}\n${'\u2022'.repeat('AIzaSyRealGamma3333'.length)}`
-    );
+    assert.equal(keysInput.value, 'AIzaSyRealAlpha1111\nAIzaSyRealGamma3333');
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
     assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('2 valid'));
     assert.ok(doc.getElementById('wsVerifySummaryBar').textContent.includes('0 invalid'));
     doc.getElementById('wsDismissVerifyBtn').click();
@@ -3315,12 +3321,16 @@ test('Addendum 7 Sub-Phase 5.26: Single-Item modal anchor and Multi-Select Bulk 
     assert.equal(bulkPatchCalls.length, 2);
     assert.deepEqual(bulkPatchCalls[1].patch.replace_keywords, ['replaced one', 'replaced two']);
 
-    // 5. Cancel discards pending bulk edits without calling bulkPatchAssets
+    // 5. Cancel on dirty bulk edits prompts before discarding without calling bulkPatchAssets
     doc.getElementById('resEditCheckedBtn').click();
     const t2 = doc.getElementById('bulkModalTitleInput');
     t2.value = 'Discarded';
     t2.dispatchEvent({ type: 'input', bubbles: true });
     doc.getElementById('bulkModalCancelBtn').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(doc.getElementById('modalRoot').hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, false);
+    doc.getElementById('bulkModalConfirmProceedBtn').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(bulkPatchCalls.length, 2);
     assert.equal(doc.getElementById('modalRoot').hidden, true);
@@ -4205,9 +4215,9 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
 
     const unmountLogs = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
     await new Promise((r) => setTimeout(r, 25));
-    // Without 'All Jobs', Logs auto-selects latest job (#11) and fetches /api/logs?job_id=11&limit=500
+    // Without 'All Jobs', Logs auto-selects latest job (#11) and fetches /api/logs?job_id=11&limit=500 into logsByJobId
     assert.deepEqual(logApiCalls[0], { job_id: 11, limit: 500 });
-    assert.equal(store.getState().logs.length, 1);
+    assert.equal(store.getJobLogs(11, 'job-11').length, 1);
     assert.equal(doc.querySelectorAll('.log-line').length, 1);
 
     // Switching job selector to #10 fetches /api/logs?job_id=10&limit=500 and syncs Results selectedJobId
@@ -4215,7 +4225,7 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
     await new Promise((r) => setTimeout(r, 25));
     assert.deepEqual(logApiCalls[1], { job_id: 10, limit: 500 });
     assert.equal(store.getState().results.selectedJobId, 10);
-    assert.equal(store.getState().logs.length, 3);
+    assert.equal(store.getJobLogs(10, 'job-10').length, 2);
     assert.equal(doc.querySelectorAll('.log-line').length, 2);
 
     // Duplicate WS log event matching DB timestamp+level+message+db_job_id must not duplicate
@@ -4227,7 +4237,8 @@ test('Phase 5.38: Logs hydration/dedup, canonical 560px thumbs, sidebar video no
       db_job_id: 10,
       message: 'Completed item hero.jpg'
     });
-    assert.equal(store.getState().logs.length, 3);
+    assert.equal(store.getJobLogs(10, 'job-10').length, 2);
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
 
     // Filtered-out level shows updated empty text
     doc.querySelector('#logsLevelHost [data-value="ERROR"]').click();
@@ -4378,10 +4389,12 @@ test('Addendum 11: full-length hidden key bullets w/ 1:1 placeholder save, synce
     const unmountWs = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
     const keysInput = doc.getElementById('wsApiKeysInput');
     assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (2)');
-    assert.equal(keysInput.value, `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(42)}`);
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
+    assert.equal(keysInput.value, 'av-a...1111\nav-b...2222');
 
-    // Append a 3rd newly pasted key while hidden -> untouched lines map 1:1 back to canonical placeholders without deduplicating
-    keysInput.value = `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(42)}\nav-new-pasted-key-333333333333`;
+    // Append a 3rd newly pasted key while hidden -> preserves canonical placeholders without literal bullet mapping
+    keysInput.value = 'av-a...1111\nav-b...2222\nav-new-pasted-key-333333333333';
     keysInput.dispatchEvent({ type: 'input', bubbles: true });
     await ctx.autosave.flush();
     const lastSavedKeys = ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene;
@@ -4586,19 +4599,19 @@ test('Workspace avoids re-mounting banners/notices during autosave cycles, never
     assert.equal(doc.getElementById('wsCsvZeroPlatformHint'), initialZeroHint);
     assert.equal(doc.querySelector('#wsPreflightBannerHost .banner'), initialFatalBanner);
 
-    // Corrupted/orphan bullet lines typed while hidden must NEVER leak into fetchProviderModels or saved settings
+    // Corrupted/orphan bullet lines typed while hidden must NEVER overwrite saved keys or leak into fetchProviderModels
     const keysInput = doc.getElementById('wsApiKeysInput');
     keysInput.value = `${'\u2022'.repeat(42)}\n${'\u2022'.repeat(18)}`;
     keysInput.dispatchEvent({ type: 'input', bubbles: true });
     await ctx.autosave.flush();
-    const lastSavedKeys = ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Custom || [];
-    assert.equal(lastSavedKeys.some((k) => k.includes('\u2022')), false);
-    assert.deepEqual(lastSavedKeys, ['sk-a...1111']);
+    assert.equal(ctx.savedPatches.length, 0);
+    assert.ok(doc.getElementById('wsAiBannerHost').textContent.includes('bullet mask characters'));
 
     doc.getElementById('wsFetchModelsBtn').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(Array.isArray(fetchedKeysPayload));
     assert.equal(fetchedKeysPayload.some((k) => k.includes('\u2022')), false);
+    assert.deepEqual(fetchedKeysPayload, ['sk-a...1111']);
     unmountWs();
 
     // Results #resVideoCsvNote uses alertTriangle SVG matching Inspector amber warnings
@@ -5847,6 +5860,343 @@ test('Workspace consolidates multiple missing external tool warnings into one cl
 
     unmount();
     ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 7.3: Workspace #wsApiKeysInput stays password-style editable while masked without bullet corruption or clipboard copy', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom, {
+      api: {
+        async revealProviderKeys(provider) {
+          if (provider === 'Aivene') {
+            return {
+              provider,
+              api_keys: ['av-alpha-key-111111111111', 'av-bravo-key-222222222222'],
+              count: 2
+            };
+          }
+          return { provider, api_keys: [], count: 0 };
+        }
+      }
+    });
+    ctx.store.patch({
+      providers: [
+        { id: 'aivene', name: 'Aivene', base_url: 'https://api.aivene.com/v1', is_custom: false }
+      ],
+      settings: {
+        ...ctx.store.getState().settings,
+        provider: 'Aivene',
+        api_keys_by_provider: {
+          Aivene: ['av-a...1111', 'av-b...2222']
+        },
+        api_key_lengths_by_provider: {
+          Aivene: [25, 25]
+        }
+      }
+    });
+
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    const keysInput = doc.getElementById('wsApiKeysInput');
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Hydrated with real keys while visually masked via -webkit-text-security: disc (not readOnly)
+    assert.equal(keysInput.readOnly, false);
+    assert.equal(keysInput.style.webkitTextSecurity, 'disc');
+    assert.equal(keysInput.classList.contains('is-keys-masked'), true);
+    assert.equal(keysInput.value, 'av-alpha-key-111111111111\nav-bravo-key-222222222222');
+
+    // Clipboard copy/cut blocked while masked like standard <input type="password">
+    let copyPrevented = false;
+    keysInput.dispatchEvent({
+      type: 'copy',
+      bubbles: true,
+      preventDefault() {
+        copyPrevented = true;
+      }
+    });
+    assert.equal(copyPrevented, true);
+
+    // Backspace 1 char on line 1 while STILL masked edits the real key cleanly without bullets
+    keysInput.value = 'av-alpha-key-11111111111\nav-bravo-key-222222222222';
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    assert.deepEqual(
+      ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene,
+      ['av-alpha-key-11111111111', 'av-bravo-key-222222222222']
+    );
+
+    // Deleting line 1 while STILL masked preserves key 2 accurately (zero positional mis-deletion)
+    keysInput.value = 'av-bravo-key-222222222222';
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    assert.deepEqual(
+      ctx.savedPatches[ctx.savedPatches.length - 1]?.api_keys_by_provider?.Aivene,
+      ['av-bravo-key-222222222222']
+    );
+    assert.equal(doc.getElementById('wsApiKeysLabel').textContent, 'API Keys (1)');
+
+    // Pasting partial bullet fragment does not overwrite stored key
+    const saveCountBeforeBadPaste = ctx.savedPatches.length;
+    keysInput.value = '\u2022\u2022\u2022\u2022X';
+    keysInput.dispatchEvent({ type: 'input', bubbles: true });
+    await ctx.autosave.flush();
+    assert.equal(ctx.savedPatches.length, saveCountBeforeBadPaste);
+
+    // Eye toggle allows copying once revealed
+    doc.getElementById('wsToggleKeysMaskBtn').click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(keysInput.style.webkitTextSecurity, 'none');
+    let revealedCopyPrevented = false;
+    keysInput.dispatchEvent({
+      type: 'copy',
+      bubbles: true,
+      preventDefault() {
+        revealedCopyPrevented = true;
+      }
+    });
+    assert.equal(revealedCopyPrevented, false);
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 7.5: Logs renders older job history cleanly even after 500+ newer live logs', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const ctx = createMockCtx(dom, {
+      api: {
+        getLogs: async ({ job_id }) => {
+          if (Number(job_id) === 10) {
+            return {
+              logs: [
+                { id: 1, db_job_id: 10, job_id: 'uid-10', level: 'INFO', timestamp: '2026-12-01T09:00:00Z', message: 'Legacy job 10 entry A' },
+                { id: 2, db_job_id: 10, job_id: 'uid-10', level: 'SUCCESS', timestamp: '2026-12-01T09:00:05Z', message: 'Legacy job 10 entry B' }
+              ],
+              total: 2,
+              source: 'sqlite'
+            };
+          }
+          return { logs: [], total: 0, source: 'sqlite' };
+        }
+      }
+    });
+    const { store } = ctx;
+    store.patch({
+      jobs: [
+        { id: 10, job_uid: 'uid-10', status: 'completed', output_dir: 'C:\\Out\\Older', total_items: 2, completed_items: 2 },
+        { id: 20, job_uid: 'uid-20', status: 'running', output_dir: 'C:\\Out\\Newer', total_items: 200, completed_items: 150 }
+      ]
+    });
+    for (let i = 1; i <= 510; i += 1) {
+      store.applyWsEvent({
+        type: 'log',
+        db_job_id: 20,
+        job_id: 'uid-20',
+        level: 'INFO',
+        timestamp: `2026-12-07T10:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z`,
+        message: `Newer job line ${i}`
+      });
+    }
+    assert.equal(store.getState().logs.length, 500);
+
+    const unmount = mountLogsPage(doc.getElementById('appViewRoot'), ctx);
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Switch Logs selector to older job #10
+    doc.querySelector('#logsJobSelectHost [data-value="10"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('Legacy job 10 entry A'));
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('Legacy job 10 entry B'));
+
+    // More live logs arriving for Job #20 must not evict Job #10's rendered logs
+    for (let i = 511; i <= 525; i += 1) {
+      store.applyWsEvent({
+        type: 'log',
+        db_job_id: 20,
+        job_id: 'uid-20',
+        level: 'INFO',
+        timestamp: `2026-12-07T11:00:${String(i - 510).padStart(2, '0')}Z`,
+        message: `Newer job line ${i}`
+      });
+    }
+    assert.equal(doc.querySelectorAll('.log-line').length, 2);
+    assert.ok(doc.getElementById('logsViewport').textContent.includes('Legacy job 10 entry B'));
+
+    unmount();
+    ctx.autosave.dispose();
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 7.5: Single and Bulk Metadata Editor modals protect unsaved edits on autosave failure, close, and mode switch', async () => {
+  const dom = installDomGlobals();
+  try {
+    const doc = dom.document;
+    const modalRoot = doc.getElementById('modalRoot');
+
+    // 1. Single Edit keeps modal open when flushAutosave rejects, then closes on Retry & Close or Discard & Close
+    let shouldFailPatch = true;
+    let patchAttempts = 0;
+    const singleItem = {
+      id: 7501,
+      job_id: 75,
+      filename: 'sunset.jpg',
+      extension: '.jpg',
+      output_path: 'C:\\Out\\sunset.jpg',
+      media_type: 'image',
+      status: 'completed',
+      exif_status: 'exif_ok',
+      title: 'Original Sunset',
+      description: 'Original Description',
+      keywords: ['sunset', 'sky'],
+      adobe_category_id: '11',
+      shutterstock_category: 'Nature',
+      platform_meta: {}
+    };
+    const singleApi = {
+      patchAsset: async (_id, body) => {
+        patchAttempts += 1;
+        if (shouldFailPatch) {
+          throw new Error('Bridge offline');
+        }
+        return { ...singleItem, ...body };
+      }
+    };
+
+    openItemDetailModal({ item: singleItem, settings: {}, api: singleApi });
+    const singleTitle = doc.getElementById('modalTitleInput');
+    singleTitle.value = 'Edited Sunset Title';
+    singleTitle.dispatchEvent({ type: 'input', bubbles: true });
+
+    // Close button, Escape, and backdrop click must all keep modal open while save fails
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('modalTitleInput').value, 'Edited Sunset Title');
+    assert.equal(doc.getElementById('modalUnsavedGuardHost').hidden, false);
+    assert.ok(patchAttempts >= 1);
+
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+
+    // Retry & Close once bridge recovers saves cleanly and closes modal
+    shouldFailPatch = false;
+    doc.getElementById('modalRetrySaveCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, true);
+
+    // Discard & Close escapes when bridge stays offline
+    shouldFailPatch = true;
+    openItemDetailModal({ item: singleItem, settings: {}, api: singleApi });
+    const singleTitle2 = doc.getElementById('modalTitleInput');
+    singleTitle2.value = 'Unsaved Offline Edit';
+    singleTitle2.dispatchEvent({ type: 'input', bubbles: true });
+    doc.getElementById('modalCloseBtn').click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(modalRoot.hidden, false);
+    doc.getElementById('modalDiscardCloseBtn').click();
+    assert.equal(modalRoot.hidden, true);
+
+    // 2. Bulk Edit prompts before closing on dirty Escape / backdrop / Close / Cancel, and guards Chips <-> Raw CSV switches
+    const bulkItems = [
+      { ...singleItem, id: 7511, filename: 'a.jpg', keywords: ['shared', 'only_a'] },
+      { ...singleItem, id: 7512, filename: 'b.jpg', keywords: ['shared', 'only_b'] }
+    ];
+    let bulkPatches = 0;
+    const bulkApi = {
+      bulkPatchAssets: async () => {
+        bulkPatches += 1;
+        return { updated_count: 2, items: bulkItems };
+      }
+    };
+
+    // Clean Bulk modal closes immediately without prompt
+    openBulkItemDetailModal({ items: bulkItems, settings: {}, api: bulkApi });
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    assert.equal(modalRoot.hidden, true);
+
+    // Dirty Bulk modal guards Chips -> Raw CSV switch with unsaved chip edits
+    openBulkItemDetailModal({ items: bulkItems, settings: {}, api: bulkApi });
+    const bulkTitle = doc.getElementById('bulkModalTitleInput');
+    bulkTitle.value = 'Updated Bulk Title';
+    bulkTitle.dispatchEvent({ type: 'input', bubbles: true });
+
+    const bulkChipIn = doc.getElementById('bulkModalKwChipInput');
+    bulkChipIn.value = 'new_tag';
+    bulkChipIn.dispatchEvent({ type: 'keydown', key: 'Enter', preventDefault() {} });
+
+    // Attempt switch to Raw CSV -> stays on Chips and displays inline kw-switch prompt
+    doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
+    assert.equal(doc.getElementById('bulkModalKwChipsMode').hidden, false);
+    assert.equal(doc.getElementById('bulkModalKwRawMode').hidden, true);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'kw-switch');
+
+    // Keep Chips Edits dismisses prompt and keeps added chip intact
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, true);
+    assert.ok(doc.getElementById('bulkKwAllChips').textContent.includes('new_tag'));
+
+    // Switching again and clicking Discard & Switch clears Chips edits, switches to Raw CSV, and preserves dirty Title
+    doc.querySelector('#bulkModalKwModeHost [data-value="raw"]').click();
+    doc.getElementById('bulkModalConfirmProceedBtn').click();
+    assert.equal(doc.getElementById('bulkModalKwChipsMode').hidden, true);
+    assert.equal(doc.getElementById('bulkModalKwRawMode').hidden, false);
+    assert.equal(doc.getElementById('bulkModalTitleInput').value, 'Updated Bulk Title');
+
+    // Dirty Raw CSV -> Chips switch also prompts and preserves edits on cancel
+    const bulkRawIn = doc.getElementById('bulkModalKwRawInput');
+    bulkRawIn.value = 'replacement_one, replacement_two';
+    bulkRawIn.dispatchEvent({ type: 'input', bubbles: true });
+
+    doc.querySelector('#bulkModalKwModeHost [data-value="chips"]').click();
+    assert.equal(doc.getElementById('bulkModalKwRawMode').hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'kw-switch');
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+    assert.equal(doc.getElementById('bulkModalKwRawInput').value, 'replacement_one, replacement_two');
+
+    // Dirty close via Escape, backdrop click, Close button, and Cancel button all prompt without discarding
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+    // Second Escape dismisses inline confirm prompt safely rather than discarding edits
+    doc.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: false });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').hidden, true);
+
+    modalRoot.dispatchEvent({ type: 'click', target: modalRoot });
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+
+    doc.getElementById('bulkModalCloseBtn').click();
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+    doc.getElementById('bulkModalConfirmCancelBtn').click();
+
+    doc.getElementById('bulkModalCancelBtn').click();
+    assert.equal(modalRoot.hidden, false);
+    assert.equal(doc.getElementById('bulkModalConfirmHost').getAttribute('data-confirm-kind'), 'close');
+
+    // Confirming Discard Changes closes Bulk modal without calling bulkPatchAssets
+    doc.getElementById('bulkModalConfirmProceedBtn').click();
+    assert.equal(modalRoot.hidden, true);
+    assert.equal(bulkPatches, 0);
   } finally {
     dom.cleanup();
   }
