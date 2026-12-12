@@ -6201,3 +6201,333 @@ test('Sub-Phase 7.5: Single and Bulk Metadata Editor modals protect unsaved edit
     dom.cleanup();
   }
 });
+
+test('Sub-Phase 8.4: Workspace distinguishes key_reset / decrypt failure vs safeStorage unavailable and locks Inspector while job active', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    // 1. Locked API key state distinguishes safeStorage unavailable vs key_reset vs decrypt_failures
+    const keyCtx = createMockCtx(dom, {
+      api: {
+        revealProviderKeys: async () => ({ provider: 'Gemini', api_keys: [], count: 0 })
+      }
+    });
+    keyCtx.store.patch({
+      safeStorageStatus: { available: false, key_reset: false, decrypt_failures: 0 }
+    });
+    keyCtx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Gemini',
+      api_keys_by_provider: { Gemini: ['AIza...1111', 'AIza...2222'] }
+    });
+
+    const unmountKeys = mountWorkspacePage(doc.getElementById('appViewRoot'), keyCtx);
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      const keysLabel = doc.getElementById('wsApiKeysLabel');
+      const keysInput = doc.getElementById('wsApiKeysInput');
+      assert.equal(keysLabel.textContent, 'API Keys (0 \u00b7 2 locked)');
+      assert.ok(keysInput.placeholder.includes('safeStorage unavailable'));
+
+      keyCtx.store.patch({
+        safeStorageStatus: { available: true, key_reset: true, decrypt_failures: 1 }
+      });
+      assert.equal(keysLabel.textContent, 'API Keys (0 \u00b7 2 unreadable)');
+      assert.ok(keysInput.placeholder.includes('encryption key rotated'));
+
+      keyCtx.store.patch({
+        safeStorageStatus: { available: true, key_reset: false, decrypt_failures: 2 }
+      });
+      assert.equal(keysLabel.textContent, 'API Keys (0 \u00b7 2 unreadable)');
+      assert.ok(keysInput.placeholder.includes('could not be decrypted'));
+    } finally {
+      unmountKeys();
+      keyCtx.autosave.dispose();
+    }
+
+    // 2. Active-job Inspector locking flushes autosave before Start and preserves !isCustom on unlock
+    const eventOrder = [];
+    const ctx = createMockCtx(dom, {
+      api: {
+        saveSettings: async (payload) => {
+          eventOrder.push({ type: 'saveSettings', payload });
+          return { settings: { ...ctx.store.getState().settings, ...payload } };
+        },
+        createJob: async (payload) => {
+          eventOrder.push({ type: 'createJob', payload });
+          return {
+            job: {
+              id: 840,
+              job_uid: 'uid-840',
+              status: 'running',
+              total_items: 1,
+              completed_items: 0,
+              output_dir: payload.output_dir
+            },
+            items: [
+              { id: 8401, job_id: 840, filename: 'shot.jpg', source_path: 'C:\\In\\shot.jpg', status: 'running' }
+            ]
+          };
+        }
+      }
+    });
+    ctx.store.setSettings({
+      output_dir: 'C:\\Out',
+      provider: 'Gemini',
+      model: 'gemini-vision',
+      priority: 'Balanced',
+      api_keys_by_provider: { Gemini: ['AIzaValidKey840123456'] },
+      models_by_provider: { Gemini: ['gemini-vision'] },
+      selected_model_by_provider: { Gemini: 'gemini-vision' },
+      move_processed_originals: false
+    });
+    ctx.store.patchWorkspace({
+      sourcePaths: ['C:\\In\\shot.jpg'],
+      stagedFiles: [
+        { path: 'C:\\In\\shot.jpg', source_path: 'C:\\In\\shot.jpg', filename: 'shot.jpg', extension: '.jpg', media_type: 'image', status: 'ready' }
+      ]
+    });
+
+    const unmount = mountWorkspacePage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(doc.getElementById('wsCustomUrlInput').disabled, true, '!isCustomProvider disabled initially');
+      assert.equal(doc.querySelector('#wsTitleMinStepper input').disabled, true, '!isCustomPriority disabled initially');
+
+      // Queue pending autosave edit then click Start immediately
+      const injectEl = doc.getElementById('wsInjectKwInput');
+      injectEl.value = 'editorial tag';
+      injectEl.dispatchEvent({ type: 'input', bubbles: true });
+
+      doc.getElementById('wsStartBtn').click();
+      await new Promise((r) => setTimeout(r, 35));
+
+      const saveIdx = eventOrder.findIndex((e) => e.type === 'saveSettings');
+      const createIdx = eventOrder.findIndex((e) => e.type === 'createJob');
+      assert.ok(saveIdx >= 0 && createIdx > saveIdx, 'autosave flushes before createJob');
+
+      // Inspector controls locked while job is running, except read-only Open Output
+      assert.equal(doc.getElementById('wsOutputDirInput').disabled, true);
+      assert.equal(doc.getElementById('wsBrowseOutputBtn').disabled, true);
+      assert.equal(doc.getElementById('wsOpenOutputBtn').disabled, false);
+      assert.equal(doc.querySelector('#wsProviderSelectHost .custom-select-trigger').disabled, true);
+      assert.equal(doc.getElementById('wsCustomUrlInput').disabled, true);
+      assert.equal(doc.getElementById('wsApiKeysInput').disabled, true);
+      assert.equal(doc.getElementById('wsImportKeysBtn').disabled, true);
+      assert.equal(doc.getElementById('wsClearKeysBtn').disabled, true);
+      assert.equal(doc.getElementById('wsVerifyKeysBtn').disabled, true);
+      assert.equal(doc.querySelector('#wsModelSelectHost .custom-select-trigger').disabled, true);
+      assert.equal(doc.getElementById('wsModelFilterToggleBtn').disabled, true);
+      assert.equal(doc.getElementById('wsFetchModelsBtn').disabled, true);
+      assert.equal(doc.querySelector('#wsPrioritySegmented .segmented-option').disabled, true);
+      assert.equal(doc.querySelector('#wsTitleMinStepper input').disabled, true);
+      assert.equal(doc.querySelector('#wsKeywordCountStepper input').disabled, true);
+      assert.equal(doc.getElementById('wsInjectKwInput').disabled, true);
+      assert.equal(doc.getElementById('wsCustomInstrInput').disabled, true);
+      assert.equal(doc.querySelector('#wsWorkersStepper input').disabled, true);
+      assert.equal(doc.querySelector('#wsDelayStepper input').disabled, true);
+      assert.equal(doc.getElementById('wsEmbeddingSwitch').disabled, true);
+      assert.equal(doc.getElementById('wsEditorialLocationInput').disabled, true);
+      assert.equal(doc.getElementById('wsEditorialDateInput').disabled, true);
+      assert.equal(doc.getElementById('wsAutoExportSwitch').disabled, true);
+      assert.equal(doc.querySelector('#wsQuickPlatformsHost [data-ws-platform]').disabled, true);
+
+      // Job completion unlocks Inspector while preserving !isCustom disabled states
+      ctx.store.setActiveJob(
+        { id: 840, job_uid: 'uid-840', status: 'completed', total_items: 1, completed_items: 1, output_dir: 'C:\\Out' },
+        [{ id: 8401, job_id: 840, filename: 'shot.jpg', source_path: 'C:\\In\\shot.jpg', status: 'completed' }]
+      );
+      assert.equal(doc.getElementById('wsOutputDirInput').disabled, false);
+      assert.equal(doc.getElementById('wsBrowseOutputBtn').disabled, false);
+      assert.equal(doc.querySelector('#wsProviderSelectHost .custom-select-trigger').disabled, false);
+      assert.equal(doc.getElementById('wsApiKeysInput').disabled, false);
+      assert.equal(doc.getElementById('wsInjectKwInput').disabled, false);
+      assert.equal(doc.querySelector('#wsWorkersStepper input').disabled, false);
+      assert.equal(doc.getElementById('wsEmbeddingSwitch').disabled, false);
+      assert.equal(doc.querySelector('#wsQuickPlatformsHost [data-ws-platform]').disabled, false);
+      assert.equal(doc.getElementById('wsCustomUrlInput').disabled, true, '!isCustomProvider stays disabled after unlock');
+      assert.equal(doc.querySelector('#wsTitleMinStepper input').disabled, true, '!isCustomPriority stays disabled after unlock');
+    } finally {
+      unmount();
+      ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 8.4: Settings locks Vision steppers, CLI downloads, and Reset buttons while job or download is active', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    const ctx = createMockCtx(dom);
+    ctx.store.patch({
+      downloadStatus: {
+        exiftool: { status: 'idle', progress: '0%', error: null },
+        ghostscript: { status: 'idle', progress: '0%', error: null },
+        ffmpeg: { status: 'idle', progress: '0%', error: null }
+      },
+      activeJob: { id: 91, job_uid: 'uid-91', status: 'pending', total_items: 1 }
+    });
+
+    const unmount = mountSettingsPage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      assert.equal(doc.querySelector('#setMaxEdgeInput input').disabled, true);
+      assert.equal(doc.querySelector('#setJpegQualityInput input').disabled, true);
+      assert.equal(doc.querySelector('[data-download-tool="ghostscript"]').disabled, true);
+      assert.equal(doc.getElementById('setResetSettingsBtn').disabled, true);
+      assert.equal(doc.getElementById('setFactoryResetBtn').disabled, true);
+
+      // Completing the active job unlocks Settings controls
+      ctx.store.patch({
+        activeJob: { id: 91, job_uid: 'uid-91', status: 'completed', total_items: 1 },
+        jobs: [{ id: 91, job_uid: 'uid-91', status: 'completed', total_items: 1 }]
+      });
+      assert.equal(doc.querySelector('#setMaxEdgeInput input').disabled, false);
+      assert.equal(doc.querySelector('#setJpegQualityInput input').disabled, false);
+      assert.equal(doc.querySelector('[data-download-tool="ghostscript"]').disabled, false);
+      assert.equal(doc.getElementById('setResetSettingsBtn').disabled, false);
+      assert.equal(doc.getElementById('setFactoryResetBtn').disabled, false);
+
+      // Active tool download locks Factory Reset while Reset Settings stays enabled
+      ctx.store.patch({
+        downloadStatus: {
+          exiftool: { status: 'idle', progress: '0%', error: null },
+          ghostscript: { status: 'downloading', progress: '55%', error: null },
+          ffmpeg: { status: 'idle', progress: '0%', error: null }
+        }
+      });
+      assert.equal(doc.getElementById('setFactoryResetBtn').disabled, true);
+      assert.equal(doc.getElementById('setResetSettingsBtn').disabled, false);
+    } finally {
+      unmount();
+      ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('Sub-Phase 8.4: Results isJobExecuting covers pending/queued and Single + Bulk modals lock/unlock reactively', async () => {
+  const dom = installDomGlobals();
+  const doc = dom.document;
+  try {
+    const items = [
+      {
+        id: 841,
+        job_id: 84,
+        filename: 'a.jpg',
+        source_path: 'C:\\In\\a.jpg',
+        output_path: 'C:\\Out\\a.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_failed',
+        title: 'Title A',
+        description: 'Desc A',
+        keywords: ['alpha', 'beta'],
+        platform_meta: { shutterstock_editorial: 'no' }
+      },
+      {
+        id: 842,
+        job_id: 84,
+        filename: 'b.jpg',
+        source_path: 'C:\\In\\b.jpg',
+        output_path: 'C:\\Out\\b.jpg',
+        media_type: 'image',
+        status: 'completed',
+        exif_status: 'exif_ok',
+        title: 'Title B',
+        description: 'Desc B',
+        keywords: ['alpha', 'gamma'],
+        platform_meta: { shutterstock_editorial: 'no' }
+      }
+    ];
+    const ctx = createMockCtx(dom, {
+      api: {
+        listJobs: async () => ({ jobs: ctx.store.getState().jobs }),
+        listJobItems: async () => ({ items, total: items.length }),
+        getJobExports: async () => ({ files: [] })
+      }
+    });
+    const pendingJob = {
+      id: 84,
+      job_uid: 'uid-84',
+      status: 'pending',
+      total_items: 2,
+      completed_items: 1,
+      output_dir: 'C:\\Out'
+    };
+    ctx.store.patch({
+      jobs: [pendingJob],
+      activeJob: pendingJob
+    });
+    ctx.store.patchResults({
+      selectedJobId: 84,
+      activeTab: 'csv',
+      csvPlatform: 'adobe_stock',
+      items,
+      total: items.length,
+      checkedItemIds: [841, 842]
+    });
+
+    const unmount = mountResultsPage(doc.getElementById('appViewRoot'), ctx);
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+
+      // Pending job disables bulk delete and inline CSV edits
+      assert.equal(doc.getElementById('resDeleteCheckedBtn').disabled, true);
+      const csvInput = doc.querySelector('#resCsvTbody .csv-cell-input');
+      assert.ok(csvInput);
+      assert.equal(csvInput.disabled, true);
+
+      // Single item modal opens locked on pending job, then unlocks live when job completes
+      doc.querySelector('#resCsvTbody [data-csv-open-modal="841"]').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      assert.equal(doc.getElementById('modalJobLockedBanner').hidden, false);
+      assert.equal(doc.getElementById('modalTitleInput').disabled, true);
+      assert.equal(doc.getElementById('modalReEmbedBtn').disabled, true);
+
+      const completedJob = { ...pendingJob, status: 'completed', completed_items: 2 };
+      ctx.store.patch({ jobs: [completedJob], activeJob: completedJob });
+      assert.equal(doc.getElementById('modalJobLockedBanner').hidden, true);
+      assert.equal(doc.getElementById('modalTitleInput').disabled, false);
+      assert.equal(doc.getElementById('modalSsEditorialLocationInput').disabled, true, 'editorial=no keeps dateline disabled');
+      assert.equal(doc.getElementById('modalAutosavePill').hidden, true);
+      assert.equal(doc.getElementById('modalReEmbedBtn').disabled, false, 'retryable exif_failed unlocks cleanly');
+
+      doc.getElementById('modalCloseBtn').click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(doc.getElementById('modalRoot').hidden, true);
+
+      // Re-apply multi-check after mount loadJobData reset, then verify Bulk modal opens unlocked, locks live on queued, and unlocks on completed
+      ctx.store.patchResults({ checkedItemIds: [841, 842] });
+      assert.equal(doc.getElementById('resEditCheckedBtn').disabled, false);
+      assert.equal(doc.getElementById('resDeleteCheckedBtn').disabled, false);
+      doc.getElementById('resEditCheckedBtn').click();
+      assert.equal(doc.getElementById('modalRoot').hidden, false);
+      assert.equal(doc.getElementById('bulkModalJobLockedBanner').hidden, true);
+      assert.equal(doc.getElementById('bulkModalTitleInput').disabled, false);
+      assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, false);
+
+      const queuedJob = { ...pendingJob, status: 'queued', completed_items: 1 };
+      ctx.store.patch({ jobs: [queuedJob], activeJob: queuedJob });
+      assert.equal(doc.getElementById('resDeleteCheckedBtn').disabled, true);
+      assert.equal(doc.getElementById('bulkModalJobLockedBanner').hidden, false);
+      assert.equal(doc.getElementById('bulkModalTitleInput').disabled, true);
+      assert.equal(doc.getElementById('bulkModalApplyBtn').disabled, true);
+      assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, true);
+
+      ctx.store.patch({ jobs: [completedJob], activeJob: completedJob });
+      assert.equal(doc.getElementById('resDeleteCheckedBtn').disabled, false);
+      assert.equal(doc.getElementById('bulkModalJobLockedBanner').hidden, true);
+      assert.equal(doc.getElementById('bulkModalTitleInput').disabled, false);
+      assert.equal(doc.getElementById('bulkModalSsEditorialLocationInput').disabled, true);
+      assert.equal(doc.getElementById('bulkModalReEmbedBtn').disabled, false);
+    } finally {
+      unmount();
+      ctx.autosave.dispose();
+    }
+  } finally {
+    dom.cleanup();
+  }
+});

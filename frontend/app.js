@@ -298,6 +298,10 @@ export async function bootstrapApp(options = {}) {
   const store = options.store || appStore;
   const healthCheckOptions = options.healthCheckOptions || { maxAttempts: 20, intervalMs: 400 };
   const retryHealthOptions = options.retryHealthOptions || { maxAttempts: 8, intervalMs: 300 };
+  const wsOfflineFailureThreshold = Math.max(
+    1,
+    Number(options.wsOfflineFailureThreshold ?? 2) || 2
+  );
 
   bindWindowChrome(store);
   initGlobalTooltips();
@@ -313,6 +317,10 @@ export async function bootstrapApp(options = {}) {
   const thumbnailLoader = new ThumbnailLoader({ api, maxEntries: 400, maxConcurrency: 4 });
 
   let retryingBridge = false;
+  let restoringBridgeFromMain = false;
+  let hasConnectedWsOnce = false;
+  let skipNextWsResync = false;
+  let resyncSeq = 0;
   let dismissedSafeStorageKey = '';
   let lastBannerSignature = '';
   let destroyed = false;
@@ -332,6 +340,34 @@ export async function bootstrapApp(options = {}) {
     return host;
   };
 
+  async function handleBridgeRestoredFromMain() {
+    if (destroyed || retryingBridge || restoringBridgeFromMain) {
+      return;
+    }
+    restoringBridgeFromMain = true;
+    const prevStatus = store.getState().bridgeStatus;
+    try {
+      api.clearCachedToken?.();
+      await refreshBootstrapData(api, store);
+      if (destroyed) {
+        return;
+      }
+      store.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
+      if (hasConnectedWsOnce && wsClient.getStatus?.() !== 'connected') {
+        skipNextWsResync = true;
+      }
+      await wsClient.connect();
+      if (!destroyed && (prevStatus === 'offline' || prevStatus === 'restarting')) {
+        showToast('Local backend restored', 'success');
+      }
+    } finally {
+      restoringBridgeFromMain = false;
+      if (!destroyed) {
+        renderSystemBanners(store.getState());
+      }
+    }
+  }
+
   async function retryBridgeConnection() {
     if (destroyed || retryingBridge) {
       return;
@@ -343,6 +379,14 @@ export async function bootstrapApp(options = {}) {
     });
     renderSystemBanners(store.getState());
     try {
+      api.clearCachedToken?.();
+      if (typeof globalThis.window?.rjMeta?.restartBridge === 'function') {
+        await globalThis.window.rjMeta.restartBridge().catch(() => null);
+        if (destroyed) {
+          return;
+        }
+        api.clearCachedToken?.();
+      }
       const healthPayload = await waitForBridgeHealth(api, retryHealthOptions);
       if (destroyed) {
         return;
@@ -356,6 +400,9 @@ export async function bootstrapApp(options = {}) {
           return;
         }
         store.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
+        if (hasConnectedWsOnce && wsClient.getStatus?.() !== 'connected') {
+          skipNextWsResync = true;
+        }
         await wsClient.connect();
         showToast('Reconnected to local backend', 'success');
       } else {
@@ -379,12 +426,14 @@ export async function bootstrapApp(options = {}) {
       return;
     }
 
-    const isOffline = state?.bridgeStatus === 'offline';
+    const isRestarting = state?.bridgeStatus === 'restarting';
+    const isOffline = state?.bridgeStatus === 'offline' || isRestarting;
     const safeWarn = evaluateSafeStorageWarning(state?.safeStorageStatus);
     const showSafeWarn = Boolean(safeWarn && safeWarn.key !== dismissedSafeStorageKey);
 
     const nextSignature = JSON.stringify({
       isOffline,
+      isRestarting,
       retryingBridge,
       bridgeMessage: isOffline ? String(state?.bridgeMessage || '') : '',
       safeWarnKey: showSafeWarn ? safeWarn.key : ''
@@ -403,13 +452,23 @@ export async function bootstrapApp(options = {}) {
 
     const blocks = [];
     if (isOffline) {
+      const bannerTitle = isRestarting ? 'Local backend restarting.' : 'Local backend offline.';
+      const bannerDetail = isRestarting
+        ? escapeHtml(state?.bridgeMessage || 'Restarting local backend service...')
+        : 'Unable to reach the local service. Check <code>app_debug.log</code> in <code>%LOCALAPPDATA%\\.rjautometadata\\logs\\</code> and retry.';
+      const btnDisabledAttr = retryingBridge || isRestarting ? 'disabled' : '';
+      const btnLabel = retryingBridge
+        ? 'Reconnecting...'
+        : isRestarting
+          ? 'Restarting...'
+          : 'Retry Connection';
       blocks.push(`
         <div class="banner banner--danger app-system-banner" id="bridgeOfflineBanner" role="alert">
           <div class="app-system-banner-content">
             ${renderIcon('xCircle')}
             <div class="app-system-banner-text">
-              <strong>Local backend offline.</strong>
-              <span>Unable to reach the local service. Check <code>app_debug.log</code> in <code>%LOCALAPPDATA%\\.rjautometadata\\logs\\</code> and retry.</span>
+              <strong>${bannerTitle}</strong>
+              <span>${bannerDetail}</span>
             </div>
           </div>
           <div class="app-system-banner-actions">
@@ -417,9 +476,9 @@ export async function bootstrapApp(options = {}) {
               type="button"
               class="btn btn--sm btn--danger"
               id="bridgeRetryConnectBtn"
-              ${retryingBridge ? 'disabled' : ''}
+              ${btnDisabledAttr}
             >
-              ${renderIcon('refresh')}<span>${retryingBridge ? 'Reconnecting...' : 'Retry Connection'}</span>
+              ${renderIcon('refresh')}<span>${btnLabel}</span>
             </button>
           </div>
         </div>
@@ -487,8 +546,52 @@ export async function bootstrapApp(options = {}) {
           .catch(() => null)
       : Promise.resolve(null);
 
-  let hasConnectedWsOnce = false;
-  let resyncSeq = 0;
+  const unsubBridgeStatus =
+    typeof globalThis.window?.rjMeta?.onBridgeStatus === 'function'
+      ? globalThis.window.rjMeta.onBridgeStatus((evt) => {
+          if (destroyed || !evt || typeof evt !== 'object') {
+            return;
+          }
+          if (evt.status === 'restarting') {
+            api.clearCachedToken?.();
+            const msg =
+              evt.attempt && evt.maxAttempts
+                ? `Restarting local backend (${evt.attempt}/${evt.maxAttempts})...`
+                : 'Restarting local backend...';
+            store.patch({ bridgeStatus: 'restarting', bridgeMessage: msg });
+            return;
+          }
+          if (evt.status === 'offline') {
+            const msg =
+              evt.reason === 'restart_budget_exhausted'
+                ? 'Local backend stopped after repeated crashes. Check app_debug.log and click Retry Connection.'
+                : 'Local backend offline';
+            store.patch({ bridgeStatus: 'offline', bridgeMessage: msg });
+            return;
+          }
+          if (evt.status === 'connected') {
+            api.clearCachedToken?.();
+            if (!retryingBridge) {
+              void handleBridgeRestoredFromMain();
+            }
+          }
+        })
+      : null;
+
+  const unsubApiUnreachable =
+    typeof api.onUnreachable === 'function'
+      ? api.onUnreachable(() => {
+          if (destroyed) {
+            return;
+          }
+          if (store.getState().bridgeStatus === 'connected') {
+            store.patch({
+              bridgeStatus: 'offline',
+              bridgeMessage: 'Local backend unreachable'
+            });
+          }
+        })
+      : null;
 
   function refreshResultsAndJobsForEvent(jobId, { includeItems = false } = {}) {
     if (destroyed || !jobId) {
@@ -545,50 +648,129 @@ export async function bootstrapApp(options = {}) {
     }
   }
 
-  async function resyncActiveJobOnReconnect(jobId) {
-    if (destroyed || !jobId || typeof api.getJob !== 'function') {
+  async function resyncStateOnReconnect() {
+    if (destroyed) {
       return;
     }
     const seq = ++resyncSeq;
+    const startState = store.getState();
+    const activeJobId = startState.activeJob?.id ?? null;
+    const selectedJobId = startState.results?.selectedJobId ?? null;
+    const fetchActiveItemsSeparate = Boolean(activeJobId) && typeof api.listJobItems === 'function';
+    const fetchSelectedItemsSeparate =
+      Boolean(selectedJobId) &&
+      Number(selectedJobId) !== Number(activeJobId) &&
+      typeof api.listJobItems === 'function';
+
     try {
-      const [freshJob, itemsRes] = await Promise.all([
-        api.getJob(jobId).catch(() => null),
-        typeof api.listJobItems === 'function'
-          ? api.listJobItems(jobId, { limit: 5000, offset: 0 }).catch(() => null)
-          : Promise.resolve(null)
-      ]);
-      if (destroyed || seq !== resyncSeq || !freshJob) {
+      const [jobsRes, depsRes, dlRes, freshJob, activeItemsRes, selectedItemsRes, selectedExportsRes] =
+        await Promise.all([
+          typeof api.listJobs === 'function'
+            ? api.listJobs({ limit: 50, offset: 0 }).catch(() => null)
+            : Promise.resolve(null),
+          typeof api.getDependencies === 'function'
+            ? api.getDependencies().catch(() => null)
+            : Promise.resolve(null),
+          typeof api.getDownloadStatus === 'function'
+            ? api.getDownloadStatus().catch(() => null)
+            : Promise.resolve(null),
+          activeJobId && typeof api.getJob === 'function'
+            ? api.getJob(activeJobId).catch(() => null)
+            : Promise.resolve(null),
+          fetchActiveItemsSeparate
+            ? api.listJobItems(activeJobId, { limit: 5000, offset: 0 }).catch(() => null)
+            : Promise.resolve(null),
+          fetchSelectedItemsSeparate
+            ? api.listJobItems(selectedJobId, { limit: 5000, offset: 0 }).catch(() => null)
+            : Promise.resolve(null),
+          selectedJobId && typeof api.getJobExports === 'function'
+            ? api.getJobExports(selectedJobId).catch(() => null)
+            : Promise.resolve(null)
+        ]);
+
+      if (destroyed || seq !== resyncSeq) {
         return;
       }
+
       const curState = store.getState();
-      if (Number(curState.activeJob?.id) !== Number(jobId)) {
-        return;
+      const statePatch = {};
+      if (Array.isArray(jobsRes?.jobs)) {
+        statePatch.jobs = jobsRes.jobs;
       }
-      const nextItems = Array.isArray(itemsRes?.items) ? itemsRes.items : curState.activeItems;
-      store.setActiveJob(freshJob, nextItems);
-      const existingJobs = store.getState().jobs || [];
-      if (existingJobs.some((j) => Number(j.id) === Number(freshJob.id))) {
-        store.patch({
-          jobs: existingJobs.map((j) => (Number(j.id) === Number(freshJob.id) ? freshJob : j))
-        });
+      if (depsRes && typeof depsRes === 'object') {
+        statePatch.dependencies = depsRes.dependencies || depsRes.tools || depsRes;
       }
-      if (
-        Number(store.getState().results?.selectedJobId) === Number(jobId) &&
-        !isActiveJobStatus(freshJob.status)
-      ) {
-        refreshResultsAndJobsForEvent(jobId, { includeItems: true });
+      if (dlRes && typeof dlRes === 'object') {
+        statePatch.downloadStatus = dlRes.downloads || dlRes;
+      }
+
+      if (activeJobId && freshJob && Number(curState.activeJob?.id) === Number(activeJobId)) {
+        const nextItems = Array.isArray(activeItemsRes?.items)
+          ? activeItemsRes.items
+          : curState.activeItems;
+        store.setActiveJob(freshJob, nextItems);
+        if (Array.isArray(statePatch.jobs)) {
+          statePatch.jobs = statePatch.jobs.some((j) => Number(j.id) === Number(freshJob.id))
+            ? statePatch.jobs.map((j) => (Number(j.id) === Number(freshJob.id) ? freshJob : j))
+            : [freshJob, ...statePatch.jobs];
+        }
+      }
+
+      if (Object.keys(statePatch).length > 0) {
+        store.patch(statePatch);
+      }
+
+      const currentSelectedId = store.getState().results?.selectedJobId ?? null;
+      if (selectedJobId && Number(currentSelectedId) === Number(selectedJobId)) {
+        const effectiveItemsRes =
+          Number(selectedJobId) === Number(activeJobId) ? activeItemsRes : selectedItemsRes;
+        const resultsPatch = {};
+        if (Array.isArray(effectiveItemsRes?.items)) {
+          resultsPatch.items = effectiveItemsRes.items;
+          resultsPatch.total = effectiveItemsRes?.total ?? effectiveItemsRes.items.length;
+        }
+        if (Array.isArray(selectedExportsRes?.files)) {
+          resultsPatch.exports = selectedExportsRes.files;
+        }
+        if (Object.keys(resultsPatch).length > 0) {
+          store.patchResults(resultsPatch);
+        }
       }
     } catch {
       // Non-fatal resync failure; live WS/next refresh will recover
     }
   }
 
+  wsClient.on('reconnect_scheduled', (info) => {
+    if (destroyed || !hasConnectedWsOnce) {
+      return;
+    }
+    const consecutiveFailures = Number(info?.consecutiveFailures || 0);
+    if (
+      consecutiveFailures >= wsOfflineFailureThreshold &&
+      store.getState().bridgeStatus === 'connected'
+    ) {
+      store.patch({
+        bridgeStatus: 'offline',
+        bridgeMessage: 'Lost connection to local backend'
+      });
+    }
+  });
+
   wsClient.on('status', (wsStatus) => {
     store.patch({ wsStatus });
     if (wsStatus === 'connected') {
-      const activeJob = store.getState().activeJob;
-      if (hasConnectedWsOnce && activeJob?.id && isActiveJobStatus(activeJob.status)) {
-        void resyncActiveJobOnReconnect(activeJob.id);
+      if (store.getState().bridgeStatus !== 'connected') {
+        store.patch({ bridgeStatus: 'connected', bridgeMessage: 'Bridge connected' });
+      }
+      if (hasConnectedWsOnce) {
+        if (skipNextWsResync) {
+          skipNextWsResync = false;
+        } else {
+          void resyncStateOnReconnect();
+        }
+      } else {
+        skipNextWsResync = false;
       }
       hasConnectedWsOnce = true;
     }
@@ -707,9 +889,12 @@ export async function bootstrapApp(options = {}) {
     destroy() {
       destroyed = true;
       unsubBanners();
+      unsubBridgeStatus?.();
+      unsubApiUnreachable?.();
       router.stop();
       wsClient.disconnect();
       autosave.dispose();
+      thumbnailLoader.clear();
       globalThis.window?.removeEventListener?.('keydown', onKeyDown);
       globalThis.window?.removeEventListener?.('beforeunload', onBeforeUnload);
     }

@@ -21,6 +21,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.logger import emit_system_log
+from app.core.runtime_locks import LIFECYCLE_LOCK
 from app.core.security import assert_safe_redirect, validate_ai_base_url
 
 SUPPORTED_TOOLS: tuple[str, ...] = ("exiftool", "ghostscript", "ffmpeg")
@@ -871,28 +872,6 @@ def start_background_download(
     """Acquire download_lock and schedule non-blocking runtime tool installation."""
     name = _normalize_tool_name(tool)
 
-    if _DOWNLOAD_LOCK.locked():
-        raise DownloadConflictError(
-            "Another tool download is already in progress. Please wait for it to finish."
-        )
-
-    existing = get_dependencies_status()[name]
-    if existing["installed"] and not force:
-        return {
-            "status": "already_installed",
-            "tool": name,
-            "path": existing["path"],
-            "source": existing["source"],
-            "version": existing["version"],
-        }
-
-    if not _DOWNLOAD_LOCK.acquire(blocking=False):
-        raise DownloadConflictError(
-            "Another tool download is already in progress. Please wait for it to finish."
-        )
-
-    _set_download_status(name, status="connecting", progress="0%", error=None, sha256=None)
-
     def _worker() -> None:
         try:
             download_tool(name)
@@ -902,12 +881,35 @@ def start_background_download(
             if _DOWNLOAD_LOCK.locked():
                 _DOWNLOAD_LOCK.release()
 
-    try:
-        background_tasks.add_task(_worker)
-    except Exception:
+    with LIFECYCLE_LOCK:
         if _DOWNLOAD_LOCK.locked():
-            _DOWNLOAD_LOCK.release()
-        raise
+            raise DownloadConflictError(
+                "Another tool download is already in progress. Please wait for it to finish."
+            )
+
+        existing = get_dependencies_status()[name]
+        if existing["installed"] and not force:
+            return {
+                "status": "already_installed",
+                "tool": name,
+                "path": existing["path"],
+                "source": existing["source"],
+                "version": existing["version"],
+            }
+
+        if not _DOWNLOAD_LOCK.acquire(blocking=False):
+            raise DownloadConflictError(
+                "Another tool download is already in progress. Please wait for it to finish."
+            )
+
+        _set_download_status(name, status="connecting", progress="0%", error=None, sha256=None)
+
+        try:
+            background_tasks.add_task(_worker)
+        except Exception:
+            if _DOWNLOAD_LOCK.locked():
+                _DOWNLOAD_LOCK.release()
+            raise
 
     return {
         "status": "started",

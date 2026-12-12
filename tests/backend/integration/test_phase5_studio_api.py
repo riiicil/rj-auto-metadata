@@ -2537,3 +2537,134 @@ def test_subphase_62_manual_keywords_verbatim_exif_reembed_and_navigation_copy(
         reset_queue_service()
         reset_engine()
         reset_settings_cache()
+
+
+def test_subphase_84_active_job_locks_and_lifecycle_coordination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sub-Phase 8.4: settings/download/reset enforce 409 JOB_ALREADY_RUNNING under LIFECYCLE_LOCK."""
+    _isolated_studio_env(monkeypatch, tmp_path)
+    from app.core.runtime_locks import LIFECYCLE_LOCK
+    from app.services import dependency_service
+    from app.services.queue_service import _ActiveJobRuntime
+
+    in_dir = tmp_path / "in_84"
+    out_dir = tmp_path / "out_84"
+    in_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _make_jpg(in_dir / "lock_check.jpg")
+
+    try:
+        headers = {"X-Bridge-Token": get_bridge_token()}
+        with TestClient(app, headers=headers) as tc:
+            created = tc.post(
+                "/api/jobs",
+                json={
+                    "input_dir": str(in_dir),
+                    "output_dir": str(out_dir),
+                    "auto_start": False,
+                },
+            )
+            assert created.status_code == 201
+            job_id = created.json()["job"]["id"]
+            job_uid = created.json()["job"]["job_uid"]
+
+            # 1. DB RUNNING / STOPPING blocks PUT /api/settings, tool download, and both resets
+            for db_status in (JobStatus.RUNNING, JobStatus.STOPPING):
+                with Session(get_engine()) as db:
+                    row = db.get(Job, job_id)
+                    assert row is not None
+                    row.status = db_status
+                    db.add(row)
+                    db.commit()
+
+                put_res = tc.put("/api/settings", json={"workers": 5})
+                assert put_res.status_code == 409
+                assert put_res.headers.get("x-error-code") == "JOB_ALREADY_RUNNING"
+
+                dl_res = tc.post("/api/system/tools/exiftool/download")
+                assert dl_res.status_code == 409
+                assert dl_res.headers.get("x-error-code") == "JOB_ALREADY_RUNNING"
+
+                reset_res = tc.post("/api/settings/reset")
+                assert reset_res.status_code == 409
+                assert reset_res.headers.get("x-error-code") == "JOB_ALREADY_RUNNING"
+
+                factory_res = tc.post("/api/system/factory-reset")
+                assert factory_res.status_code == 409
+                assert factory_res.headers.get("x-error-code") == "JOB_ALREADY_RUNNING"
+
+            with Session(get_engine()) as db:
+                row = db.get(Job, job_id)
+                assert row is not None
+                row.status = JobStatus.COMPLETED
+                db.add(row)
+                db.commit()
+
+            # 2. In-memory QueueService.active_job_id also blocks settings and tool downloads
+            queue = get_queue_service()
+            queue._active_runtime = _ActiveJobRuntime(
+                job_id=job_id,
+                job_uid=job_uid,
+                label="lock-test",
+                runner_task=None,
+            )
+            try:
+                put_mem = tc.put("/api/settings", json={"workers": 6})
+                assert put_mem.status_code == 409
+                assert put_mem.headers.get("x-error-code") == "JOB_ALREADY_RUNNING"
+
+                dl_mem = tc.post("/api/system/tools/exiftool/download")
+                assert dl_mem.status_code == 409
+                assert dl_mem.headers.get("x-error-code") == "JOB_ALREADY_RUNNING"
+            finally:
+                queue._active_runtime = None
+
+            # 3. Once idle, LIFECYCLE_LOCK re-entrancy works and endpoints succeed
+            monkeypatch.setattr(
+                dependency_service,
+                "get_dependencies_status",
+                lambda: {
+                    "exiftool": {
+                        "installed": True,
+                        "path": "exiftool.exe",
+                        "source": "path",
+                        "version": "13.64",
+                        "required": True,
+                    },
+                    "ghostscript": {
+                        "installed": False,
+                        "path": None,
+                        "source": "missing",
+                        "version": "",
+                        "required": False,
+                    },
+                    "ffmpeg": {
+                        "installed": False,
+                        "path": None,
+                        "source": "missing",
+                        "version": "",
+                        "required": False,
+                    },
+                },
+            )
+            # 3. Same-thread LIFECYCLE_LOCK re-entrancy works and idle endpoints succeed without leaking locks
+            with LIFECYCLE_LOCK, LIFECYCLE_LOCK:
+                pass
+
+            ok_put = tc.put("/api/settings", json={"workers": 4})
+            assert ok_put.status_code == 200
+            assert ok_put.json()["settings"]["workers"] == 4
+
+            ok_dl = tc.post("/api/system/tools/exiftool/download")
+            assert ok_dl.status_code == 200
+            assert ok_dl.json()["status"] == "already_installed"
+
+            acquired = LIFECYCLE_LOCK.acquire(blocking=False)
+            assert acquired is True
+            LIFECYCLE_LOCK.release()
+    finally:
+        reset_queue_service()
+        reset_engine()
+        reset_settings_cache()

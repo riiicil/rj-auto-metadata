@@ -20,6 +20,7 @@ import {
   SHUTTERSTOCK_VIDEO_CATEGORIES,
   VECTEEZY_LICENSES,
   formatShutterstockEditorialDescription,
+  isActiveJobStatus,
   isExtensionSupportedForPlatform,
   normalizeStatusBadge,
   parseKeywordsText,
@@ -30,8 +31,7 @@ import {
 } from '../services/validators.js';
 
 function isJobExecuting(job) {
-  const s = String(job?.status || '').toLowerCase();
-  return s === 'running' || s === 'stopping';
+  return isActiveJobStatus(job?.status);
 }
 
 function getMediaPlaceholderIcon(mediaType) {
@@ -565,6 +565,7 @@ export function mountResultsPage(container, ctx) {
     const cur = store.getState();
     const job = getSelectedJob(cur);
     const jobLocked = isJobExecuting(job);
+    const targetJobId = job?.id ?? item?.job_id ?? null;
     const checkedIds = (cur.results?.checkedItemIds || []).filter((id) => id !== undefined && id !== null);
     const checkedSet = new Set(checkedIds);
     if (checkedSet.size >= 2 && checkedSet.has(item.id)) {
@@ -576,6 +577,8 @@ export function mountResultsPage(container, ctx) {
           api,
           thumbnailLoader,
           jobLocked,
+          store,
+          jobId: targetJobId,
           onApplied: (updatedItems) => {
             applyUpdatedItemsToStore(updatedItems);
           },
@@ -592,6 +595,8 @@ export function mountResultsPage(container, ctx) {
       api,
       thumbnailLoader,
       jobLocked,
+      store,
+      jobId: targetJobId,
       onSaved: (updated) => {
         applyUpdatedItemToStore(updated);
       }

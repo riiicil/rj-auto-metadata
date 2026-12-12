@@ -2,7 +2,7 @@ import { renderIcon } from '../components/icons.js';
 import { escapeHtml, mountStepper } from '../components/custom_controls.js';
 import { openConfirmDialog } from '../components/dialog_modal.js';
 import { showToast } from '../components/toast.js';
-import { NUMERIC_BOUNDS } from '../services/validators.js';
+import { NUMERIC_BOUNDS, isActiveJobStatus } from '../services/validators.js';
 
 const TOOL_METADATA = [
   { id: 'exiftool', name: 'ExifTool', purpose: 'IPTC/XMP embedding for JPG, PNG, PSD, MP4, MOV' },
@@ -180,6 +180,34 @@ export function mountSettingsPage(container, ctx) {
     </div>
   `;
 
+  function hasActiveBatchJob(state) {
+    if (isActiveJobStatus(state?.activeJob?.status)) {
+      return true;
+    }
+    const activeId = state?.activeJob?.id != null ? Number(state.activeJob.id) : null;
+    return (
+      Array.isArray(state?.jobs) &&
+      state.jobs.some((j) => {
+        if (activeId !== null && Number(j?.id) === activeId) {
+          return false;
+        }
+        return isActiveJobStatus(j?.status);
+      })
+    );
+  }
+
+  function hasActiveToolDownload(state) {
+    if (pendingToolId) {
+      return true;
+    }
+    const dlMap = state?.downloadStatus || {};
+    return TOOL_METADATA.some((t) => {
+      const entry = dlMap[t.id] || {};
+      const st = String(entry.state || entry.status || '').trim().toLowerCase();
+      return ACTIVE_DOWNLOAD_STATES.has(st);
+    });
+  }
+
   function renderAutosavePill(state) {
     const pill = container.querySelector('#setAutosavePill');
     if (!pill) {
@@ -226,13 +254,8 @@ export function mountSettingsPage(container, ctx) {
       return;
     }
 
-    const anyDownloading =
-      Boolean(pendingToolId) ||
-      TOOL_METADATA.some((t) => {
-        const entry = dlMap[t.id] || {};
-        const st = String(entry.state || entry.status || '').trim().toLowerCase();
-        return ACTIVE_DOWNLOAD_STATES.has(st);
-      });
+    const jobActive = hasActiveBatchJob(state);
+    const anyDownloading = hasActiveToolDownload(state);
 
     tbody.innerHTML = TOOL_METADATA.map((tool) => {
       const info = deps[tool.id] || {};
@@ -243,6 +266,11 @@ export function mountSettingsPage(container, ctx) {
       const installed = Boolean(info.installed ?? info.available);
       const errorMsg = dl.error || info.error || '';
       const versionText = String(info.version || '').trim() || '-';
+      const actionLocked = anyDownloading || jobActive;
+      const lockedTitleAttr =
+        jobActive && !anyDownloading
+          ? 'title="Stop the active batch job before installing external tools"'
+          : '';
 
       let statusBadge;
       let actionHtml;
@@ -284,7 +312,8 @@ export function mountSettingsPage(container, ctx) {
             data-download-tool="${tool.id}"
             data-dep-state="failed"
             style="white-space:nowrap;"
-            ${anyDownloading ? 'disabled' : ''}
+            ${lockedTitleAttr}
+            ${actionLocked ? 'disabled' : ''}
           >
             ${renderIcon('rotateCcw')}<span>Retry</span>
           </button>
@@ -298,7 +327,8 @@ export function mountSettingsPage(container, ctx) {
             data-download-tool="${tool.id}"
             data-dep-state="missing"
             style="white-space:nowrap;"
-            ${anyDownloading ? 'disabled' : ''}
+            ${lockedTitleAttr}
+            ${actionLocked ? 'disabled' : ''}
           >
             ${renderIcon('download')}<span>Download</span>
           </button>
@@ -376,19 +406,17 @@ export function mountSettingsPage(container, ctx) {
     if (disposed) {
       return;
     }
-    const currentDlMap = store.getState().downloadStatus || {};
-    const alreadyActive =
-      Boolean(pendingToolId) ||
-      TOOL_METADATA.some((t) => {
-        const entry = currentDlMap[t.id] || {};
-        const st = String(entry.state || entry.status || '').trim().toLowerCase();
-        return ACTIVE_DOWNLOAD_STATES.has(st);
-      });
-    if (alreadyActive) {
+    const curState = store.getState();
+    if (hasActiveBatchJob(curState)) {
+      showToast('Stop the active batch job before installing external tools', 'warning');
+      return;
+    }
+    if (hasActiveToolDownload(curState)) {
       return;
     }
     pendingToolId = toolId;
-    renderDepsTable(store.getState());
+    renderDepsTable(curState);
+    syncSettingsLockState(curState);
     try {
       await api.downloadTool(toolId, false);
       if (!disposed) {
@@ -407,7 +435,9 @@ export function mountSettingsPage(container, ctx) {
       if (disposed) {
         return;
       }
-      renderDepsTable(store.getState());
+      const nextState = store.getState();
+      renderDepsTable(nextState);
+      syncSettingsLockState(nextState);
     }
   }
 
@@ -470,8 +500,38 @@ export function mountSettingsPage(container, ctx) {
     }
   });
 
-  container.querySelector('#setResetSettingsBtn')?.addEventListener('click', () => {
-    if (disposed || resetBusy) {
+  const resetSettingsBtn = container.querySelector('#setResetSettingsBtn');
+  const factoryResetBtn = container.querySelector('#setFactoryResetBtn');
+
+  function syncSettingsLockState(state = store.getState()) {
+    const jobActive = hasActiveBatchJob(state);
+    const downloadActive = hasActiveToolDownload(state);
+
+    maxEdgeStepper.setDisabled(jobActive);
+    jpegQualityStepper.setDisabled(jobActive);
+
+    if (resetSettingsBtn) {
+      resetSettingsBtn.disabled = jobActive || resetBusy;
+      resetSettingsBtn.title = jobActive
+        ? 'Stop the active batch job before resetting settings'
+        : 'Reset settings to default values';
+    }
+    if (factoryResetBtn) {
+      factoryResetBtn.disabled = jobActive || downloadActive || resetBusy;
+      factoryResetBtn.title = jobActive
+        ? 'Stop the active batch job before factory resetting app data'
+        : downloadActive
+          ? 'Wait for the active tool download to finish before factory resetting'
+          : 'Wipe all local app data';
+    }
+  }
+
+  resetSettingsBtn?.addEventListener('click', () => {
+    const curState = store.getState();
+    if (disposed || resetBusy || hasActiveBatchJob(curState)) {
+      if (hasActiveBatchJob(curState)) {
+        showToast('Stop the active batch job before resetting settings', 'warning');
+      }
       return;
     }
     openConfirmDialog({
@@ -485,6 +545,7 @@ export function mountSettingsPage(container, ctx) {
       cancelLabel: 'Cancel',
       onConfirm: async () => {
         resetBusy = true;
+        syncSettingsLockState(store.getState());
         try {
           await autosave?.cancel?.();
           const res = await api.resetSettings();
@@ -508,13 +569,25 @@ export function mountSettingsPage(container, ctx) {
           throw err;
         } finally {
           resetBusy = false;
+          if (!disposed) {
+            syncSettingsLockState(store.getState());
+          }
         }
       }
     });
   });
 
-  container.querySelector('#setFactoryResetBtn')?.addEventListener('click', () => {
+  factoryResetBtn?.addEventListener('click', () => {
+    const curState = store.getState();
     if (disposed || resetBusy) {
+      return;
+    }
+    if (hasActiveBatchJob(curState)) {
+      showToast('Stop the active batch job before factory resetting app data', 'warning');
+      return;
+    }
+    if (hasActiveToolDownload(curState)) {
+      showToast('Wait for the active tool download to finish before factory resetting', 'warning');
       return;
     }
     openConfirmDialog({
@@ -534,6 +607,7 @@ export function mountSettingsPage(container, ctx) {
       cancelLabel: 'Cancel',
       onConfirm: async () => {
         resetBusy = true;
+        syncSettingsLockState(store.getState());
         try {
           await autosave?.cancel?.();
           const res = await api.factoryReset();
@@ -574,6 +648,9 @@ export function mountSettingsPage(container, ctx) {
           throw err;
         } finally {
           resetBusy = false;
+          if (!disposed) {
+            syncSettingsLockState(store.getState());
+          }
         }
       }
     });
@@ -589,6 +666,7 @@ export function mountSettingsPage(container, ctx) {
 
     renderAutosavePill(state);
     renderDepsTable(state);
+    syncSettingsLockState(state);
   }
 
   const unsub = store.subscribe(renderAll);
