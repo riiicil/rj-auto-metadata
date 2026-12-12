@@ -150,6 +150,8 @@ let managedBridgeProcess: ChildProcess | null = null;
 let isQuitting = false;
 let quitCleanupDone = false;
 const dynamicAllowedRoots = new Set<string>();
+const dynamicAllowedFiles = new Set<string>();
+const dynamicAllowedOpenFiles = new Set<string>();
 
 if (isElectronRuntime && protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
   protocol.registerSchemesAsPrivileged([
@@ -184,13 +186,22 @@ function isLocalPortFree(port: number): Promise<boolean> {
   });
 }
 
-export async function pickAvailableBridgePort(preferredPort = BRIDGE_PORT): Promise<number> {
-  for (let port = preferredPort; port <= preferredPort + 25; port += 1) {
+export async function pickAvailableBridgePort(
+  preferredPort = BRIDGE_PORT,
+  maxScanSpan = 25
+): Promise<number> {
+  const startPort =
+    Number.isInteger(preferredPort) && preferredPort >= 1 && preferredPort <= 65535
+      ? preferredPort
+      : BRIDGE_PORT;
+  const span = Math.max(0, Math.floor(maxScanSpan));
+  const maxPort = Math.min(65535, startPort + span);
+  for (let port = startPort; port <= maxPort; port += 1) {
     if (await isLocalPortFree(port)) {
       return port;
     }
   }
-  return preferredPort;
+  throw new Error(`No available loopback bridge port found in range ${startPort}-${maxPort}.`);
 }
 
 export function getBridgeToken(): string {
@@ -338,6 +349,47 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function writeFileAtomicallySync(
+  filePath: string,
+  data: string,
+  mode = 0o600
+): void {
+  const targetPath = path.resolve(filePath);
+  const parentDir = path.dirname(targetPath);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(parentDir, `.${path.basename(targetPath)}.tmp.${suffix}`);
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmpPath, 'wx', mode);
+    fs.writeFileSync(fd, data, { encoding: 'utf8' });
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+      // Best-effort fsync before atomic rename
+    }
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, targetPath);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error during cleanup
+      }
+    }
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Ignore temp cleanup error
+    }
+    throw error;
+  }
+}
+
 export interface SafeStorageLike {
   isAsyncEncryptionAvailable?: () => Promise<boolean>;
   encryptStringAsync?: (plainText: string) => Promise<Buffer>;
@@ -437,7 +489,7 @@ export async function resolveSafeStorageKeyWithStatus(
               const reSealed = (await encryptSafeStorageString(safeStorageApi, decrypted)).toString(
                 'base64'
               );
-              fs.writeFileSync(keyFile, reSealed, { encoding: 'utf8', mode: 0o600 });
+              writeFileAtomicallySync(keyFile, reSealed, 0o600);
             } catch {
               // Best-effort re-encryption when OS keychain indicates key upgrade
             }
@@ -479,7 +531,7 @@ export async function resolveSafeStorageKeyWithStatus(
           if (decrypted) {
             fs.mkdirSync(path.dirname(keyFile), { recursive: true });
             const sealed = (await encryptSafeStorageString(safeStorageApi, decrypted)).toString('base64');
-            fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
+            writeFileAtomicallySync(keyFile, sealed, 0o600);
             appendDailyDebugLog(
               'electron:security',
               'Migrated legacy safe_storage-dev.bin master key to shared safe_storage.bin.'
@@ -514,7 +566,7 @@ export async function resolveSafeStorageKeyWithStatus(
     const generated = crypto.randomBytes(32).toString('hex');
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     const sealed = (await encryptSafeStorageString(safeStorageApi, generated)).toString('base64');
-    fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicallySync(keyFile, sealed, 0o600);
     activeSafeStorageKey = generated;
     lastSafeStorageStatus = {
       available: true,
@@ -545,24 +597,112 @@ export async function getOrCreateSafeStorageKey(
   return (await resolveSafeStorageKeyWithStatus(safeStorageApi, keyFileOverride)).key;
 }
 
-export function buildContentSecurityPolicy(): string {
+export function buildContentSecurityPolicy(port: number = activeBridgePort): string {
+  const safePort =
+    Number.isInteger(port) && port >= 1 && port <= 65535 ? port : BRIDGE_PORT;
+  const appOrigin = `${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}`;
+  const httpOrigin = `http://${BRIDGE_HOST}:${safePort}`;
+  const wsOrigin = `ws://${BRIDGE_HOST}:${safePort}`;
   return [
-    "default-src 'self' app:",
-    "img-src 'self' app: data: blob: http://127.0.0.1:*",
-    "media-src 'self' app: data: blob: http://127.0.0.1:*",
-    "connect-src 'self' app: http://127.0.0.1:* ws://127.0.0.1:*",
-    "script-src 'self' app:",
-    "style-src 'self' app: 'unsafe-inline'",
-    "font-src 'self' app: data:",
+    `default-src 'self' ${appOrigin}`,
+    `img-src 'self' ${appOrigin} data: blob: ${httpOrigin}`,
+    `media-src 'self' ${appOrigin} data: blob: ${httpOrigin}`,
+    `connect-src 'self' ${appOrigin} ${httpOrigin} ${wsOrigin}`,
+    `script-src 'self' ${appOrigin}`,
+    `style-src 'self' ${appOrigin} 'unsafe-inline'`,
+    `font-src 'self' ${appOrigin} data:`,
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'"
   ].join('; ');
 }
 
+export function isAllowedAppNavigationUrl(targetUrl: string): boolean {
+  if (!targetUrl || typeof targetUrl !== 'string') {
+    return false;
+  }
+  const trimmed = targetUrl.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === `${APP_PROTOCOL_SCHEME}:` &&
+      parsed.hostname.toLowerCase() === APP_PROTOCOL_HOST
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface IpcSenderFrameLike {
+  url?: unknown;
+  top?: unknown;
+}
+
+export interface IpcSenderEventLike {
+  sender?: unknown;
+  senderFrame?: IpcSenderFrameLike | null;
+}
+
+export function isTrustedIpcSender(
+  event: IpcSenderEventLike | null | undefined,
+  expectedWebContents?: unknown
+): boolean {
+  if (!event || !event.sender) {
+    return false;
+  }
+  const targetWebContents =
+    expectedWebContents !== undefined
+      ? expectedWebContents
+      : mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.webContents
+        : null;
+  if (!targetWebContents || event.sender !== targetWebContents) {
+    return false;
+  }
+  const frame = event.senderFrame;
+  if (!frame || typeof frame !== 'object') {
+    return false;
+  }
+  if ('top' in frame && frame.top !== undefined && frame.top !== null && frame.top !== frame) {
+    return false;
+  }
+  return typeof frame.url === 'string' && isAllowedAppNavigationUrl(frame.url);
+}
+
+export function assertTrustedIpcSender(
+  event: IpcSenderEventLike | null | undefined,
+  channelName = 'unknown',
+  expectedWebContents?: unknown
+): void {
+  if (isTrustedIpcSender(event, expectedWebContents)) {
+    return;
+  }
+  const frameUrl =
+    event?.senderFrame && typeof event.senderFrame.url === 'string'
+      ? event.senderFrame.url
+      : '<none>';
+  const msg = `Blocked untrusted IPC sender on "${channelName}" (frame=${frameUrl}).`;
+  appendDailyDebugLog('electron:security', msg);
+  console.warn(`[RJ Auto Metadata security] ${msg}`);
+  throw new Error(msg);
+}
+
+function toComparablePath(targetPath: string): string {
+  return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+}
+
 export function resolveAppProtocolPath(requestUrl: string, frontendRootDir: string): string | null {
   try {
-    if (!requestUrl || requestUrl.includes('..') || /%2e%2e/i.test(requestUrl)) {
+    if (
+      !requestUrl ||
+      typeof requestUrl !== 'string' ||
+      requestUrl.includes('\0') ||
+      requestUrl.includes('..') ||
+      /%2e%2e/i.test(requestUrl)
+    ) {
       return null;
     }
     const parsed = new URL(requestUrl);
@@ -576,17 +716,36 @@ export function resolveAppProtocolPath(requestUrl: string, frontendRootDir: stri
     if (relPath === '/' || relPath === '') {
       relPath = '/index.html';
     }
+    if (relPath.includes('\0')) {
+      return null;
+    }
     const cleanRel = relPath.replace(/^\/+/, '');
     if (!cleanRel || cleanRel.split(/[\\/]/).includes('..')) {
       return null;
     }
     const resolvedRoot = path.resolve(frontendRootDir);
     const candidate = path.resolve(resolvedRoot, cleanRel);
-    const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
-    if (candidate !== resolvedRoot && !candidate.startsWith(rootPrefix)) {
+    const compRoot = toComparablePath(resolvedRoot);
+    const compCandidate = toComparablePath(candidate);
+    const compRootPrefix = compRoot.endsWith(path.sep) ? compRoot : `${compRoot}${path.sep}`;
+    if (compCandidate !== compRoot && !compCandidate.startsWith(compRootPrefix)) {
       return null;
     }
-    return candidate;
+    const stats = fs.statSync(candidate);
+    if (!stats.isFile()) {
+      return null;
+    }
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realCandidate = fs.realpathSync(candidate);
+    const compRealRoot = toComparablePath(realRoot);
+    const compRealCandidate = toComparablePath(realCandidate);
+    const compRealRootPrefix = compRealRoot.endsWith(path.sep)
+      ? compRealRoot
+      : `${compRealRoot}${path.sep}`;
+    if (!compRealCandidate.startsWith(compRealRootPrefix)) {
+      return null;
+    }
+    return realCandidate;
   } catch {
     return null;
   }
@@ -608,6 +767,57 @@ export function isAllowedExternalUrl(rawUrl: string): boolean {
   }
 }
 
+export function isUncOrDevicePath(rawPath: string): boolean {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+}
+
+export function isFilesystemRootPath(rawPath: string): boolean {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) {
+    return true;
+  }
+  if (/^[A-Za-z]:[\\/]*$/.test(trimmed)) {
+    return true;
+  }
+  const resolved = path.resolve(trimmed);
+  const parsedRoot = path.parse(resolved).root;
+  if (!parsedRoot) {
+    return false;
+  }
+  const stripTrailing = (p: string): string => {
+    const normalized = toComparablePath(p);
+    const trimmedEnd = normalized.replace(/[\\/]+$/, '');
+    return trimmedEnd || normalized;
+  };
+  return stripTrailing(resolved) === stripTrailing(parsedRoot);
+}
+
+export function isSafeAllowedRootPath(rawPath: string): boolean {
+  if (!rawPath || typeof rawPath !== 'string') {
+    return false;
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0') || isUncOrDevicePath(trimmed) || isFilesystemRootPath(trimmed)) {
+    return false;
+  }
+  const resolved = path.resolve(trimmed);
+  if (isUncOrDevicePath(resolved) || isFilesystemRootPath(resolved)) {
+    return false;
+  }
+  if (fs.existsSync(resolved)) {
+    try {
+      const canonical = fs.realpathSync(resolved);
+      if (isUncOrDevicePath(canonical) || isFilesystemRootPath(canonical)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizePathForComparison(targetPath: string): string {
   let resolved = path.resolve(targetPath);
   if (fs.existsSync(resolved)) {
@@ -617,22 +827,34 @@ function normalizePathForComparison(targetPath: string): string {
       // Keep path.resolve value if realpath fails
     }
   }
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return toComparablePath(resolved);
 }
 
 export function isAllowedOpenPath(targetPath: string, allowedRoots: string[]): boolean {
-  const cleaned = (targetPath || '').trim();
-  if (!cleaned || !Array.isArray(allowedRoots) || allowedRoots.length === 0) {
+  const cleaned = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (
+    !cleaned ||
+    cleaned.includes('\0') ||
+    isUncOrDevicePath(cleaned) ||
+    !Array.isArray(allowedRoots) ||
+    allowedRoots.length === 0
+  ) {
     return false;
   }
 
   const normalizedTarget = normalizePathForComparison(cleaned);
+  if (isUncOrDevicePath(normalizedTarget)) {
+    return false;
+  }
   for (const rawRoot of allowedRoots) {
-    const cleanRoot = (rawRoot || '').trim();
-    if (!cleanRoot) {
+    const cleanRoot = typeof rawRoot === 'string' ? rawRoot.trim() : '';
+    if (!isSafeAllowedRootPath(cleanRoot)) {
       continue;
     }
     const normalizedRoot = normalizePathForComparison(cleanRoot);
+    if (isUncOrDevicePath(normalizedRoot) || isFilesystemRootPath(normalizedRoot)) {
+      continue;
+    }
     const rootPrefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
     if (normalizedTarget === normalizedRoot || normalizedTarget.startsWith(rootPrefix)) {
       return true;
@@ -641,27 +863,73 @@ export function isAllowedOpenPath(targetPath: string, allowedRoots: string[]): b
   return false;
 }
 
+export function isExactAllowedFile(targetPath: string, allowedFiles: string[]): boolean {
+  const cleaned = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (
+    !cleaned ||
+    cleaned.includes('\0') ||
+    isUncOrDevicePath(cleaned) ||
+    !Array.isArray(allowedFiles) ||
+    allowedFiles.length === 0
+  ) {
+    return false;
+  }
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = fs.realpathSync(path.resolve(cleaned));
+  } catch {
+    return false;
+  }
+  if (isUncOrDevicePath(canonicalTarget)) {
+    return false;
+  }
+  const comparableTarget = toComparablePath(canonicalTarget);
+  for (const rawFile of allowedFiles) {
+    const cleanFile = typeof rawFile === 'string' ? rawFile.trim() : '';
+    if (!cleanFile || cleanFile.includes('\0') || isUncOrDevicePath(cleanFile)) {
+      continue;
+    }
+    if (comparableTarget === normalizePathForComparison(cleanFile)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function readAllowedTextFileSync(
   targetPath: string,
-  allowedRoots: string[]
+  allowedFiles: string[]
 ): string | null {
-  if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim()) {
+  if (!targetPath || typeof targetPath !== 'string') {
     return null;
   }
-  const resolved = path.resolve(targetPath.trim());
-  if (!isAllowedOpenPath(resolved, allowedRoots)) {
+  const cleaned = targetPath.trim();
+  if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
     return null;
   }
-  const ext = path.extname(resolved).toLowerCase();
-  if (!ALLOWED_TEXT_READ_EXTENSIONS.has(ext) || !fs.existsSync(resolved)) {
+  const resolved = path.resolve(cleaned);
+  if (!isExactAllowedFile(resolved, allowedFiles)) {
+    return null;
+  }
+  let canonicalPath: string;
+  try {
+    canonicalPath = fs.realpathSync(resolved);
+  } catch {
+    return null;
+  }
+  if (isUncOrDevicePath(canonicalPath)) {
+    return null;
+  }
+  const ext = path.extname(canonicalPath).toLowerCase();
+  if (!ALLOWED_TEXT_READ_EXTENSIONS.has(ext) || !fs.existsSync(canonicalPath)) {
     return null;
   }
   try {
-    const stats = fs.statSync(resolved);
+    const stats = fs.statSync(canonicalPath);
     if (!stats.isFile() || stats.size > MAX_READ_TEXT_BYTES) {
       return null;
     }
-    return fs.readFileSync(resolved, 'utf8');
+    return fs.readFileSync(canonicalPath, 'utf8');
   } catch {
     return null;
   }
@@ -674,7 +942,10 @@ export function extractAllowedJobRoots(
   const dirs = new Set<string>();
   const addDir = (rawVal: unknown): void => {
     if (typeof rawVal === 'string' && rawVal.trim()) {
-      dirs.add(path.resolve(rawVal.trim()));
+      const resolved = path.resolve(rawVal.trim());
+      if (isSafeAllowedRootPath(resolved)) {
+        dirs.add(resolved);
+      }
     }
   };
 
@@ -707,15 +978,25 @@ export function extractAllowedJobRoots(
         if (typeof rawSource !== 'string' || !rawSource.trim()) {
           continue;
         }
-        const resolvedSource = path.resolve(rawSource.trim());
+        const trimmedSource = rawSource.trim();
+        if (trimmedSource.includes('\0') || isUncOrDevicePath(trimmedSource)) {
+          continue;
+        }
+        const resolvedSource = path.resolve(trimmedSource);
         try {
-          if (fs.existsSync(resolvedSource) && fs.statSync(resolvedSource).isFile()) {
-            dirs.add(path.dirname(resolvedSource));
+          if (fs.existsSync(resolvedSource)) {
+            if (fs.statSync(resolvedSource).isFile()) {
+              addDir(path.dirname(resolvedSource));
+            } else {
+              addDir(resolvedSource);
+            }
+          } else if (ALLOWED_OPEN_FILE_EXTENSIONS.has(path.extname(resolvedSource).toLowerCase())) {
+            addDir(path.dirname(resolvedSource));
           } else {
-            dirs.add(resolvedSource);
+            addDir(resolvedSource);
           }
         } catch {
-          dirs.add(path.dirname(resolvedSource));
+          addDir(path.dirname(resolvedSource));
         }
       }
     }
@@ -777,10 +1058,17 @@ async function resolveAllowedOpenRoots(forceRefresh = false): Promise<string[]> 
 }
 
 async function isAllowedMediaPathWithRefresh(targetPath: string): Promise<boolean> {
-  if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim()) {
+  if (!targetPath || typeof targetPath !== 'string') {
     return false;
   }
-  const resolved = path.resolve(targetPath.trim());
+  const cleaned = targetPath.trim();
+  if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
+    return false;
+  }
+  const resolved = path.resolve(cleaned);
+  if (isExactAllowedFile(resolved, [...dynamicAllowedFiles, ...dynamicAllowedOpenFiles])) {
+    return true;
+  }
   const roots = await resolveAllowedOpenRoots(false);
   if (isAllowedOpenPath(resolved, roots)) {
     return true;
@@ -1273,7 +1561,19 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
     return;
   }
 
-  const selectedPort = await pickAvailableBridgePort(activeBridgePort);
+  let selectedPort: number;
+  try {
+    selectedPort = await pickAvailableBridgePort(activeBridgePort);
+  } catch (error) {
+    const msg = formatError(error);
+    appendDailyDebugLog('electron:bridge', msg);
+    console.error(`[RJ Auto Metadata bridge] ${msg}`);
+    dialog?.showErrorBox?.(
+      'RJ Auto Metadata - Backend Unavailable',
+      `Could not allocate a local bridge port.\n\n${msg}`
+    );
+    return;
+  }
   setActiveBridgePort(selectedPort);
 
   const venvScripts = path.join(repositoryRoot, '.venv', 'Scripts');
@@ -1335,7 +1635,19 @@ async function startFastApiBridgeForProduction(): Promise<void> {
     return;
   }
 
-  const selectedPort = await pickAvailableBridgePort(activeBridgePort);
+  let selectedPort: number;
+  try {
+    selectedPort = await pickAvailableBridgePort(activeBridgePort);
+  } catch (error) {
+    const msg = formatError(error);
+    appendDailyDebugLog('electron:bridge', msg);
+    console.error(`[RJ Auto Metadata bridge] ${msg}`);
+    dialog?.showErrorBox?.(
+      'RJ Auto Metadata - Backend Unavailable',
+      `Could not allocate a local bridge port.\n\n${msg}`
+    );
+    return;
+  }
   setActiveBridgePort(selectedPort);
 
   const productionBackendPath = resolvePackagedBackendExePath();
@@ -1412,10 +1724,12 @@ export function buildFileDialogFilters(
 
 function registerWindowControlHandlers(): void {
   ipcMain.handle('rjam-window:minimize', (event) => {
+    assertTrustedIpcSender(event, 'rjam-window:minimize');
     getWindowFromIpcEvent(event)?.minimize();
   });
 
   ipcMain.handle('rjam-window:maximize-or-restore', (event) => {
+    assertTrustedIpcSender(event, 'rjam-window:maximize-or-restore');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return false;
@@ -1429,17 +1743,31 @@ function registerWindowControlHandlers(): void {
   });
 
   ipcMain.handle('rjam-window:close', (event) => {
+    assertTrustedIpcSender(event, 'rjam-window:close');
     getWindowFromIpcEvent(event)?.close();
   });
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('get-bridge-token', () => bridgeToken);
-  ipcMain.handle('app:getVersion', () => getAppVersion());
-  ipcMain.handle('app:getPlatform', () => process.platform);
-  ipcMain.handle('app:getSafeStorageStatus', () => getSafeStorageStatus());
+  ipcMain.handle('get-bridge-token', (event) => {
+    assertTrustedIpcSender(event, 'get-bridge-token');
+    return bridgeToken;
+  });
+  ipcMain.handle('app:getVersion', (event) => {
+    assertTrustedIpcSender(event, 'app:getVersion');
+    return getAppVersion();
+  });
+  ipcMain.handle('app:getPlatform', (event) => {
+    assertTrustedIpcSender(event, 'app:getPlatform');
+    return process.platform;
+  });
+  ipcMain.handle('app:getSafeStorageStatus', (event) => {
+    assertTrustedIpcSender(event, 'app:getSafeStorageStatus');
+    return getSafeStorageStatus();
+  });
 
   ipcMain.handle('select-folder', async (event) => {
+    assertTrustedIpcSender(event, 'select-folder');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return null;
@@ -1451,11 +1779,14 @@ function registerIpcHandlers(): void {
       return null;
     }
     const chosen = result.filePaths[0];
-    dynamicAllowedRoots.add(chosen);
+    if (isSafeAllowedRootPath(chosen)) {
+      dynamicAllowedRoots.add(chosen);
+    }
     return chosen;
   });
 
   ipcMain.handle('select-folders', async (event) => {
+    assertTrustedIpcSender(event, 'select-folders');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return [];
@@ -1467,12 +1798,15 @@ function registerIpcHandlers(): void {
       return [];
     }
     for (const chosen of result.filePaths) {
-      dynamicAllowedRoots.add(chosen);
+      if (isSafeAllowedRootPath(chosen)) {
+        dynamicAllowedRoots.add(chosen);
+      }
     }
     return result.filePaths;
   });
 
   ipcMain.handle('select-file', async (event, allowedExtensions?: string[]) => {
+    assertTrustedIpcSender(event, 'select-file');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return null;
@@ -1486,11 +1820,12 @@ function registerIpcHandlers(): void {
       return null;
     }
     const chosen = result.filePaths[0];
-    dynamicAllowedRoots.add(path.dirname(chosen));
+    dynamicAllowedFiles.add(chosen);
     return chosen;
   });
 
   ipcMain.handle('select-files', async (event, allowedExtensions?: string[]) => {
+    assertTrustedIpcSender(event, 'select-files');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return [];
@@ -1504,42 +1839,61 @@ function registerIpcHandlers(): void {
       return [];
     }
     for (const chosen of result.filePaths) {
-      dynamicAllowedRoots.add(path.dirname(chosen));
+      dynamicAllowedOpenFiles.add(chosen);
     }
     return result.filePaths;
   });
 
-  ipcMain.handle('read-text-file', async (_event, targetPath: string) => {
-    const allowedRoots = Array.from(dynamicAllowedRoots);
-    const text = readAllowedTextFileSync(targetPath, allowedRoots);
+  ipcMain.handle('read-text-file', async (event, targetPath: string) => {
+    assertTrustedIpcSender(event, 'read-text-file');
+    const allowedFiles = Array.from(dynamicAllowedFiles);
+    const text = readAllowedTextFileSync(targetPath, allowedFiles);
     if (text === null) {
-      console.warn(`[RJ Auto Metadata security] Blocked read-text-file outside allowed selections: ${String(targetPath)}`);
+      console.warn(
+        `[RJ Auto Metadata security] Blocked read-text-file outside allowed selections: ${String(targetPath)}`
+      );
     }
     return text;
   });
 
-  ipcMain.handle('open-path', async (_event, targetPath: string) => {
+  ipcMain.handle('open-path', async (event, targetPath: string) => {
+    assertTrustedIpcSender(event, 'open-path');
     if (!targetPath || typeof targetPath !== 'string') {
       return false;
     }
-    const resolved = path.resolve(targetPath);
+    const cleaned = targetPath.trim();
+    if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
+      return false;
+    }
+    const resolved = path.resolve(cleaned);
     if (!fs.existsSync(resolved)) {
       return false;
     }
-    if (!(await isAllowedMediaPathWithRefresh(resolved))) {
-      console.warn(`[RJ Auto Metadata security] Blocked open-path outside allowed directories: ${resolved}`);
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(resolved);
+    } catch {
+      return false;
+    }
+    if (isUncOrDevicePath(canonicalPath)) {
+      return false;
+    }
+    if (!(await isAllowedMediaPathWithRefresh(canonicalPath))) {
+      console.warn(
+        `[RJ Auto Metadata security] Blocked open-path outside allowed directories: ${canonicalPath}`
+      );
       return false;
     }
 
     let stats: fs.Stats;
     try {
-      stats = fs.statSync(resolved);
+      stats = fs.statSync(canonicalPath);
     } catch {
       return false;
     }
 
     if (stats.isFile()) {
-      const ext = path.extname(resolved).toLowerCase();
+      const ext = path.extname(canonicalPath).toLowerCase();
       if (!ALLOWED_OPEN_FILE_EXTENSIONS.has(ext)) {
         return false;
       }
@@ -1547,33 +1901,68 @@ function registerIpcHandlers(): void {
       return false;
     }
 
-    const openErr = await shell.openPath(resolved);
-    return !openErr;
+    try {
+      const openErr = await shell.openPath(canonicalPath);
+      return !openErr;
+    } catch (error) {
+      appendDailyDebugLog('electron:security', `shell.openPath failed: ${formatError(error)}`);
+      return false;
+    }
   });
 
-  ipcMain.handle('show-item-in-folder', async (_event, targetPath: string) => {
+  ipcMain.handle('show-item-in-folder', async (event, targetPath: string) => {
+    assertTrustedIpcSender(event, 'show-item-in-folder');
     if (!targetPath || typeof targetPath !== 'string') {
       return false;
     }
-    const resolved = path.resolve(targetPath);
+    const cleaned = targetPath.trim();
+    if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
+      return false;
+    }
+    const resolved = path.resolve(cleaned);
     if (!fs.existsSync(resolved)) {
       return false;
     }
-    if (!(await isAllowedMediaPathWithRefresh(resolved))) {
-      console.warn(`[RJ Auto Metadata security] Blocked show-item-in-folder outside allowed directories: ${resolved}`);
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(resolved);
+    } catch {
       return false;
     }
-    shell.showItemInFolder(resolved);
-    return true;
+    if (isUncOrDevicePath(canonicalPath)) {
+      return false;
+    }
+    if (!(await isAllowedMediaPathWithRefresh(canonicalPath))) {
+      console.warn(
+        `[RJ Auto Metadata security] Blocked show-item-in-folder outside allowed directories: ${canonicalPath}`
+      );
+      return false;
+    }
+    try {
+      shell.showItemInFolder(canonicalPath);
+      return true;
+    } catch (error) {
+      appendDailyDebugLog(
+        'electron:security',
+        `shell.showItemInFolder failed: ${formatError(error)}`
+      );
+      return false;
+    }
   });
 
-  ipcMain.handle('shell:openExternal', async (_event, url: string) => {
+  ipcMain.handle('shell:openExternal', async (event, url: string) => {
+    assertTrustedIpcSender(event, 'shell:openExternal');
     if (!isAllowedExternalUrl(url)) {
       console.warn(`[RJ Auto Metadata security] Blocked external URL outside http/https: ${String(url)}`);
       return false;
     }
-    await shell.openExternal(url.trim());
-    return true;
+    try {
+      await shell.openExternal(url.trim());
+      return true;
+    } catch (error) {
+      appendDailyDebugLog('electron:security', `shell.openExternal failed: ${formatError(error)}`);
+      return false;
+    }
   });
 }
 
@@ -1582,7 +1971,14 @@ function registerAppProtocolAndCsp(): void {
   if (protocol && typeof protocol.handle === 'function') {
     protocol.handle(APP_PROTOCOL_SCHEME, async (request) => {
       const safePath = resolveAppProtocolPath(request.url, frontendRoot);
-      if (!safePath || !fs.existsSync(safePath)) {
+      if (!safePath) {
+        return new Response('Not Found', { status: 404 });
+      }
+      try {
+        if (!fs.statSync(safePath).isFile()) {
+          return new Response('Not Found', { status: 404 });
+        }
+      } catch {
         return new Response('Not Found', { status: 404 });
       }
       return net.fetch(pathToFileURL(safePath).toString());
@@ -1590,21 +1986,21 @@ function registerAppProtocolAndCsp(): void {
   }
 
   if (session?.defaultSession?.webRequest) {
-    const cspHeader = buildContentSecurityPolicy();
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       const isAppOrigin =
-        details.url.startsWith(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/`) ||
-        details.url.startsWith('file://');
+        isAllowedAppNavigationUrl(details.url) || details.url.startsWith('file://');
       if (!isAppOrigin) {
         callback({ responseHeaders: details.responseHeaders });
         return;
       }
-      callback({
-        responseHeaders: {
-          ...details.responseHeaders,
-          'Content-Security-Policy': [cspHeader]
+      const nextHeaders: Record<string, string[]> = { ...(details.responseHeaders || {}) };
+      for (const key of Object.keys(nextHeaders)) {
+        if (key.toLowerCase() === 'content-security-policy') {
+          delete nextHeaders[key];
         }
-      });
+      }
+      nextHeaders['Content-Security-Policy'] = [buildContentSecurityPolicy(activeBridgePort)];
+      callback({ responseHeaders: nextHeaders });
     });
   }
 }
@@ -1653,14 +2049,22 @@ function createMainWindow(): void {
   mainWindow.setMenuBarVisibility(false);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!targetUrl.startsWith(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/`)) {
+    if (!isAllowedAppNavigationUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+  mainWindow.webContents.on('will-redirect', (event, targetUrl) => {
+    if (!isAllowedAppNavigationUrl(targetUrl)) {
       event.preventDefault();
     }
   });
 
   const explicitRendererUrl = (process.env.RJ_META_RENDERER_URL || '').trim();
-  if (explicitRendererUrl && explicitRendererUrl.startsWith(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/`)) {
+  if (explicitRendererUrl && isAllowedAppNavigationUrl(explicitRendererUrl)) {
     mainWindow.loadURL(explicitRendererUrl);
   } else {
     mainWindow.loadURL(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/index.html`);
@@ -1699,9 +2103,6 @@ if (isElectronRuntime && app && typeof app.whenReady === 'function') {
       if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
         app.setAppUserModelId(APP_USER_MODEL_ID);
       }
-      registerAppProtocolAndCsp();
-      registerWindowControlHandlers();
-      registerIpcHandlers();
 
       try {
         if (app.isPackaged) {
@@ -1713,6 +2114,9 @@ if (isElectronRuntime && app && typeof app.whenReady === 'function') {
         console.error(`[RJ Auto Metadata bridge] Unexpected startup error: ${formatError(error)}`);
       }
 
+      registerAppProtocolAndCsp();
+      registerWindowControlHandlers();
+      registerIpcHandlers();
       createMainWindow();
 
       app.on('activate', () => {

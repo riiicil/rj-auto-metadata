@@ -154,8 +154,17 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
 
 test('HTML shell enforces offline CSP, 5-route activity bar with About in footer, monochrome version tag, and local fonts', () => {
   const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
-  assert.match(indexHtml, /default-src 'self' app:/);
-  assert.match(indexHtml, /font-src 'self' app:/);
+  const cspMatch = indexHtml.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
+  assert.ok(cspMatch, 'Expected Content-Security-Policy meta tag in index.html');
+  const cspContent = cspMatch[1];
+  assert.match(cspContent, /default-src 'self' app:\/\/rjam/);
+  assert.match(cspContent, /img-src 'self' app:\/\/rjam data: blob: http:\/\/127\.0\.0\.1:\*/);
+  assert.match(cspContent, /media-src 'self' app:\/\/rjam data: blob: http:\/\/127\.0\.0\.1:\*/);
+  assert.match(cspContent, /connect-src 'self' app:\/\/rjam http:\/\/127\.0\.0\.1:\* ws:\/\/127\.0\.0\.1:\*/);
+  assert.match(cspContent, /font-src 'self' app:\/\/rjam data:/);
+  assert.equal(cspContent.includes('localhost'), false, 'index.html CSP must not allow localhost');
+  assert.equal(/\bapp:(?!\/\/rjam)/.test(cspContent), false, 'index.html CSP must pin app://rjam instead of bare app:');
+  assert.equal(cspContent.includes('frame-ancestors'), false, 'index.html meta CSP must not declare frame-ancestors');
   assert.doesNotMatch(indexHtml, /https:\/\/fonts\.googleapis/i);
 
   assert.match(indexHtml, /id="navWorkspaceBtn"[^>]*data-route="workspace"/);

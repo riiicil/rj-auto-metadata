@@ -1,10 +1,12 @@
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const preloadPath = path.join(repoRoot, 'electron', 'src', 'preload.ts');
@@ -435,4 +437,259 @@ test('Sub-Phase 7.3: Electron main honors loopback RJ_BRIDGE_PORT / RJ_META_BRID
   const statusTrue = mainMod.buildExternalBridgeSafeStorageStatus(probeTrue.safeStorageOk, '');
   assert.equal(statusTrue.available, true);
   assert.equal(statusTrue.reason, 'external_bridge');
+});
+
+test('Sub-Phase 8.2: Electron IPC sender validation, path/protocol guards, CSP, atomic writes, port exhaustion, and Fuses', async () => {
+  const require = createRequire(import.meta.url);
+  const builtMainPath = path.join(repoRoot, 'electron', 'dist', 'main.js');
+  assert.ok(fs.existsSync(builtMainPath), 'Expected compiled electron/dist/main.js');
+  const mainMod = require(builtMainPath);
+
+  // 1. Source-level contracts for all IPC handlers, navigation guards, and Fuses config
+  const handleMatches = [...mainSrc.matchAll(/ipcMain\.handle\(\s*'([^']+)'\s*,\s*(?:async\s*)?\(([^)]*)\)\s*=>\s*\{/g)];
+  assert.equal(handleMatches.length, 15, `Expected 15 ipcMain.handle registrations, got ${handleMatches.length}`);
+  for (const match of handleMatches) {
+    const [, channel, params] = match;
+    const bodyHead = mainSrc.slice(match.index, match.index + 240);
+    assert.ok(
+      /\bevent\b/.test(params) && !/\b_event\b/.test(params),
+      `IPC handler "${channel}" must accept active event parameter`
+    );
+    assert.ok(
+      bodyHead.includes(`assertTrustedIpcSender(event, '${channel}')`),
+      `IPC handler "${channel}" must enforce assertTrustedIpcSender(event, '${channel}')`
+    );
+  }
+  assert.ok(mainSrc.includes("webContents.on('will-attach-webview'"));
+  assert.ok(mainSrc.includes("webContents.on('will-redirect'"));
+  assert.ok(mainSrc.includes('dynamicAllowedFiles.add(chosen)'));
+  assert.ok(mainSrc.includes('dynamicAllowedOpenFiles.add(chosen)'));
+  assert.equal(mainSrc.includes('dynamicAllowedRoots.add(path.dirname(chosen))'), false);
+  assert.match(mainSrc, /ipcMain\.handle\('read-text-file'[\s\S]*?Array\.from\(dynamicAllowedFiles\)/);
+  assert.match(mainSrc, /ipcMain\.handle\('shell:openExternal'[\s\S]*?try\s*\{[\s\S]*?shell\.openExternal/);
+
+  const fusesCfg = electronPkg.build?.electronFuses;
+  assert.deepEqual(fusesCfg, {
+    runAsNode: false,
+    enableCookieEncryption: true,
+    enableNodeOptionsEnvironmentVariable: false,
+    enableNodeCliInspectArguments: false,
+    enableEmbeddedAsarIntegrityValidation: true,
+    onlyLoadAppFromAsar: true,
+    grantFileProtocolExtraPrivileges: false
+  });
+  const buildPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'build.ps1'), 'utf-8');
+  assert.ok(buildPs1.includes('verify_electron_fuses.mjs'));
+
+  // 2. Trusted IPC sender validation
+  const expectedWc = { id: 1 };
+  const validTopFrame = { url: 'app://rjam/index.html' };
+  validTopFrame.top = validTopFrame;
+  assert.equal(
+    mainMod.isTrustedIpcSender({ sender: expectedWc, senderFrame: validTopFrame }, expectedWc),
+    true
+  );
+  assert.doesNotThrow(() =>
+    mainMod.assertTrustedIpcSender({ sender: expectedWc, senderFrame: validTopFrame }, 'test', expectedWc)
+  );
+  assert.equal(
+    mainMod.isTrustedIpcSender({ sender: { id: 2 }, senderFrame: validTopFrame }, expectedWc),
+    false
+  );
+  assert.equal(
+    mainMod.isTrustedIpcSender({ sender: expectedWc, senderFrame: null }, expectedWc),
+    false
+  );
+  const subFrame = { url: 'app://rjam/index.html', top: validTopFrame };
+  assert.equal(
+    mainMod.isTrustedIpcSender({ sender: expectedWc, senderFrame: subFrame }, expectedWc),
+    false
+  );
+  for (const badUrl of [
+    'app://evil/index.html',
+    'app://rjam.evil.com/index.html',
+    'https://example.com/',
+    'file:///C:/index.html',
+    ''
+  ]) {
+    const badFrame = { url: badUrl };
+    badFrame.top = badFrame;
+    assert.equal(
+      mainMod.isTrustedIpcSender({ sender: expectedWc, senderFrame: badFrame }, expectedWc),
+      false,
+      `Expected untrusted sender URL "${badUrl}" to be rejected`
+    );
+    assert.throws(() =>
+      mainMod.assertTrustedIpcSender({ sender: expectedWc, senderFrame: badFrame }, 'test', expectedWc)
+    );
+  }
+
+  // 3. Port-pinned CSP builder
+  const csp8770 = mainMod.buildContentSecurityPolicy(8770);
+  assert.ok(csp8770.includes("default-src 'self' app://rjam"));
+  assert.ok(csp8770.includes('http://127.0.0.1:8770'));
+  assert.ok(csp8770.includes('ws://127.0.0.1:8770'));
+  assert.ok(csp8770.includes("media-src 'self' app://rjam data: blob: http://127.0.0.1:8770"));
+  assert.ok(csp8770.includes("frame-ancestors 'none'"));
+  assert.equal(csp8770.includes('localhost'), false);
+  assert.equal(csp8770.includes('127.0.0.1:*'), false);
+  assert.equal(/\bapp:(?!\/\/rjam)/.test(csp8770), false);
+  assert.ok(mainMod.buildContentSecurityPolicy(0).includes('http://127.0.0.1:8765'));
+  assert.ok(mainMod.buildContentSecurityPolicy(70000).includes('http://127.0.0.1:8765'));
+
+  // 4. Exact-file text read, root/UNC rejection, app://rjam realpath + isFile, atomic write, and port exhaustion
+  const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'rjam_sec82_'));
+  const prevLogsDir = process.env.RJ_LOGS_DIR;
+  process.env.RJ_LOGS_DIR = path.join(tempBase, 'logs');
+  try {
+    const textDir = path.join(tempBase, 'text');
+    const nestedDir = path.join(textDir, 'nested');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    const pickedTxt = path.join(textDir, 'keys.txt');
+    const siblingTxt = path.join(textDir, 'other.txt');
+    const nestedTxt = path.join(nestedDir, 'sub.txt');
+    const pickedJson = path.join(textDir, 'keys.json');
+    const disallowedEnv = path.join(textDir, 'secret.env');
+    const oversizeTxt = path.join(textDir, 'big.txt');
+    fs.writeFileSync(pickedTxt, 'sk-test-1234567890', 'utf8');
+    fs.writeFileSync(siblingTxt, 'do-not-read', 'utf8');
+    fs.writeFileSync(nestedTxt, 'do-not-read-nested', 'utf8');
+    fs.writeFileSync(pickedJson, '{"keys":[]}', 'utf8');
+    fs.writeFileSync(disallowedEnv, 'SECRET=1', 'utf8');
+    fs.writeFileSync(oversizeTxt, 'A'.repeat(512 * 1024 + 10), 'utf8');
+
+    assert.equal(mainMod.readAllowedTextFileSync(pickedTxt, [pickedTxt, pickedJson]), 'sk-test-1234567890');
+    assert.equal(mainMod.readAllowedTextFileSync(pickedJson, [pickedTxt, pickedJson]), '{"keys":[]}');
+    assert.equal(mainMod.readAllowedTextFileSync(siblingTxt, [pickedTxt]), null);
+    assert.equal(mainMod.readAllowedTextFileSync(nestedTxt, [textDir]), null);
+    assert.equal(mainMod.readAllowedTextFileSync(disallowedEnv, [disallowedEnv]), null);
+    assert.equal(mainMod.readAllowedTextFileSync(oversizeTxt, [oversizeTxt]), null);
+    assert.equal(
+      mainMod.readAllowedTextFileSync('\\\\server\\share\\keys.txt', ['\\\\server\\share\\keys.txt']),
+      null
+    );
+
+    const safeInputDir = path.join(tempBase, 'input');
+    const safeOutputDir = path.join(tempBase, 'output');
+    const safeSourceDir = path.join(tempBase, 'batch');
+    fs.mkdirSync(safeInputDir, { recursive: true });
+    fs.mkdirSync(safeOutputDir, { recursive: true });
+    fs.mkdirSync(safeSourceDir, { recursive: true });
+    const safeSourceFile = path.join(safeSourceDir, 'sample.jpg');
+    fs.writeFileSync(safeSourceFile, 'stub', 'utf8');
+
+    const extractedRoots = mainMod.extractAllowedJobRoots(
+      [
+        {
+          input_dir: 'C:\\',
+          output_dir: '\\\\fileserver\\share\\out',
+          source_paths: ['C:\\root_photo.jpg', safeSourceFile]
+        }
+      ],
+      {
+        settings: {
+          input_dir: safeInputDir,
+          output_dir: 'C:/'
+        }
+      }
+    );
+    assert.deepEqual(extractedRoots.sort(), [path.resolve(safeInputDir), path.resolve(safeSourceDir)].sort());
+    assert.equal(mainMod.isAllowedOpenPath(safeSourceFile, extractedRoots), true);
+    assert.equal(mainMod.isAllowedOpenPath('C:\\Windows\\win.ini', ['C:\\']), false);
+    assert.equal(mainMod.isAllowedOpenPath('C:\\Windows\\win.ini', ['C:']), false);
+    assert.equal(mainMod.isAllowedOpenPath('C:\\Windows\\win.ini', ['C:/']), false);
+    assert.equal(
+      mainMod.isAllowedOpenPath('\\\\server\\share\\file.jpg', ['\\\\server\\share']),
+      false
+    );
+    assert.equal(
+      mainMod.isAllowedOpenPath('//server/share/file.jpg', ['//server/share']),
+      false
+    );
+    assert.equal(
+      mainMod.isAllowedOpenPath('\\\\?\\C:\\Windows\\win.ini', ['\\\\?\\C:\\Windows']),
+      false
+    );
+
+    // app://rjam protocol handler: realpath + isFile + junction escape defense
+    const fakeFrontend = path.join(tempBase, 'frontend');
+    const stylesDir = path.join(fakeFrontend, 'styles');
+    const outsideDir = path.join(tempBase, 'outside');
+    fs.mkdirSync(stylesDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeFrontend, 'index.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(path.join(stylesDir, 'tokens.css'), ':root{}', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret', 'utf8');
+    fs.symlinkSync(outsideDir, path.join(fakeFrontend, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+
+    assert.equal(
+      mainMod.resolveAppProtocolPath('app://rjam/', fakeFrontend),
+      fs.realpathSync(path.join(fakeFrontend, 'index.html'))
+    );
+    assert.equal(
+      mainMod.resolveAppProtocolPath('app://rjam/styles/tokens.css', fakeFrontend),
+      fs.realpathSync(path.join(stylesDir, 'tokens.css'))
+    );
+    assert.equal(mainMod.resolveAppProtocolPath('app://rjam/styles', fakeFrontend), null);
+    assert.equal(mainMod.resolveAppProtocolPath('app://rjam/../outside/secret.txt', fakeFrontend), null);
+    assert.equal(mainMod.resolveAppProtocolPath('app://rjam/%2e%2e/outside/secret.txt', fakeFrontend), null);
+    assert.equal(mainMod.resolveAppProtocolPath('app://evil/index.html', fakeFrontend), null);
+    assert.equal(mainMod.resolveAppProtocolPath('app://rjam/escape/secret.txt', fakeFrontend), null);
+
+    // Atomic file write leaves zero temporary files behind
+    const atomicTarget = path.join(tempBase, 'safe_storage.bin');
+    mainMod.writeFileAtomicallySync(atomicTarget, 'sealed-v1', 0o600);
+    mainMod.writeFileAtomicallySync(atomicTarget, 'sealed-v2', 0o600);
+    assert.equal(fs.readFileSync(atomicTarget, 'utf8'), 'sealed-v2');
+    const tmpLeftovers = fs.readdirSync(tempBase).filter((name) => name.includes('.tmp.'));
+    assert.deepEqual(tmpLeftovers, []);
+
+    // Port exhaustion throws instead of returning an occupied port
+    const busyServer = net.createServer();
+    await new Promise((resolve) => busyServer.listen(0, '127.0.0.1', resolve));
+    const occupiedPort = busyServer.address().port;
+    try {
+      await assert.rejects(
+        () => mainMod.pickAvailableBridgePort(occupiedPort, 0),
+        /No available loopback bridge port found/
+      );
+    } finally {
+      await new Promise((resolve) => busyServer.close(resolve));
+    }
+
+    // Fuse wire verification helper accepts hardened wire and rejects default unhardened wire
+    const fuseScriptUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'verify_electron_fuses.mjs')).href;
+    const { FUSE_SENTINEL, verifyElectronBinaryFuses } = await import(fuseScriptUrl);
+    const fakeAppDir = path.join(tempBase, 'app-dist');
+    fs.mkdirSync(path.join(fakeAppDir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(fakeAppDir, 'resources', 'app.asar'), 'asar-stub', 'utf8');
+
+    const hardenedExe = path.join(fakeAppDir, 'Hardened.exe');
+    const hardenedWire = Buffer.concat([
+      Buffer.from('MZ...', 'ascii'),
+      Buffer.from(FUSE_SENTINEL, 'ascii'),
+      Buffer.from([1, 9, 48, 49, 48, 48, 49, 49, 48, 48, 49])
+    ]);
+    fs.writeFileSync(hardenedExe, hardenedWire);
+    assert.equal(verifyElectronBinaryFuses(hardenedExe).ok, true);
+
+    const unhardenedExe = path.join(fakeAppDir, 'Unhardened.exe');
+    const defaultWire = Buffer.concat([
+      Buffer.from('MZ...', 'ascii'),
+      Buffer.from(FUSE_SENTINEL, 'ascii'),
+      Buffer.from([1, 9, 49, 48, 49, 49, 48, 48, 48, 49, 49])
+    ]);
+    fs.writeFileSync(unhardenedExe, defaultWire);
+    const badReport = verifyElectronBinaryFuses(unhardenedExe);
+    assert.equal(badReport.ok, false);
+    assert.ok(badReport.errors.some((msg) => msg.includes('RunAsNode')));
+    assert.ok(badReport.errors.some((msg) => msg.includes('OnlyLoadAppFromAsar')));
+  } finally {
+    if (prevLogsDir === undefined) {
+      delete process.env.RJ_LOGS_DIR;
+    } else {
+      process.env.RJ_LOGS_DIR = prevLogsDir;
+    }
+    fs.rmSync(tempBase, { recursive: true, force: true });
+  }
 });
