@@ -1,6 +1,6 @@
 {
   "name": "@rj-auto-metadata/electron",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Hardened Electron desktop shell for RJ Auto Metadata.",
   "author": "Riiicil",
   "license": "MIT",

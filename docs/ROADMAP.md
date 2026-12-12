@@ -1,6 +1,6 @@
 # Project Roadmap — RJ Auto Metadata v4
 
-This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** and post-release maintenance waves across Phases 0-7+, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
+This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLite Rebuild** and post-release maintenance waves across Phases 0-8+, following the mandatory `1 Sub-Phase = 1 Commit` discipline with inline documentation updates.
 
 ---
 
@@ -16,6 +16,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 | **Phase 5** | `task/electron-vanilla-ui` | Hardened Electron shell, PyInstaller/electron-builder pipeline (`5.5`), Addendum 4 (`5.6`-`5.10`), Addendum 5 (`5.11`-`5.16`), Addendum 6 (`5.17`-`5.22`), Addendum 7 (`5.23`-`5.27`), Addendum 8 (`5.28`-`5.32`), Addendum 9 (`5.33`-`5.35`), Addendum 10 (`5.36`-`5.39`), and Addendum 11 (`5.40`-`5.42`) | `[COMPLETE]` |
 | **Phase 6** | `task/packaging-release` | Pre-release hardening, cleanup & `v4.0.0` release readiness (`6.1`-`6.10`) | `[COMPLETE]` |
 | **Phase 7** | `task/hotfix-stability-data-safety` | `v4.0.1` immediate hotfix patch: crash recovery, data safety & confirmed user bugs (`7.1`-`7.6`) | `[COMPLETE]` |
+| **Phase 8** | `task/security-electron-hardening` | `v4.0.2` security, Electron lifecycle & active-job locking patch (`8.1`-`8.5`) | `[COMPLETE]` |
 
 ---
 
@@ -385,7 +386,7 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 
 ---
 
-### Phase 8: v4.0.2 Security, Electron Lifecycle & Active-Job Locking Patch (`task/security-electron-hardening`) `[IN_PROGRESS]`
+### Phase 8: v4.0.2 Security, Electron Lifecycle & Active-Job Locking Patch (`task/security-electron-hardening`) `[COMPLETE]`
 
 #### Sub-Phase 8.1 — `fix(security): harden SSRF redirects, IDNA, IP pinning, and redaction` `[COMPLETE]`
 - [x] Harden `_send_with_safe_redirects()` (`backend/app/core/ai_client.py`) to propagate `initial_is_local = is_allowed_local_llm_url(url)` (`hop_allow_local`) into `validate_ai_base_url_async()` and `assert_safe_redirect_async()` on every hop so remote servers cannot redirect into local LLM ports (`11434`/`1234`), and wrap transport `SSRFBlockedError` into `AiClientError(code="SSRF_BLOCKED")`.
@@ -407,5 +408,6 @@ This document tracks the **v4 Electron + Zero-Build Vanilla ESM + FastAPI + SQLi
 #### Sub-Phase 8.4 — `fix(ui): add API timeouts, WS watchdog, and active-job locks` `[COMPLETE]`
 - [x] Add `ApiBridge` `AbortController` timeouts + `401` token cache invalidation, `#bridgeOfflineBanner` on `BRIDGE_UNREACHABLE`/WS failures, `ws_client.js` pong deadline watchdog + reconnect full resync, `key_reset`/decrypt-failure `#wsApiKeysInput` handling, active-job locking across Workspace/Settings/Results + `409` guards on `PUT /api/settings`, `POST /api/system/tools/{tool}/download`, and Reset lock coordination, passing `.\scripts\check.ps1` (`[CHECK_OK]`: `89` frontend `node --test`, `216` backend `pytest`) and `node scripts/cdp_smoke.mjs --mode dev` (`[CDP_SMOKE_OK]`, `0` errors) + inline docs updated & committed.
 
-#### Sub-Phase 8.5 — `chore(release): prepare v4.0.2 security patch docs and build` `[PLANNED]`
-- [ ] Bump `4.0.2`, sync manifests & `backend/uv.lock`, update `CHANGELOG.md` `[4.0.2]` and governance docs, pass `.\scripts\check.ps1`, `.\scripts\build.ps1 -Clean`, and packaged `cdp_smoke.mjs --mode dist`, then pause at Owner Checkpoint.
+#### Sub-Phase 8.5 — `chore(release): prepare v4.0.2 security patch docs and build` `[COMPLETE]`
+- [x] Bump canonical root `package.json` to `4.0.2`, synchronize `electron/package.json` (`4.0.2`) and `backend/pyproject.toml` (`4.0.2`) via `scripts/sync_version.py`, refresh `backend/uv.lock` (`4.0.2`) and `.venv` (`--extra dev --extra build --frozen`), update `README.md`, author `CHANGELOG.md` `[4.0.2]`, update release contract assertions in `tests/frontend/ui_contracts_and_lint.test.mjs`, and verify Sub-Phase `8.4` (`89f079d`, `0` findings).
+- [x] Pass full `.\scripts\check.ps1` (`[VERSION_OK] 4.0.2`, Electron `tsc` + build, `89` frontend `node --test`, `216` backend `pytest`, Ruff & git hygiene clean), `.\scripts\build.ps1 -Clean` (`dist/setup.exe` `141.42 MB`, `dist/RJ Auto Metadata-Portable-4.0.2-x64.exe` `129.36 MB`, `[FUSES_OK]`, `dist/win-unpacked/resources/{LICENSE,THIRD_PARTY_LICENSES.md}`, `releases/v4.0.2.zip` `141.45 MB` with `7` verified entries), and `node scripts/cdp_smoke.mjs --mode dist` (`[CDP_SMOKE_OK] mode=dist version=4.0.2 bridge=http://127.0.0.1:8765 routes=5 errors=0`); pause cleanly at the `v4.0.2` Owner Checkpoint before `dev`/`main` merge, tagging, or GitHub push.

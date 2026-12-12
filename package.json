@@ -1,6 +1,6 @@
 {
   "name": "rj-auto-metadata",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "private": true,
   "description": "Local-first AI-powered microstock metadata generator, ExifTool embedder, and multi-platform CSV exporter.",
   "packageManager": "pnpm@11.5.2",
