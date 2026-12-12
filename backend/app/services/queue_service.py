@@ -25,6 +25,7 @@ from app.core.ai_prompt import sync_custom_bounds_override
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_system_log
 from app.core.provider_presets import resolve_provider_base_url
+from app.core.runtime_locks import LIFECYCLE_LOCK
 from app.core.security import (
     is_encrypted_secret_token,
     mask_settings_secrets,
@@ -584,39 +585,47 @@ class QueueService:
         settings_override: dict[str, Any] | None = None,
     ) -> asyncio.Task[Job]:
         """Schedule ``run_job(job_id)`` on the active event loop under the single-job lock."""
-        with self._state_lock:
-            if self._active_runtime is not None:
-                task = self._active_runtime.runner_task
-                if task is not None and not task.done():
+        with LIFECYCLE_LOCK:
+            with self._state_lock:
+                if self._active_runtime is not None:
+                    task = self._active_runtime.runner_task
+                    if task is None or not task.done():
+                        raise JobConflictError(
+                            f"Another batch job (#{self._active_runtime.job_id}) is already running.",
+                            code="JOB_ALREADY_RUNNING",
+                        )
+
+            with Session(get_engine()) as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    raise JobNotFoundError(job_id)
+                if job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
                     raise JobConflictError(
-                        f"Another batch job (#{self._active_runtime.job_id}) is already running.",
+                        f"Job #{job_id} is already {job.status}.",
                         code="JOB_ALREADY_RUNNING",
                     )
-
-        with Session(get_engine()) as session:
-            job = session.get(Job, job_id)
-            if job is None:
-                raise JobNotFoundError(job_id)
-            if job.status in (JobStatus.RUNNING, JobStatus.STOPPING):
-                raise JobConflictError(
-                    f"Job #{job_id} is already {job.status}.",
-                    code="JOB_ALREADY_RUNNING",
+                runtime = _ActiveJobRuntime(
+                    job_id=job_id,
+                    job_uid=job.job_uid,
+                    label=job.label,
+                    settings_override=dict(settings_override) if settings_override else None,
                 )
-            runtime = _ActiveJobRuntime(
-                job_id=job_id,
-                job_uid=job.job_uid,
-                label=job.label,
-                settings_override=dict(settings_override) if settings_override else None,
-            )
 
-        with self._state_lock:
-            self._active_runtime = runtime
-            task = asyncio.create_task(self.run_job(job_id, _runtime=runtime))
-            runtime.runner_task = task
-            task.add_done_callback(
-                lambda finished_task, rt=runtime: self._on_runner_task_done(finished_task, rt)
-            )
-            return task
+            with self._state_lock:
+                if self._active_runtime is not None:
+                    task = self._active_runtime.runner_task
+                    if task is None or not task.done():
+                        raise JobConflictError(
+                            f"Another batch job (#{self._active_runtime.job_id}) is already running.",
+                            code="JOB_ALREADY_RUNNING",
+                        )
+                self._active_runtime = runtime
+                task = asyncio.create_task(self.run_job(job_id, _runtime=runtime))
+                runtime.runner_task = task
+                task.add_done_callback(
+                    lambda finished_task, rt=runtime: self._on_runner_task_done(finished_task, rt)
+                )
+                return task
 
     @staticmethod
     async def _cancel_and_drain_workers(worker_tasks: list[asyncio.Task[Any]]) -> None:

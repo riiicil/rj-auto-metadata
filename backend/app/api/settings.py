@@ -23,6 +23,7 @@ from app.core.provider_presets import (
     get_provider_preset,
     normalize_legacy_provider,
 )
+from app.core.runtime_locks import LIFECYCLE_LOCK
 from app.core.security import (
     SECRET_FIELD_KEYS,
     MaskedSecretInputError,
@@ -309,6 +310,27 @@ def reveal_provider_keys_endpoint(
     )
 
 
+def _assert_no_active_job_for_settings(db: Session, *, action: str) -> None:
+    from app.services.queue_service import get_queue_service
+
+    queue = get_queue_service()
+    if queue.active_job_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot {action} while a batch job is active.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+        )
+    running_job = db.exec(
+        select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
+    ).first()
+    if running_job is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot {action} while a batch job is running or stopping.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+        )
+
+
 @router.put("", response_model=SettingsSaveResponse)
 def update_settings_endpoint(
     payload: Annotated[dict[str, Any], Body(...)],
@@ -333,13 +355,15 @@ def update_settings_endpoint(
         if k in _VALID_SETTING_KEYS and k not in DEAD_LEGACY_SETTING_KEYS
     }
 
-    current_decrypted = load_merged_settings(db, decrypt=True)
-    saved_keys, masked = _persist_validated_settings(
-        db,
-        filtered_updates,
-        current_decrypted=current_decrypted,
-        dropped_keys=dropped_keys,
-    )
+    with LIFECYCLE_LOCK:
+        _assert_no_active_job_for_settings(db, action="update settings")
+        current_decrypted = load_merged_settings(db, decrypt=True)
+        saved_keys, masked = _persist_validated_settings(
+            db,
+            filtered_updates,
+            current_decrypted=current_decrypted,
+            dropped_keys=dropped_keys,
+        )
     return SettingsSaveResponse(
         status="ok",
         saved_keys=saved_keys,
@@ -351,32 +375,16 @@ def update_settings_endpoint(
 @router.post("/reset", response_model=SettingsResetResponse)
 def reset_settings_endpoint(db: Annotated[Session, Depends(get_session)]) -> SettingsResetResponse:
     """Reset all persisted app_settings rows back to DEFAULT_SETTINGS."""
-    from app.services.queue_service import get_queue_service
+    with LIFECYCLE_LOCK:
+        _assert_no_active_job_for_settings(db, action="reset settings")
 
-    queue = get_queue_service()
-    if queue.active_job_id is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot reset settings while a batch job is active.",
-            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+        for record in db.exec(select(AppSetting)).all():
+            db.delete(record)
+        db.commit()
+        reset_safe_storage_runtime_state()
+        emit_system_log("Application settings reset to defaults.", level="INFO")
+        merged = load_merged_settings(db, decrypt=True)
+        return SettingsResetResponse(
+            status="ok",
+            settings=_serialize_masked_settings(merged),
         )
-    running_job = db.exec(
-        select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
-    ).first()
-    if running_job is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot reset settings while a batch job is running or stopping.",
-            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
-        )
-
-    for record in db.exec(select(AppSetting)).all():
-        db.delete(record)
-    db.commit()
-    reset_safe_storage_runtime_state()
-    emit_system_log("Application settings reset to defaults.", level="INFO")
-    merged = load_merged_settings(db, decrypt=True)
-    return SettingsResetResponse(
-        status="ok",
-        settings=_serialize_masked_settings(merged),
-    )

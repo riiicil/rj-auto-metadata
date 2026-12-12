@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -24,9 +24,10 @@ from app.core.errors import AiClientError
 from app.core.logger import emit_raw_debug_log
 from app.core.provider_presets import resolve_provider_base_url
 from app.core.security import (
-    LOCAL_LLM_ALLOWED_PORTS,
+    SafePinnedAsyncHTTPTransport,
+    SSRFBlockedError,
     assert_safe_redirect_async,
-    is_blocked_hostname,
+    is_allowed_local_llm_url,
     is_encrypted_secret_token,
     mask_secret_value,
     validate_ai_base_url,
@@ -280,24 +281,6 @@ class ApiKeyRotator:
         now = self._clock()
         with self._lock:
             return self._cooldowns.get(key, 0.0) > now
-
-
-def is_allowed_local_llm_url(base_url: str) -> bool:
-    """Return True if ``base_url`` targets an explicit local LLM loopback port (11434/1234)."""
-    parsed = urlparse((base_url or "").strip())
-    hostname = (parsed.hostname or "").lower().strip()
-    if hostname.startswith("[") and hostname.endswith("]"):
-        hostname = hostname[1:-1]
-    try:
-        port = parsed.port
-    except ValueError:
-        return False
-    return (
-        parsed.scheme in ("http", "https")
-        and is_blocked_hostname(hostname)
-        and hostname in ("localhost", "127.0.0.1", "::1")
-        and port in LOCAL_LLM_ALLOWED_PORTS
-    )
 
 
 def resolve_chat_endpoint(base_url: str, *, resolve_dns: bool = False) -> str:
@@ -916,21 +899,35 @@ async def _send_with_safe_redirects(
     current_method = method.upper()
     current_body = json_body
     active_headers = dict(headers)
+    initial_is_local = is_allowed_local_llm_url(url)
 
     for _ in range(_MAX_REDIRECTS + 1):
+        hop_allow_local = initial_is_local and is_allowed_local_llm_url(current_url)
         try:
-            await validate_ai_base_url_async(current_url, resolve_dns=resolve_dns)
+            await validate_ai_base_url_async(
+                current_url,
+                allow_local_llm=hop_allow_local,
+                resolve_dns=resolve_dns,
+            )
         except ValueError as exc:
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
-        resp = await client.request(
-            current_method,
-            current_url,
-            headers=active_headers,
-            json=current_body if current_method != "GET" else None,
-        )
         try:
-            next_url = await assert_safe_redirect_async(resp, resolve_dns=resolve_dns)
+            resp = await client.request(
+                current_method,
+                current_url,
+                headers=active_headers,
+                json=current_body if current_method != "GET" else None,
+            )
+        except SSRFBlockedError as exc:
+            raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
+
+        try:
+            next_url = await assert_safe_redirect_async(
+                resp,
+                allow_local_llm=hop_allow_local,
+                resolve_dns=resolve_dns,
+            )
         except ValueError as exc:
             raise AiClientError(str(exc), code="SSRF_BLOCKED") from exc
 
@@ -951,6 +948,7 @@ def _build_async_client(
     *,
     timeout: float | httpx.Timeout,
     transport: httpx.AsyncBaseTransport | None = None,
+    allow_local_llm: bool = False,
 ) -> httpx.AsyncClient:
     eff_timeout = (
         httpx.Timeout(float(timeout), connect=min(15.0, float(timeout)))
@@ -965,7 +963,11 @@ def _build_async_client(
         transport=(
             transport
             if transport is not None
-            else httpx.AsyncHTTPTransport(retries=0, limits=limits)
+            else SafePinnedAsyncHTTPTransport(
+                allow_local_llm=allow_local_llm,
+                retries=0,
+                limits=limits,
+            )
         ),
     )
 
@@ -981,14 +983,11 @@ async def fetch_provider_models(
 ) -> dict[str, Any]:
     """Fetch and filter models from an OpenAI-compatible or Gemini ``/models`` endpoint."""
     resolved_base = resolve_provider_base_url(provider, base_url)
-    use_dns = transport is None
-    if use_dns:
-        endpoint = await asyncio.to_thread(resolve_models_endpoint, resolved_base, resolve_dns=True)
-    else:
-        endpoint = resolve_models_endpoint(resolved_base, resolve_dns=False)
+    is_local = is_allowed_local_llm_url(resolved_base)
+    endpoint = resolve_models_endpoint(resolved_base, resolve_dns=False)
 
     keys = parse_api_keys(api_keys)
-    if not keys and not is_allowed_local_llm_url(resolved_base):
+    if not keys and not is_local:
         raise AiClientError(
             "API key is required to fetch models for remote providers.",
             code="API_KEY_MISSING",
@@ -999,7 +998,11 @@ async def fetch_provider_models(
     last_dead_error: AiClientError | None = None
 
     try:
-        async with _build_async_client(timeout=timeout, transport=transport) as client:
+        async with _build_async_client(
+            timeout=timeout,
+            transport=transport,
+            allow_local_llm=is_local,
+        ) as client:
             for candidate_key in candidate_keys:
                 headers = build_provider_headers(
                     provider_name=provider,
@@ -1011,7 +1014,7 @@ async def fetch_provider_models(
                     "GET",
                     endpoint,
                     headers=headers,
-                    resolve_dns=use_dns,
+                    resolve_dns=False,
                 )
                 if resp.status_code in _DEAD_KEY_STATUS_CODES and len(candidate_keys) > 1:
                     err_code = "PAYMENT_REQUIRED" if resp.status_code == 402 else "API_KEY_INVALID"
@@ -1131,13 +1134,8 @@ async def verify_provider_api_keys(
 ) -> list[dict[str, Any]]:
     """Verify one or more API keys concurrently via lightweight ``/models`` probe (or minimal chat fallback)."""
     resolved_base = resolve_provider_base_url(provider, base_url)
-    use_dns = transport is None
-    if use_dns:
-        models_url = await asyncio.to_thread(resolve_models_endpoint, resolved_base, resolve_dns=True)
-        chat_url = await asyncio.to_thread(resolve_chat_endpoint, resolved_base, resolve_dns=True)
-    else:
-        models_url = resolve_models_endpoint(resolved_base, resolve_dns=False)
-        chat_url = resolve_chat_endpoint(resolved_base, resolve_dns=False)
+    models_url = resolve_models_endpoint(resolved_base, resolve_dns=False)
+    chat_url = resolve_chat_endpoint(resolved_base, resolve_dns=False)
 
     keys = parse_api_keys(api_keys)
     is_local = is_allowed_local_llm_url(resolved_base)
@@ -1152,7 +1150,11 @@ async def verify_provider_api_keys(
     sem = asyncio.Semaphore(max(1, max_concurrency))
     clean_model = (model or "").strip()
 
-    async with _build_async_client(timeout=timeout, transport=transport) as client:
+    async with _build_async_client(
+        timeout=timeout,
+        transport=transport,
+        allow_local_llm=is_local,
+    ) as client:
 
         async def _probe_one(idx: int, raw_key: str, masked: str) -> dict[str, Any]:
             async with sem:
@@ -1167,7 +1169,7 @@ async def verify_provider_api_keys(
                         "GET",
                         models_url,
                         headers=headers,
-                        resolve_dns=use_dns,
+                        resolve_dns=False,
                     )
                     if resp.status_code in (404, 405) and clean_model:
                         probe_payload: dict[str, Any] = {
@@ -1185,7 +1187,7 @@ async def verify_provider_api_keys(
                             chat_url,
                             headers=headers,
                             json_body=probe_payload,
-                            resolve_dns=use_dns,
+                            resolve_dns=False,
                         )
                         if resp.status_code == 400:
                             adaptations: list[str] = []
@@ -1196,7 +1198,7 @@ async def verify_provider_api_keys(
                                     chat_url,
                                     headers=headers,
                                     json_body=probe_payload,
-                                    resolve_dns=use_dns,
+                                    resolve_dns=False,
                                 )
                 except AiClientError as exc:
                     return {
@@ -1280,6 +1282,7 @@ class AsyncAiClient:
             self._pooled_client = _build_async_client(
                 timeout=self.timeout,
                 transport=self.transport,
+                allow_local_llm=is_allowed_local_llm_url(self.base_url),
             )
             self._pooled_loop = loop
         return self
@@ -1325,13 +1328,7 @@ class AsyncAiClient:
                 code="MODEL_SELECTION_REQUIRED",
             )
 
-        use_dns = self.transport is None
-        if use_dns:
-            endpoint_url = await asyncio.to_thread(
-                resolve_chat_endpoint, self.base_url, resolve_dns=True
-            )
-        else:
-            endpoint_url = resolve_chat_endpoint(self.base_url, resolve_dns=False)
+        endpoint_url = resolve_chat_endpoint(self.base_url, resolve_dns=False)
         is_local = is_allowed_local_llm_url(self.base_url)
 
         if not self.rotator.keys and not is_local:
@@ -1399,7 +1396,11 @@ class AsyncAiClient:
         client_cm = (
             contextlib.nullcontext(reused_client)
             if reused_client is not None
-            else _build_async_client(timeout=self.timeout, transport=self.transport)
+            else _build_async_client(
+                timeout=self.timeout,
+                transport=self.transport,
+                allow_local_llm=is_local,
+            )
         )
         async with client_cm as client:
             while attempt <= self.max_retries:
@@ -1419,7 +1420,7 @@ class AsyncAiClient:
                         endpoint_url,
                         headers=headers,
                         json_body=mutable_payload,
-                        resolve_dns=use_dns,
+                        resolve_dns=False,
                     )
                 except AiClientError:
                     raise

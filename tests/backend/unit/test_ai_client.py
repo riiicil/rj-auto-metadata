@@ -1147,3 +1147,266 @@ def test_subphase68_catalog_filtering_limits_and_reasoning_effort() -> None:
         "qwen/qwen3.8-vl-72b",
     ):
         assert get_model_request_profile(should_be_low)["reasoning_effort"] == "low", should_be_low
+
+
+@pytest.mark.asyncio
+async def test_subphase81_redirect_local_llm_pivot_blocked_and_local_redirects_allowed() -> None:
+    # 1. Remote endpoint redirecting to localhost/127.0.0.1 local LLM ports (11434/1234) must be blocked
+    for local_target in (
+        "https://127.0.0.1:11434/v1/chat/completions",
+        "https://localhost:1234/v1/chat/completions",
+        "http://127.0.0.1:11434/v1/chat/completions",
+    ):
+        scheme = "http" if local_target.startswith("http://") else "https"
+        pivot_client = AsyncAiClient(
+            provider="Custom",
+            base_url=f"{scheme}://evil.example.com/v1",
+            model="vision-1",
+            api_keys=["sk-test"],
+            transport=httpx.MockTransport(
+                lambda req, tgt=local_target: httpx.Response(
+                    307, headers={"Location": tgt}, request=req
+                )
+            ),
+        )
+        with pytest.raises(AiClientError) as exc_pivot:
+            await pivot_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+        assert exc_pivot.value.code == "SSRF_BLOCKED"
+
+    # Remote /models redirect pivot to local LLM is also blocked
+    with pytest.raises(AiClientError) as exc_models_pivot:
+        await fetch_provider_models(
+            provider="Custom",
+            base_url="https://evil.example.com/v1",
+            api_keys=["sk-test"],
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    302,
+                    headers={"Location": "https://127.0.0.1:11434/v1/models"},
+                    request=req,
+                )
+            ),
+        )
+    assert exc_models_pivot.value.code == "SSRF_BLOCKED"
+
+    # 2. Explicit local LLM URL redirecting to another local LLM path stays allowed
+    local_ok_client = AsyncAiClient(
+        provider="Custom",
+        base_url="http://127.0.0.1:11434/v1",
+        model="local-llava",
+        api_keys=[],
+        transport=httpx.MockTransport(
+            lambda req: (
+                httpx.Response(
+                    307,
+                    headers={"Location": "http://127.0.0.1:11434/api/chat"},
+                    request=req,
+                )
+                if str(req.url) == "http://127.0.0.1:11434/v1/chat/completions"
+                else httpx.Response(200, json=_chat_ok_response('{"title":"local"}'), request=req)
+            )
+        ),
+    )
+    local_res = await local_ok_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert local_res["raw_content"] == '{"title":"local"}'
+
+    # 3. Explicit local LLM URL redirecting to non-LLM loopback port (e.g. bridge 8765) is blocked
+    local_bad_port_client = AsyncAiClient(
+        provider="Custom",
+        base_url="http://127.0.0.1:11434/v1",
+        model="local-llava",
+        api_keys=[],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                302,
+                headers={"Location": "http://127.0.0.1:8765/api/settings"},
+                request=req,
+            )
+        ),
+    )
+    with pytest.raises(AiClientError) as exc_bad_port:
+        await local_bad_port_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc_bad_port.value.code == "SSRF_BLOCKED"
+
+    # 4. Local LLM -> remote -> local loopback bounce-back is blocked once remote hop is entered
+    def bounce_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "127.0.0.1":
+            return httpx.Response(
+                307,
+                headers={"Location": "https://remote.example.com/v1/chat/completions"},
+                request=req,
+            )
+        return httpx.Response(
+            307,
+            headers={"Location": "https://127.0.0.1:11434/v1/chat/completions"},
+            request=req,
+        )
+
+    bounce_client = AsyncAiClient(
+        provider="Custom",
+        base_url="http://127.0.0.1:11434/v1",
+        model="local-llava",
+        api_keys=[],
+        transport=httpx.MockTransport(bounce_handler),
+    )
+    with pytest.raises(AiClientError) as exc_bounce:
+        await bounce_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc_bounce.value.code == "SSRF_BLOCKED"
+
+
+@pytest.mark.asyncio
+async def test_subphase81_pinned_transport_prevents_dns_rebinding_and_preserves_sni_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    import httpcore
+
+    from app.core.security import (
+        PinnedSafeAsyncNetworkBackend,
+        SafePinnedAsyncHTTPTransport,
+        SSRFBlockedError,
+    )
+
+    body_bytes = json.dumps(_chat_ok_response('{"title":"pinned"}')).encode("utf-8")
+    raw_http_response = (
+        f"HTTP/1.1 200 OK\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {len(body_bytes)}\r\n"
+        f"\r\n"
+    ).encode("ascii") + body_bytes
+
+    class StubAsyncStream(httpcore.AsyncNetworkStream):
+        def __init__(self, response_bytes: bytes) -> None:
+            self._buf = bytearray(response_bytes)
+            self.written_bytes: list[bytes] = []
+            self.sni_hostnames: list[str | None] = []
+
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            if not self._buf:
+                return b""
+            chunk = bytes(self._buf[:max_bytes])
+            del self._buf[:max_bytes]
+            return chunk
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            self.written_bytes.append(bytes(buffer))
+
+        async def aclose(self) -> None:
+            return None
+
+        async def start_tls(
+            self,
+            ssl_context: Any,
+            server_hostname: str | None = None,
+            timeout: float | None = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.sni_hostnames.append(server_hostname)
+            return self
+
+        def get_extra_info(self, info: str) -> Any:
+            return None
+
+    class StubNetworkBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self, response_bytes: bytes) -> None:
+            self._response_bytes = response_bytes
+            self.connect_calls: list[tuple[str, int]] = []
+            self.streams: list[StubAsyncStream] = []
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.connect_calls.append((host, port))
+            stream = StubAsyncStream(self._response_bytes)
+            self.streams.append(stream)
+            return stream
+
+        async def connect_unix_socket(
+            self,
+            path: str,
+            timeout: float | None = None,
+            socket_options: Any = None,
+        ) -> httpcore.AsyncNetworkStream:
+            raise AssertionError("unix socket should never be opened")
+
+        async def sleep(self, seconds: float) -> None:
+            return None
+
+    dns_calls: list[tuple[str, int]] = []
+
+    def ttl0_rebinding_getaddrinfo(host: str, port: int, type: int = 0):
+        dns_calls.append((host, port))
+        if len(dns_calls) == 1:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", ttl0_rebinding_getaddrinfo)
+
+    stub_backend = StubNetworkBackend(raw_http_response)
+    pinned_transport = SafePinnedAsyncHTTPTransport(
+        allow_local_llm=False,
+        network_backend=stub_backend,
+    )
+    pinned_client = AsyncAiClient(
+        provider="Custom",
+        base_url="https://rebind.example.com/v1",
+        model="vision-1",
+        api_keys=["sk-pinned-key"],
+        transport=pinned_transport,
+    )
+    res = await pinned_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert res["raw_content"] == '{"title":"pinned"}'
+    assert len(dns_calls) == 1
+    assert stub_backend.connect_calls == [("93.184.216.34", 443)]
+    assert stub_backend.streams[0].sni_hostnames == ["rebind.example.com"]
+    assert b"host: rebind.example.com\r\n" in b"".join(stub_backend.streams[0].written_bytes).lower()
+
+    # Restricted DNS resolutions fail fast as SSRF_BLOCKED without opening any socket or retrying
+    for bad_ips in (
+        [("93.184.216.34", 443), ("169.254.169.254", 443)],
+        [("10.0.0.42", 443)],
+    ):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, type=0, ips=bad_ips: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip, port in ips
+            ],
+        )
+        blocked_transport = SafePinnedAsyncHTTPTransport(
+            allow_local_llm=False,
+            network_backend=stub_backend,
+        )
+        blocked_client = AsyncAiClient(
+            provider="Custom",
+            base_url="https://rebind.example.com/v1",
+            model="vision-1",
+            api_keys=["sk-pinned-key"],
+            max_retries=3,
+            transport=blocked_transport,
+        )
+        with pytest.raises(AiClientError) as exc_blocked:
+            await blocked_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+        assert exc_blocked.value.code == "SSRF_BLOCKED"
+
+    # Default transport (transport=None) also enforces SafePinnedAsyncHTTPTransport automatically
+    default_client = AsyncAiClient(
+        provider="Custom",
+        base_url="https://rebind.example.com/v1",
+        model="vision-1",
+        api_keys=["sk-pinned-key"],
+        max_retries=2,
+        transport=None,
+    )
+    with pytest.raises(AiClientError) as exc_default_blocked:
+        await default_client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert exc_default_blocked.value.code == "SSRF_BLOCKED"
+    assert len(stub_backend.connect_calls) == 1
+
+    with pytest.raises(SSRFBlockedError):
+        await PinnedSafeAsyncNetworkBackend(allow_local_llm=False).connect_unix_socket("/tmp/x.sock")

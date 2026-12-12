@@ -154,8 +154,17 @@ test('CSS layer contract, RJ Suite tokens, undefined variable audit, and zero ne
 
 test('HTML shell enforces offline CSP, 5-route activity bar with About in footer, monochrome version tag, and local fonts', () => {
   const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf-8');
-  assert.match(indexHtml, /default-src 'self' app:/);
-  assert.match(indexHtml, /font-src 'self' app:/);
+  const cspMatch = indexHtml.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
+  assert.ok(cspMatch, 'Expected Content-Security-Policy meta tag in index.html');
+  const cspContent = cspMatch[1];
+  assert.match(cspContent, /default-src 'self' app:\/\/rjam/);
+  assert.match(cspContent, /img-src 'self' app:\/\/rjam data: blob: http:\/\/127\.0\.0\.1:\*/);
+  assert.match(cspContent, /media-src 'self' app:\/\/rjam data: blob: http:\/\/127\.0\.0\.1:\*/);
+  assert.match(cspContent, /connect-src 'self' app:\/\/rjam http:\/\/127\.0\.0\.1:\* ws:\/\/127\.0\.0\.1:\*/);
+  assert.match(cspContent, /font-src 'self' app:\/\/rjam data:/);
+  assert.equal(cspContent.includes('localhost'), false, 'index.html CSP must not allow localhost');
+  assert.equal(/\bapp:(?!\/\/rjam)/.test(cspContent), false, 'index.html CSP must pin app://rjam instead of bare app:');
+  assert.equal(cspContent.includes('frame-ancestors'), false, 'index.html meta CSP must not declare frame-ancestors');
   assert.doesNotMatch(indexHtml, /https:\/\/fonts\.googleapis/i);
 
   assert.match(indexHtml, /id="navWorkspaceBtn"[^>]*data-route="workspace"/);
@@ -612,27 +621,27 @@ test('Sub-Phase 6.9 contracts: complete THIRD_PARTY_LICENSES.md, extraResources 
   assert.equal(openExtMatch[1].includes("'.webp'"), false);
 });
 
-test('Sub-Phase 6.10 / 7.6 contracts: v4.0.1 manifests, uv.lock, README, CHANGELOG, and CONTRIBUTING hygiene', () => {
+test('Sub-Phase 6.10 / 7.6 / 8.5 contracts: v4.0.2 manifests, uv.lock, README, CHANGELOG, and CONTRIBUTING hygiene', () => {
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
   const electronPkg = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'electron', 'package.json'), 'utf-8')
   );
-  assert.equal(rootPkg.version, '4.0.1');
-  assert.equal(electronPkg.version, '4.0.1');
+  assert.equal(rootPkg.version, '4.0.2');
+  assert.equal(electronPkg.version, '4.0.2');
 
   const pyproject = fs.readFileSync(path.join(repoRoot, 'backend', 'pyproject.toml'), 'utf-8');
-  assert.match(pyproject, /^version\s*=\s*"4\.0\.1"/m);
+  assert.match(pyproject, /^version\s*=\s*"4\.0\.2"/m);
 
   const uvLock = fs.readFileSync(path.join(repoRoot, 'backend', 'uv.lock'), 'utf-8');
   assert.match(
     uvLock,
-    /\[\[package\]\]\s*\r?\nname\s*=\s*"rj-auto-metadata-backend"\s*\r?\nversion\s*=\s*"4\.0\.1"/
+    /\[\[package\]\]\s*\r?\nname\s*=\s*"rj-auto-metadata-backend"\s*\r?\nversion\s*=\s*"4\.0\.2"/
   );
 
   const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf-8');
-  assert.ok(readme.includes('4.0.1'), 'README.md must reference version 4.0.1');
+  assert.ok(readme.includes('4.0.2'), 'README.md must reference version 4.0.2');
   assert.ok(readme.includes('MIT License'), 'README.md must state MIT License');
   for (const forbidden of ['AGPL-3.0', 'GTK3', 'requirements.txt', 'main.py', 'Groq', 'Mistral', 'Blackbox']) {
     assert.equal(
@@ -644,6 +653,7 @@ test('Sub-Phase 6.10 / 7.6 contracts: v4.0.1 manifests, uv.lock, README, CHANGEL
   assert.equal(emojiRe.test(readme), false, 'README.md must not contain native emoji');
 
   const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf-8');
+  assert.ok(changelog.includes('## [4.0.2]'), 'CHANGELOG.md must include ## [4.0.2]');
   assert.ok(changelog.includes('## [4.0.1]'), 'CHANGELOG.md must include ## [4.0.1]');
   assert.ok(changelog.includes('## [4.0.0]'), 'CHANGELOG.md must include ## [4.0.0]');
   assert.equal(emojiRe.test(changelog), false, 'CHANGELOG.md must not contain native emoji');

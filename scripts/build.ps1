@@ -181,17 +181,22 @@ if (-not $SkipElectronPackage) {
 
     Write-Host "`n[5/5] Auditing dist/win-unpacked/ and creating releases/v$AppVersion.zip..." -ForegroundColor Cyan
     $WinUnpacked = Join-Path $DistOut 'win-unpacked'
-    if (Test-Path $WinUnpacked) {
-        $forbiddenRegex = '(?i)(exiftool\.exe|gswin\d+c?\.exe|ffmpeg\.exe|ffprobe\.exe|libgtk|firebase_config\.py|rjmetadata_config\.json|\.sqlite3$)'
-        $violations = Get-ChildItem -Path $WinUnpacked -Recurse -File | Where-Object {
-            $_.Name -match $forbiddenRegex -or $_.Name -eq '.env'
-        }
-        if ($violations) {
-            $names = ($violations | ForEach-Object { $_.FullName }) -join "`n"
-            Write-Error "Packaging safety audit failed; forbidden binary or secret found in win-unpacked:`n$names"
-            exit 1
-        }
+    if (-not (Test-Path $WinUnpacked)) {
+        Write-Error "Expected unpacked Electron build directory missing at $WinUnpacked."
+        exit 1
     }
+    $forbiddenRegex = '(?i)(exiftool\.exe|gswin\d+c?\.exe|ffmpeg\.exe|ffprobe\.exe|libgtk|firebase_config\.py|rjmetadata_config\.json|\.sqlite3$)'
+    $violations = Get-ChildItem -Path $WinUnpacked -Recurse -File | Where-Object {
+        $_.Name -match $forbiddenRegex -or $_.Name -eq '.env'
+    }
+    if ($violations) {
+        $names = ($violations | ForEach-Object { $_.FullName }) -join "`n"
+        Write-Error "Packaging safety audit failed; forbidden binary or secret found in win-unpacked:`n$names"
+        exit 1
+    }
+    $PackagedExe = Join-Path $WinUnpacked 'RJ Auto Metadata.exe'
+    & node (Join-Path $RepoRoot 'scripts\verify_electron_fuses.mjs') $PackagedExe
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $BuiltInstaller = Join-Path $DistOut 'rj-auto-metadata-installer.exe'
     $SetupExe = Join-Path $DistOut 'setup.exe'

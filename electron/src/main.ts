@@ -73,7 +73,7 @@ export const getBridgeStartupTimeoutMs = (isPackagedOverride?: boolean): number 
 const bridgeHealthPollMs = 400;
 const bridgeHealthRequestTimeoutMs = 3_000;
 export const BRIDGE_SHUTDOWN_TIMEOUT_MS = 9_000;
-export const BRIDGE_CLEAN_EXIT_WAIT_MS = 500;
+export const BRIDGE_CLEAN_EXIT_WAIT_MS = 2_000;
 
 export const EXPECTED_APP_NAME = 'RJ Auto Metadata';
 export const APP_USER_MODEL_ID = 'com.rjautometadata.desktop';
@@ -149,7 +149,17 @@ let mainWindow: BrowserWindowType | null = null;
 let managedBridgeProcess: ChildProcess | null = null;
 let isQuitting = false;
 let quitCleanupDone = false;
+let startupComplete = false;
+let pendingSecondInstanceFocus = false;
+let quitShutdownInProgress = false;
+let bridgeRestartTimer: ReturnType<typeof setTimeout> | null = null;
+let bridgeRestartPromise: Promise<BridgeRestartResult> | null = null;
+let bridgeAutoRestartTimestamps: number[] = [];
+const intentionalBridgeExits = new WeakSet<ChildProcess>();
+const failedBridgeProcesses = new WeakSet<ChildProcess>();
 const dynamicAllowedRoots = new Set<string>();
+const dynamicAllowedFiles = new Set<string>();
+const dynamicAllowedOpenFiles = new Set<string>();
 
 if (isElectronRuntime && protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
   protocol.registerSchemesAsPrivileged([
@@ -184,13 +194,22 @@ function isLocalPortFree(port: number): Promise<boolean> {
   });
 }
 
-export async function pickAvailableBridgePort(preferredPort = BRIDGE_PORT): Promise<number> {
-  for (let port = preferredPort; port <= preferredPort + 25; port += 1) {
+export async function pickAvailableBridgePort(
+  preferredPort = BRIDGE_PORT,
+  maxScanSpan = 25
+): Promise<number> {
+  const startPort =
+    Number.isInteger(preferredPort) && preferredPort >= 1 && preferredPort <= 65535
+      ? preferredPort
+      : BRIDGE_PORT;
+  const span = Math.max(0, Math.floor(maxScanSpan));
+  const maxPort = Math.min(65535, startPort + span);
+  for (let port = startPort; port <= maxPort; port += 1) {
     if (await isLocalPortFree(port)) {
       return port;
     }
   }
-  return preferredPort;
+  throw new Error(`No available loopback bridge port found in range ${startPort}-${maxPort}.`);
 }
 
 export function getBridgeToken(): string {
@@ -280,9 +299,83 @@ export function getLogsDir(): string {
   return envLogs ? path.resolve(envLogs) : path.join(getAppDataRoot(), 'logs');
 }
 
-export function getElectronSessionDataDir(isPackagedOverride?: boolean): string {
-  const packaged = isPackagedOverride ?? Boolean(app && app.isPackaged);
-  return path.join(getAppDataRoot(), packaged ? 'electron-session' : 'electron-session-dev');
+export function getElectronUserDataDir(appDataRootOverride?: string): string {
+  const root = appDataRootOverride ? path.resolve(appDataRootOverride) : getAppDataRoot();
+  return path.join(root, 'electron-session');
+}
+
+export function getElectronSessionDataDir(_isPackagedOverride?: boolean): string {
+  return getElectronUserDataDir();
+}
+
+export function hasValidOsCryptLocalState(filePath: string): boolean {
+  try {
+    if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      return false;
+    }
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { os_crypt?: { encrypted_key?: unknown } };
+    const encKey = parsed?.os_crypt?.encrypted_key;
+    return typeof encKey === 'string' && encKey.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export interface PrepareUnifiedUserDataOptions {
+  appDataRoot?: string;
+  roamingAppData?: string;
+  hasCustomAppDataDir?: boolean;
+}
+
+export interface PreparedUnifiedUserDataResult {
+  userDataDir: string;
+  migratedLocalStateFrom: string | null;
+}
+
+export function prepareUnifiedElectronUserDataDir(
+  options: PrepareUnifiedUserDataOptions = {}
+): PreparedUnifiedUserDataResult {
+  const appDataRoot = options.appDataRoot
+    ? path.resolve(options.appDataRoot)
+    : getAppDataRoot();
+  const hasCustomAppDataDir =
+    options.hasCustomAppDataDir ?? Boolean((process.env.RJ_APP_DATA_DIR || '').trim());
+  const roamingAppData =
+    options.roamingAppData !== undefined
+      ? options.roamingAppData.trim()
+      : (process.env.APPDATA || '').trim();
+
+  const userDataDir = getElectronUserDataDir(appDataRoot);
+  fs.mkdirSync(userDataDir, { recursive: true });
+
+  const targetLocalState = path.join(userDataDir, 'Local State');
+  if (!fs.existsSync(targetLocalState)) {
+    const candidates: string[] = [
+      path.join(appDataRoot, 'electron-session-dev', 'Local State')
+    ];
+    const hasExistingSafeStorageKey = fs.existsSync(path.join(appDataRoot, 'safe_storage.bin'));
+    if (!hasCustomAppDataDir && hasExistingSafeStorageKey && roamingAppData) {
+      candidates.push(
+        path.join(roamingAppData, '@rj-auto-metadata', 'electron', 'Local State'),
+        path.join(roamingAppData, EXPECTED_APP_NAME, 'Local State'),
+        path.join(roamingAppData, 'Electron', 'Local State')
+      );
+    }
+    for (const candidate of candidates) {
+      if (hasValidOsCryptLocalState(candidate)) {
+        try {
+          const rawLocalState = fs.readFileSync(candidate, 'utf8');
+          writeFileAtomicallySync(targetLocalState, rawLocalState, 0o600);
+          return { userDataDir, migratedLocalStateFrom: candidate };
+        } catch {
+          // Try next candidate if migration copy fails
+        }
+      }
+    }
+  }
+
+  return { userDataDir, migratedLocalStateFrom: null };
 }
 
 export function getSafeStorageMasterKeyPath(_isPackagedOverride?: boolean): string {
@@ -336,6 +429,47 @@ export function getAppIconPath(): string | undefined {
 
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function writeFileAtomicallySync(
+  filePath: string,
+  data: string,
+  mode = 0o600
+): void {
+  const targetPath = path.resolve(filePath);
+  const parentDir = path.dirname(targetPath);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(parentDir, `.${path.basename(targetPath)}.tmp.${suffix}`);
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmpPath, 'wx', mode);
+    fs.writeFileSync(fd, data, { encoding: 'utf8' });
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+      // Best-effort fsync before atomic rename
+    }
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, targetPath);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error during cleanup
+      }
+    }
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Ignore temp cleanup error
+    }
+    throw error;
+  }
 }
 
 export interface SafeStorageLike {
@@ -437,7 +571,7 @@ export async function resolveSafeStorageKeyWithStatus(
               const reSealed = (await encryptSafeStorageString(safeStorageApi, decrypted)).toString(
                 'base64'
               );
-              fs.writeFileSync(keyFile, reSealed, { encoding: 'utf8', mode: 0o600 });
+              writeFileAtomicallySync(keyFile, reSealed, 0o600);
             } catch {
               // Best-effort re-encryption when OS keychain indicates key upgrade
             }
@@ -479,7 +613,7 @@ export async function resolveSafeStorageKeyWithStatus(
           if (decrypted) {
             fs.mkdirSync(path.dirname(keyFile), { recursive: true });
             const sealed = (await encryptSafeStorageString(safeStorageApi, decrypted)).toString('base64');
-            fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
+            writeFileAtomicallySync(keyFile, sealed, 0o600);
             appendDailyDebugLog(
               'electron:security',
               'Migrated legacy safe_storage-dev.bin master key to shared safe_storage.bin.'
@@ -514,7 +648,7 @@ export async function resolveSafeStorageKeyWithStatus(
     const generated = crypto.randomBytes(32).toString('hex');
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     const sealed = (await encryptSafeStorageString(safeStorageApi, generated)).toString('base64');
-    fs.writeFileSync(keyFile, sealed, { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicallySync(keyFile, sealed, 0o600);
     activeSafeStorageKey = generated;
     lastSafeStorageStatus = {
       available: true,
@@ -545,24 +679,112 @@ export async function getOrCreateSafeStorageKey(
   return (await resolveSafeStorageKeyWithStatus(safeStorageApi, keyFileOverride)).key;
 }
 
-export function buildContentSecurityPolicy(): string {
+export function buildContentSecurityPolicy(port: number = activeBridgePort): string {
+  const safePort =
+    Number.isInteger(port) && port >= 1 && port <= 65535 ? port : BRIDGE_PORT;
+  const appOrigin = `${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}`;
+  const httpOrigin = `http://${BRIDGE_HOST}:${safePort}`;
+  const wsOrigin = `ws://${BRIDGE_HOST}:${safePort}`;
   return [
-    "default-src 'self' app:",
-    "img-src 'self' app: data: blob: http://127.0.0.1:*",
-    "media-src 'self' app: data: blob: http://127.0.0.1:*",
-    "connect-src 'self' app: http://127.0.0.1:* ws://127.0.0.1:*",
-    "script-src 'self' app:",
-    "style-src 'self' app: 'unsafe-inline'",
-    "font-src 'self' app: data:",
+    `default-src 'self' ${appOrigin}`,
+    `img-src 'self' ${appOrigin} data: blob: ${httpOrigin}`,
+    `media-src 'self' ${appOrigin} data: blob: ${httpOrigin}`,
+    `connect-src 'self' ${appOrigin} ${httpOrigin} ${wsOrigin}`,
+    `script-src 'self' ${appOrigin}`,
+    `style-src 'self' ${appOrigin} 'unsafe-inline'`,
+    `font-src 'self' ${appOrigin} data:`,
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'"
   ].join('; ');
 }
 
+export function isAllowedAppNavigationUrl(targetUrl: string): boolean {
+  if (!targetUrl || typeof targetUrl !== 'string') {
+    return false;
+  }
+  const trimmed = targetUrl.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === `${APP_PROTOCOL_SCHEME}:` &&
+      parsed.hostname.toLowerCase() === APP_PROTOCOL_HOST
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface IpcSenderFrameLike {
+  url?: unknown;
+  top?: unknown;
+}
+
+export interface IpcSenderEventLike {
+  sender?: unknown;
+  senderFrame?: IpcSenderFrameLike | null;
+}
+
+export function isTrustedIpcSender(
+  event: IpcSenderEventLike | null | undefined,
+  expectedWebContents?: unknown
+): boolean {
+  if (!event || !event.sender) {
+    return false;
+  }
+  const targetWebContents =
+    expectedWebContents !== undefined
+      ? expectedWebContents
+      : mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.webContents
+        : null;
+  if (!targetWebContents || event.sender !== targetWebContents) {
+    return false;
+  }
+  const frame = event.senderFrame;
+  if (!frame || typeof frame !== 'object') {
+    return false;
+  }
+  if ('top' in frame && frame.top !== undefined && frame.top !== null && frame.top !== frame) {
+    return false;
+  }
+  return typeof frame.url === 'string' && isAllowedAppNavigationUrl(frame.url);
+}
+
+export function assertTrustedIpcSender(
+  event: IpcSenderEventLike | null | undefined,
+  channelName = 'unknown',
+  expectedWebContents?: unknown
+): void {
+  if (isTrustedIpcSender(event, expectedWebContents)) {
+    return;
+  }
+  const frameUrl =
+    event?.senderFrame && typeof event.senderFrame.url === 'string'
+      ? event.senderFrame.url
+      : '<none>';
+  const msg = `Blocked untrusted IPC sender on "${channelName}" (frame=${frameUrl}).`;
+  appendDailyDebugLog('electron:security', msg);
+  console.warn(`[RJ Auto Metadata security] ${msg}`);
+  throw new Error(msg);
+}
+
+function toComparablePath(targetPath: string): string {
+  return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+}
+
 export function resolveAppProtocolPath(requestUrl: string, frontendRootDir: string): string | null {
   try {
-    if (!requestUrl || requestUrl.includes('..') || /%2e%2e/i.test(requestUrl)) {
+    if (
+      !requestUrl ||
+      typeof requestUrl !== 'string' ||
+      requestUrl.includes('\0') ||
+      requestUrl.includes('..') ||
+      /%2e%2e/i.test(requestUrl)
+    ) {
       return null;
     }
     const parsed = new URL(requestUrl);
@@ -576,17 +798,36 @@ export function resolveAppProtocolPath(requestUrl: string, frontendRootDir: stri
     if (relPath === '/' || relPath === '') {
       relPath = '/index.html';
     }
+    if (relPath.includes('\0')) {
+      return null;
+    }
     const cleanRel = relPath.replace(/^\/+/, '');
     if (!cleanRel || cleanRel.split(/[\\/]/).includes('..')) {
       return null;
     }
     const resolvedRoot = path.resolve(frontendRootDir);
     const candidate = path.resolve(resolvedRoot, cleanRel);
-    const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
-    if (candidate !== resolvedRoot && !candidate.startsWith(rootPrefix)) {
+    const compRoot = toComparablePath(resolvedRoot);
+    const compCandidate = toComparablePath(candidate);
+    const compRootPrefix = compRoot.endsWith(path.sep) ? compRoot : `${compRoot}${path.sep}`;
+    if (compCandidate !== compRoot && !compCandidate.startsWith(compRootPrefix)) {
       return null;
     }
-    return candidate;
+    const stats = fs.statSync(candidate);
+    if (!stats.isFile()) {
+      return null;
+    }
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realCandidate = fs.realpathSync(candidate);
+    const compRealRoot = toComparablePath(realRoot);
+    const compRealCandidate = toComparablePath(realCandidate);
+    const compRealRootPrefix = compRealRoot.endsWith(path.sep)
+      ? compRealRoot
+      : `${compRealRoot}${path.sep}`;
+    if (!compRealCandidate.startsWith(compRealRootPrefix)) {
+      return null;
+    }
+    return realCandidate;
   } catch {
     return null;
   }
@@ -608,6 +849,57 @@ export function isAllowedExternalUrl(rawUrl: string): boolean {
   }
 }
 
+export function isUncOrDevicePath(rawPath: string): boolean {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+}
+
+export function isFilesystemRootPath(rawPath: string): boolean {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) {
+    return true;
+  }
+  if (/^[A-Za-z]:[\\/]*$/.test(trimmed)) {
+    return true;
+  }
+  const resolved = path.resolve(trimmed);
+  const parsedRoot = path.parse(resolved).root;
+  if (!parsedRoot) {
+    return false;
+  }
+  const stripTrailing = (p: string): string => {
+    const normalized = toComparablePath(p);
+    const trimmedEnd = normalized.replace(/[\\/]+$/, '');
+    return trimmedEnd || normalized;
+  };
+  return stripTrailing(resolved) === stripTrailing(parsedRoot);
+}
+
+export function isSafeAllowedRootPath(rawPath: string): boolean {
+  if (!rawPath || typeof rawPath !== 'string') {
+    return false;
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0') || isUncOrDevicePath(trimmed) || isFilesystemRootPath(trimmed)) {
+    return false;
+  }
+  const resolved = path.resolve(trimmed);
+  if (isUncOrDevicePath(resolved) || isFilesystemRootPath(resolved)) {
+    return false;
+  }
+  if (fs.existsSync(resolved)) {
+    try {
+      const canonical = fs.realpathSync(resolved);
+      if (isUncOrDevicePath(canonical) || isFilesystemRootPath(canonical)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizePathForComparison(targetPath: string): string {
   let resolved = path.resolve(targetPath);
   if (fs.existsSync(resolved)) {
@@ -617,22 +909,34 @@ function normalizePathForComparison(targetPath: string): string {
       // Keep path.resolve value if realpath fails
     }
   }
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return toComparablePath(resolved);
 }
 
 export function isAllowedOpenPath(targetPath: string, allowedRoots: string[]): boolean {
-  const cleaned = (targetPath || '').trim();
-  if (!cleaned || !Array.isArray(allowedRoots) || allowedRoots.length === 0) {
+  const cleaned = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (
+    !cleaned ||
+    cleaned.includes('\0') ||
+    isUncOrDevicePath(cleaned) ||
+    !Array.isArray(allowedRoots) ||
+    allowedRoots.length === 0
+  ) {
     return false;
   }
 
   const normalizedTarget = normalizePathForComparison(cleaned);
+  if (isUncOrDevicePath(normalizedTarget)) {
+    return false;
+  }
   for (const rawRoot of allowedRoots) {
-    const cleanRoot = (rawRoot || '').trim();
-    if (!cleanRoot) {
+    const cleanRoot = typeof rawRoot === 'string' ? rawRoot.trim() : '';
+    if (!isSafeAllowedRootPath(cleanRoot)) {
       continue;
     }
     const normalizedRoot = normalizePathForComparison(cleanRoot);
+    if (isUncOrDevicePath(normalizedRoot) || isFilesystemRootPath(normalizedRoot)) {
+      continue;
+    }
     const rootPrefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
     if (normalizedTarget === normalizedRoot || normalizedTarget.startsWith(rootPrefix)) {
       return true;
@@ -641,27 +945,73 @@ export function isAllowedOpenPath(targetPath: string, allowedRoots: string[]): b
   return false;
 }
 
+export function isExactAllowedFile(targetPath: string, allowedFiles: string[]): boolean {
+  const cleaned = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (
+    !cleaned ||
+    cleaned.includes('\0') ||
+    isUncOrDevicePath(cleaned) ||
+    !Array.isArray(allowedFiles) ||
+    allowedFiles.length === 0
+  ) {
+    return false;
+  }
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = fs.realpathSync(path.resolve(cleaned));
+  } catch {
+    return false;
+  }
+  if (isUncOrDevicePath(canonicalTarget)) {
+    return false;
+  }
+  const comparableTarget = toComparablePath(canonicalTarget);
+  for (const rawFile of allowedFiles) {
+    const cleanFile = typeof rawFile === 'string' ? rawFile.trim() : '';
+    if (!cleanFile || cleanFile.includes('\0') || isUncOrDevicePath(cleanFile)) {
+      continue;
+    }
+    if (comparableTarget === normalizePathForComparison(cleanFile)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function readAllowedTextFileSync(
   targetPath: string,
-  allowedRoots: string[]
+  allowedFiles: string[]
 ): string | null {
-  if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim()) {
+  if (!targetPath || typeof targetPath !== 'string') {
     return null;
   }
-  const resolved = path.resolve(targetPath.trim());
-  if (!isAllowedOpenPath(resolved, allowedRoots)) {
+  const cleaned = targetPath.trim();
+  if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
     return null;
   }
-  const ext = path.extname(resolved).toLowerCase();
-  if (!ALLOWED_TEXT_READ_EXTENSIONS.has(ext) || !fs.existsSync(resolved)) {
+  const resolved = path.resolve(cleaned);
+  if (!isExactAllowedFile(resolved, allowedFiles)) {
+    return null;
+  }
+  let canonicalPath: string;
+  try {
+    canonicalPath = fs.realpathSync(resolved);
+  } catch {
+    return null;
+  }
+  if (isUncOrDevicePath(canonicalPath)) {
+    return null;
+  }
+  const ext = path.extname(canonicalPath).toLowerCase();
+  if (!ALLOWED_TEXT_READ_EXTENSIONS.has(ext) || !fs.existsSync(canonicalPath)) {
     return null;
   }
   try {
-    const stats = fs.statSync(resolved);
+    const stats = fs.statSync(canonicalPath);
     if (!stats.isFile() || stats.size > MAX_READ_TEXT_BYTES) {
       return null;
     }
-    return fs.readFileSync(resolved, 'utf8');
+    return fs.readFileSync(canonicalPath, 'utf8');
   } catch {
     return null;
   }
@@ -674,7 +1024,10 @@ export function extractAllowedJobRoots(
   const dirs = new Set<string>();
   const addDir = (rawVal: unknown): void => {
     if (typeof rawVal === 'string' && rawVal.trim()) {
-      dirs.add(path.resolve(rawVal.trim()));
+      const resolved = path.resolve(rawVal.trim());
+      if (isSafeAllowedRootPath(resolved)) {
+        dirs.add(resolved);
+      }
     }
   };
 
@@ -707,15 +1060,25 @@ export function extractAllowedJobRoots(
         if (typeof rawSource !== 'string' || !rawSource.trim()) {
           continue;
         }
-        const resolvedSource = path.resolve(rawSource.trim());
+        const trimmedSource = rawSource.trim();
+        if (trimmedSource.includes('\0') || isUncOrDevicePath(trimmedSource)) {
+          continue;
+        }
+        const resolvedSource = path.resolve(trimmedSource);
         try {
-          if (fs.existsSync(resolvedSource) && fs.statSync(resolvedSource).isFile()) {
-            dirs.add(path.dirname(resolvedSource));
+          if (fs.existsSync(resolvedSource)) {
+            if (fs.statSync(resolvedSource).isFile()) {
+              addDir(path.dirname(resolvedSource));
+            } else {
+              addDir(resolvedSource);
+            }
+          } else if (ALLOWED_OPEN_FILE_EXTENSIONS.has(path.extname(resolvedSource).toLowerCase())) {
+            addDir(path.dirname(resolvedSource));
           } else {
-            dirs.add(resolvedSource);
+            addDir(resolvedSource);
           }
         } catch {
-          dirs.add(path.dirname(resolvedSource));
+          addDir(path.dirname(resolvedSource));
         }
       }
     }
@@ -777,10 +1140,17 @@ async function resolveAllowedOpenRoots(forceRefresh = false): Promise<string[]> 
 }
 
 async function isAllowedMediaPathWithRefresh(targetPath: string): Promise<boolean> {
-  if (!targetPath || typeof targetPath !== 'string' || !targetPath.trim()) {
+  if (!targetPath || typeof targetPath !== 'string') {
     return false;
   }
-  const resolved = path.resolve(targetPath.trim());
+  const cleaned = targetPath.trim();
+  if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
+    return false;
+  }
+  const resolved = path.resolve(cleaned);
+  if (isExactAllowedFile(resolved, [...dynamicAllowedFiles, ...dynamicAllowedOpenFiles])) {
+    return true;
+  }
   const roots = await resolveAllowedOpenRoots(false);
   if (isAllowedOpenPath(resolved, roots)) {
     return true;
@@ -974,10 +1344,106 @@ export async function checkBridgeHealth(
   return probe.ok;
 }
 
+export const BRIDGE_MAX_AUTO_RESTARTS = 3;
+export const BRIDGE_RESTART_WINDOW_MS = 60_000;
+export const BRIDGE_RESTART_BACKOFF_MS: readonly number[] = [750, 2_000, 5_000];
+
+export type BridgeLifecycleStatus = 'starting' | 'connected' | 'restarting' | 'offline';
+
+export interface BridgeLifecycleStatusPayload {
+  status: BridgeLifecycleStatus;
+  bridgeUrl: string;
+  port: number;
+  attempt?: number;
+  maxAttempts?: number;
+  reason?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  timestamp: string;
+}
+
+export interface BridgeRestartResult {
+  ok: boolean;
+  status: BridgeLifecycleStatus;
+  bridgeUrl: string;
+  port: number;
+  attempt?: number;
+  maxAttempts?: number;
+  reason?: string;
+}
+
+export interface BridgeRestartBudgetDecision {
+  allowed: boolean;
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  recentTimestamps: number[];
+}
+
+export function evaluateBridgeAutoRestartBudget(
+  recentTimestamps: readonly number[],
+  nowMs: number = Date.now(),
+  maxRestarts: number = BRIDGE_MAX_AUTO_RESTARTS,
+  windowMs: number = BRIDGE_RESTART_WINDOW_MS,
+  backoffSchedule: readonly number[] = BRIDGE_RESTART_BACKOFF_MS
+): BridgeRestartBudgetDecision {
+  const safeMax = Math.max(1, Math.floor(maxRestarts));
+  const safeWindow = Math.max(1, Math.floor(windowMs));
+  const activeTimestamps = recentTimestamps.filter(
+    (ts) => Number.isFinite(ts) && ts <= nowMs && nowMs - ts < safeWindow
+  );
+  if (activeTimestamps.length >= safeMax) {
+    return {
+      allowed: false,
+      attempt: safeMax,
+      maxAttempts: safeMax,
+      delayMs: 0,
+      recentTimestamps: activeTimestamps
+    };
+  }
+  const attempt = activeTimestamps.length + 1;
+  const fallbackDelay = backoffSchedule[backoffSchedule.length - 1] ?? 5_000;
+  const delayMs = backoffSchedule[attempt - 1] ?? fallbackDelay;
+  return {
+    allowed: true,
+    attempt,
+    maxAttempts: safeMax,
+    delayMs,
+    recentTimestamps: [...activeTimestamps, nowMs]
+  };
+}
+
+export function shouldHandleWindowActivation(state: {
+  startupComplete: boolean;
+  isQuitting: boolean;
+}): boolean {
+  return state.startupComplete && !state.isQuitting;
+}
+
+function emitBridgeStatusEvent(payload: BridgeLifecycleStatusPayload): void {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('bridge:status', payload);
+    }
+  } catch {
+    // Ignore renderer status push errors during shutdown/teardown
+  }
+}
+
+function cancelScheduledBridgeRestart(): void {
+  if (bridgeRestartTimer) {
+    clearTimeout(bridgeRestartTimer);
+    bridgeRestartTimer = null;
+  }
+}
+
 async function waitForBridgeHealth(proc?: ChildProcess | null): Promise<boolean> {
   const deadline = Date.now() + getBridgeStartupTimeoutMs();
   while (Date.now() < deadline) {
-    if (proc && proc.exitCode !== null) {
+    if (isQuitting) {
+      return false;
+    }
+    if (proc && (proc.exitCode !== null || failedBridgeProcesses.has(proc))) {
       return false;
     }
     if (await checkBridgeHealth()) {
@@ -999,8 +1465,18 @@ export async function requestGracefulBridgeShutdown(
     const response = await fetchImpl(getBridgeShutdownUrl(), {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'X-Bridge-Token': tokenOverride }
+      headers: {
+        'X-Bridge-Token': tokenOverride,
+        Connection: 'close'
+      }
     });
+    try {
+      if (typeof response.text === 'function') {
+        await response.text();
+      }
+    } catch {
+      // Ignore body read error on closing shutdown socket
+    }
     return response.ok;
   } catch {
     return false;
@@ -1053,6 +1529,9 @@ export function stopManagedFastApiBridge(
   if (!procOverride || procOverride.killed) {
     return;
   }
+  if (typeof procOverride === 'object') {
+    intentionalBridgeExits.add(procOverride);
+  }
   if (procOverride.exitCode !== null || procOverride.signalCode !== null) {
     if (procOverride === managedBridgeProcess) {
       managedBridgeProcess = null;
@@ -1064,12 +1543,19 @@ export function stopManagedFastApiBridge(
   console.log(`[RJ Auto Metadata bridge] Stopping managed FastAPI bridge process ${pid}.`);
 
   if (platformOverride === 'win32' && typeof pid === 'number' && pid > 0) {
+    let taskkillFailed = false;
     try {
-      spawnSyncImpl('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      const res = spawnSyncImpl('taskkill', ['/pid', String(pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore'
       });
+      if (!res || res.error || res.status !== 0) {
+        taskkillFailed = true;
+      }
     } catch {
+      taskkillFailed = true;
+    }
+    if (taskkillFailed) {
       try {
         procOverride.kill();
       } catch {
@@ -1108,6 +1594,10 @@ export async function shutdownAndStopManagedBridge(
       managedBridgeProcess = null;
     }
     return;
+  }
+
+  if (typeof proc === 'object') {
+    intentionalBridgeExits.add(proc);
   }
 
   await requestGracefulBridgeShutdown(
@@ -1150,6 +1640,63 @@ export function resolvePackagedBackendExePath(resourcesPathOverride?: string): s
     path.join(resourcesDir, 'backend.exe')
   ];
   return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
+
+function scheduleBridgeAutoRestart(details: {
+  exitCode: number | null;
+  signal: string | null;
+}): void {
+  if (isQuitting || !startupComplete || bridgeRestartPromise || bridgeRestartTimer) {
+    return;
+  }
+  const decision = evaluateBridgeAutoRestartBudget(bridgeAutoRestartTimestamps);
+  if (!decision.allowed) {
+    const exhaustMsg = `FastAPI bridge auto-restart budget exhausted (${decision.maxAttempts} restarts in ${Math.round(BRIDGE_RESTART_WINDOW_MS / 1000)}s).`;
+    appendDailyDebugLog('electron:bridge', exhaustMsg);
+    console.error(`[RJ Auto Metadata bridge] ${exhaustMsg}`);
+    emitBridgeStatusEvent({
+      status: 'offline',
+      bridgeUrl: activeBridgeBaseUrl,
+      port: activeBridgePort,
+      attempt: decision.attempt,
+      maxAttempts: decision.maxAttempts,
+      reason: 'restart_budget_exhausted',
+      exitCode: details.exitCode,
+      signal: details.signal,
+      timestamp: new Date().toISOString()
+    });
+    return;
+  }
+
+  bridgeAutoRestartTimestamps = decision.recentTimestamps;
+  appendDailyDebugLog(
+    'electron:bridge',
+    `Scheduling FastAPI bridge auto-restart attempt ${decision.attempt}/${decision.maxAttempts} in ${decision.delayMs}ms.`
+  );
+  emitBridgeStatusEvent({
+    status: 'restarting',
+    bridgeUrl: activeBridgeBaseUrl,
+    port: activeBridgePort,
+    attempt: decision.attempt,
+    maxAttempts: decision.maxAttempts,
+    reason: 'unexpected_exit',
+    exitCode: details.exitCode,
+    signal: details.signal,
+    timestamp: new Date().toISOString()
+  });
+
+  bridgeRestartTimer = setTimeout(() => {
+    bridgeRestartTimer = null;
+    if (isQuitting) {
+      return;
+    }
+    void restartManagedBridge({
+      reason: 'auto_restart',
+      resetBudget: false,
+      attempt: decision.attempt,
+      maxAttempts: decision.maxAttempts
+    });
+  }, decision.delayMs);
 }
 
 function attachBridgeLogging(bridgeProcess: ChildProcess, label: string): void {
@@ -1212,11 +1759,22 @@ function attachBridgeLogging(bridgeProcess: ChildProcess, label: string): void {
   });
 
   bridgeProcess.on('error', (error) => {
+    failedBridgeProcesses.add(bridgeProcess);
     const safeMsg = redactBridgeLogText(error.message);
     appendDailyDebugLog('electron:bridge', `Failed to start FastAPI bridge: ${safeMsg}`);
     console.error(`[RJ Auto Metadata ${label}] Failed to start FastAPI bridge: ${safeMsg}`);
-    if (managedBridgeProcess === bridgeProcess) {
+    const wasCurrentManaged = managedBridgeProcess === bridgeProcess;
+    if (wasCurrentManaged) {
       managedBridgeProcess = null;
+    }
+    if (
+      wasCurrentManaged &&
+      !isQuitting &&
+      startupComplete &&
+      !intentionalBridgeExits.has(bridgeProcess) &&
+      !bridgeRestartPromise
+    ) {
+      scheduleBridgeAutoRestart({ exitCode: null, signal: null });
     }
   });
 
@@ -1232,55 +1790,35 @@ function attachBridgeLogging(bridgeProcess: ChildProcess, label: string): void {
     const reason = signal ? `signal ${signal}` : `code ${code}`;
     appendDailyDebugLog('electron:bridge', `FastAPI bridge process exited with ${reason}.`);
     console.log(`[RJ Auto Metadata ${label}] FastAPI bridge process exited with ${reason}.`);
-    if (managedBridgeProcess === bridgeProcess) {
+    const wasCurrentManaged = managedBridgeProcess === bridgeProcess;
+    if (wasCurrentManaged) {
       managedBridgeProcess = null;
+    }
+    if (
+      wasCurrentManaged &&
+      !isQuitting &&
+      startupComplete &&
+      !intentionalBridgeExits.has(bridgeProcess) &&
+      !bridgeRestartPromise
+    ) {
+      scheduleBridgeAutoRestart({ exitCode: code, signal });
     }
   });
 }
 
-async function startFastApiBridgeForDevelopment(): Promise<void> {
-  if (app.isPackaged) {
-    return;
-  }
+interface SpawnBackendResult {
+  proc: ChildProcess | null;
+  label: string;
+  errorReason?: string;
+}
 
-  if ((process.env.RJ_SKIP_BACKEND_SPAWN || '').trim() === '1') {
-    return;
-  }
-
-  appendDailyDebugLog('electron:bridge', `Checking FastAPI health at ${getBridgeHealthUrl()}`);
-
-  const existingHealth = await probeBridgeHealth();
-  if (existingHealth.ok) {
-    const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
-    activeSafeStorageKey = envSafeKey;
-    lastSafeStorageStatus = buildExternalBridgeSafeStorageStatus(
-      existingHealth.safeStorageOk,
-      envSafeKey
-    );
-    appendDailyDebugLog(
-      'electron:bridge',
-      `Reusing existing FastAPI dev bridge at ${activeBridgeBaseUrl} (safe_storage_ok=${String(existingHealth.safeStorageOk)}).`
-    );
-    return;
-  }
-
-  const repositoryRoot = getRepositoryRoot();
-  const pythonExecutable = getPythonExecutablePath();
-  const backendEntryPath = path.join(repositoryRoot, 'backend', 'run.py');
-
-  if (!fs.existsSync(pythonExecutable) || !fs.existsSync(backendEntryPath)) {
-    console.error(`[RJ Auto Metadata bridge] Missing Python venv (${pythonExecutable}) or ${backendEntryPath}`);
-    return;
-  }
-
-  const selectedPort = await pickAvailableBridgePort(activeBridgePort);
-  setActiveBridgePort(selectedPort);
-
-  const venvScripts = path.join(repositoryRoot, '.venv', 'Scripts');
+async function spawnBackendProcessForCurrentMode(
+  showErrorDialogs: boolean
+): Promise<SpawnBackendResult> {
+  const packaged = Boolean(app && app.isPackaged);
   const safeStorageResolution = await resolveSafeStorageKeyWithStatus();
-  const env: NodeJS.ProcessEnv = {
+  const baseEnv: NodeJS.ProcessEnv = {
     ...process.env,
-    PATH: `${venvScripts}${path.delimiter}${process.env.PATH || ''}`,
     PYTHONUTF8: '1',
     PYTHONUNBUFFERED: '1',
     RJ_BRIDGE_HOST: BRIDGE_HOST,
@@ -1296,34 +1834,76 @@ async function startFastApiBridgeForDevelopment(): Promise<void> {
     ...(safeStorageResolution.key ? { RJ_SAFE_STORAGE_KEY: safeStorageResolution.key } : {})
   };
 
+  if (packaged) {
+    const productionBackendPath = resolvePackagedBackendExePath();
+    if (!fs.existsSync(productionBackendPath)) {
+      appendDailyDebugLog('electron:bridge', `Missing packaged backend: ${productionBackendPath}`);
+      if (showErrorDialogs) {
+        dialog?.showErrorBox?.(
+          'RJ Auto Metadata - Backend Missing',
+          `The production backend executable was not found.\n\nExpected path: ${productionBackendPath}`
+        );
+      }
+      return { proc: null, label: 'prod-bridge', errorReason: 'backend_missing' };
+    }
+
+    const bridgeProcess = spawn(productionBackendPath, [], {
+      cwd: path.dirname(productionBackendPath),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: baseEnv
+    });
+    return { proc: bridgeProcess, label: 'prod-bridge' };
+  }
+
+  const repositoryRoot = getRepositoryRoot();
+  const pythonExecutable = getPythonExecutablePath();
+  const backendEntryPath = path.join(repositoryRoot, 'backend', 'run.py');
+  if (!fs.existsSync(pythonExecutable) || !fs.existsSync(backendEntryPath)) {
+    const missingMsg = `Missing Python venv (${pythonExecutable}) or ${backendEntryPath}`;
+    appendDailyDebugLog('electron:bridge', missingMsg);
+    console.error(`[RJ Auto Metadata bridge] ${missingMsg}`);
+    return { proc: null, label: 'bridge', errorReason: 'backend_missing' };
+  }
+
+  const venvScripts = path.join(repositoryRoot, '.venv', 'Scripts');
+  const devEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    PATH: `${venvScripts}${path.delimiter}${process.env.PATH || ''}`
+  };
   const bridgeProcess = spawn(pythonExecutable, [backendEntryPath], {
     cwd: repositoryRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
-    env
+    env: devEnv
   });
-
-  managedBridgeProcess = bridgeProcess;
-  attachBridgeLogging(bridgeProcess, 'bridge');
-
-  if (await waitForBridgeHealth(bridgeProcess)) {
-    appendDailyDebugLog('electron:bridge', `FastAPI bridge is online at ${getBridgeHealthUrl()}`);
-    return;
-  }
-
-  console.error(`[RJ Auto Metadata bridge] FastAPI bridge did not become healthy within ${getBridgeStartupTimeoutMs()}ms.`);
-  dialog.showErrorBox(
-    'RJ Auto Metadata - Backend Unavailable',
-    'The Python backend did not start within the expected time.\n\n' +
-      `Health check endpoint: ${getBridgeHealthUrl()}`
-  );
+  return { proc: bridgeProcess, label: 'bridge' };
 }
 
-async function startFastApiBridgeForProduction(): Promise<void> {
-  if (!app.isPackaged) {
+async function waitForPortRelease(
+  port: number,
+  maxAttempts = 10,
+  intervalMs = 100
+): Promise<boolean> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (await isLocalPortFree(port)) {
+      return true;
+    }
+    if (isQuitting) {
+      return false;
+    }
+    await delay(intervalMs);
+  }
+  return await isLocalPortFree(port);
+}
+
+async function startFastApiBridge(): Promise<void> {
+  const packaged = Boolean(app && app.isPackaged);
+  if (!packaged && (process.env.RJ_SKIP_BACKEND_SPAWN || '').trim() === '1') {
     return;
   }
 
+  appendDailyDebugLog('electron:bridge', `Checking FastAPI health at ${getBridgeHealthUrl()}`);
   const existingHealth = await probeBridgeHealth();
   if (existingHealth.ok) {
     const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
@@ -1332,57 +1912,261 @@ async function startFastApiBridgeForProduction(): Promise<void> {
       existingHealth.safeStorageOk,
       envSafeKey
     );
-    return;
-  }
-
-  const selectedPort = await pickAvailableBridgePort(activeBridgePort);
-  setActiveBridgePort(selectedPort);
-
-  const productionBackendPath = resolvePackagedBackendExePath();
-  if (!fs.existsSync(productionBackendPath)) {
-    dialog.showErrorBox(
-      'RJ Auto Metadata - Backend Missing',
-      `The production backend executable was not found.\n\nExpected path: ${productionBackendPath}`
+    appendDailyDebugLog(
+      'electron:bridge',
+      `Reusing existing FastAPI bridge at ${activeBridgeBaseUrl} (safe_storage_ok=${String(existingHealth.safeStorageOk)}).`
     );
     return;
   }
 
-  const safeStorageResolution = await resolveSafeStorageKeyWithStatus();
-  const bridgeProcess = spawn(productionBackendPath, [], {
-    cwd: path.dirname(productionBackendPath),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      PYTHONUTF8: '1',
-      PYTHONUNBUFFERED: '1',
-      RJ_BRIDGE_HOST: BRIDGE_HOST,
-      RJ_BRIDGE_PORT: String(activeBridgePort),
-      RJ_BRIDGE_TOKEN: bridgeToken,
-      RJ_APP_VERSION: getAppVersion(),
-      RJ_APP_DATA_DIR: getAppDataRoot(),
-      RJ_TOOLS_DIR: getToolsDir(),
-      RJ_LOGS_DIR: getLogsDir(),
-      RJ_SAFE_STORAGE_AVAILABLE: safeStorageResolution.status.available ? '1' : '0',
-      RJ_SAFE_STORAGE_KEY_RESET: safeStorageResolution.status.keyReset ? '1' : '0',
-      RJ_SAFE_STORAGE_REASON: safeStorageResolution.status.reason,
-      ...(safeStorageResolution.key ? { RJ_SAFE_STORAGE_KEY: safeStorageResolution.key } : {})
-    }
-  });
+  let selectedPort: number;
+  try {
+    selectedPort = await pickAvailableBridgePort(activeBridgePort);
+  } catch (error) {
+    const msg = formatError(error);
+    appendDailyDebugLog('electron:bridge', msg);
+    console.error(`[RJ Auto Metadata bridge] ${msg}`);
+    dialog?.showErrorBox?.(
+      'RJ Auto Metadata - Backend Unavailable',
+      `Could not allocate a local bridge port.\n\n${msg}`
+    );
+    return;
+  }
+  setActiveBridgePort(selectedPort);
 
-  managedBridgeProcess = bridgeProcess;
-  attachBridgeLogging(bridgeProcess, 'prod-bridge');
-
-  if (await waitForBridgeHealth(bridgeProcess)) {
-    appendDailyDebugLog('electron:bridge', `Production FastAPI bridge is online at ${getBridgeHealthUrl()}`);
+  const spawned = await spawnBackendProcessForCurrentMode(true);
+  if (!spawned.proc) {
     return;
   }
 
-  dialog.showErrorBox(
-    'RJ Auto Metadata - Backend Unavailable',
-    'The Python backend did not start within the expected time.\n\n' +
-      `Health check endpoint: ${getBridgeHealthUrl()}`
-  );
+  const bridgeProcess = spawned.proc;
+  managedBridgeProcess = bridgeProcess;
+  attachBridgeLogging(bridgeProcess, spawned.label);
+
+  if (await waitForBridgeHealth(bridgeProcess)) {
+    appendDailyDebugLog(
+      'electron:bridge',
+      `${packaged ? 'Production ' : ''}FastAPI bridge is online at ${getBridgeHealthUrl()}`
+    );
+    return;
+  }
+
+  intentionalBridgeExits.add(bridgeProcess);
+  stopManagedFastApiBridge(bridgeProcess);
+  if (!isQuitting) {
+    appendDailyDebugLog(
+      'electron:bridge',
+      `FastAPI bridge failed to become healthy within ${getBridgeStartupTimeoutMs()}ms.`
+    );
+    console.error(
+      `[RJ Auto Metadata bridge] FastAPI bridge did not become healthy within ${getBridgeStartupTimeoutMs()}ms.`
+    );
+    dialog?.showErrorBox?.(
+      'RJ Auto Metadata - Backend Unavailable',
+      'The Python backend did not start within the expected time.\n\n' +
+        `Health check endpoint: ${getBridgeHealthUrl()}`
+    );
+  }
+}
+
+export async function restartManagedBridge(options: {
+  reason?: string;
+  resetBudget?: boolean;
+  attempt?: number;
+  maxAttempts?: number;
+} = {}): Promise<BridgeRestartResult> {
+  if (bridgeRestartPromise) {
+    return await bridgeRestartPromise;
+  }
+
+  bridgeRestartPromise = (async (): Promise<BridgeRestartResult> => {
+    if (isQuitting) {
+      return {
+        ok: false,
+        status: 'offline',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        reason: 'quitting'
+      };
+    }
+
+    cancelScheduledBridgeRestart();
+    if (options.resetBudget) {
+      bridgeAutoRestartTimestamps = [];
+    }
+
+    if (!app?.isPackaged && (process.env.RJ_SKIP_BACKEND_SPAWN || '').trim() === '1') {
+      const probe = await probeBridgeHealth();
+      const status: BridgeLifecycleStatus = probe.ok ? 'connected' : 'offline';
+      emitBridgeStatusEvent({
+        status,
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        reason: probe.ok ? 'external_bridge_online' : 'external_bridge_offline',
+        timestamp: new Date().toISOString()
+      });
+      return {
+        ok: probe.ok,
+        status,
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        reason: probe.ok ? 'external_bridge_online' : 'external_bridge_offline'
+      };
+    }
+
+    if (managedBridgeProcess) {
+      intentionalBridgeExits.add(managedBridgeProcess);
+      await shutdownAndStopManagedBridge();
+    }
+
+    emitBridgeStatusEvent({
+      status: 'restarting',
+      bridgeUrl: activeBridgeBaseUrl,
+      port: activeBridgePort,
+      ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+      ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+      reason: options.reason || 'restarting',
+      timestamp: new Date().toISOString()
+    });
+
+    const portReleased = await waitForPortRelease(activeBridgePort);
+    if (!portReleased) {
+      const existingProbe = await probeBridgeHealth();
+      if (existingProbe.ok) {
+        const envSafeKey = (process.env.RJ_SAFE_STORAGE_KEY || '').trim();
+        activeSafeStorageKey = envSafeKey;
+        lastSafeStorageStatus = buildExternalBridgeSafeStorageStatus(
+          existingProbe.safeStorageOk,
+          envSafeKey
+        );
+        emitBridgeStatusEvent({
+          status: 'connected',
+          bridgeUrl: activeBridgeBaseUrl,
+          port: activeBridgePort,
+          reason: 'external_bridge_online',
+          timestamp: new Date().toISOString()
+        });
+        return {
+          ok: true,
+          status: 'connected',
+          bridgeUrl: activeBridgeBaseUrl,
+          port: activeBridgePort,
+          reason: 'external_bridge_online'
+        };
+      }
+
+      emitBridgeStatusEvent({
+        status: 'offline',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+        reason: 'port_unavailable',
+        timestamp: new Date().toISOString()
+      });
+      return {
+        ok: false,
+        status: 'offline',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+        reason: 'port_unavailable'
+      };
+    }
+
+    const spawned = await spawnBackendProcessForCurrentMode(false);
+    if (!spawned.proc) {
+      emitBridgeStatusEvent({
+        status: 'offline',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+        reason: spawned.errorReason || 'spawn_failed',
+        timestamp: new Date().toISOString()
+      });
+      return {
+        ok: false,
+        status: 'offline',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+        reason: spawned.errorReason || 'spawn_failed'
+      };
+    }
+
+    const bridgeProcess = spawned.proc;
+    managedBridgeProcess = bridgeProcess;
+    attachBridgeLogging(bridgeProcess, spawned.label);
+
+    const healthy = await waitForBridgeHealth(bridgeProcess);
+    if (isQuitting) {
+      intentionalBridgeExits.add(bridgeProcess);
+      stopManagedFastApiBridge(bridgeProcess);
+      return {
+        ok: false,
+        status: 'offline',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        reason: 'quitting'
+      };
+    }
+
+    if (healthy) {
+      appendDailyDebugLog(
+        'electron:bridge',
+        `FastAPI bridge recovered and is online at ${getBridgeHealthUrl()}`
+      );
+      emitBridgeStatusEvent({
+        status: 'connected',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+        reason: options.reason || 'restarted',
+        timestamp: new Date().toISOString()
+      });
+      return {
+        ok: true,
+        status: 'connected',
+        bridgeUrl: activeBridgeBaseUrl,
+        port: activeBridgePort,
+        ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+        ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {})
+      };
+    }
+
+    intentionalBridgeExits.add(bridgeProcess);
+    stopManagedFastApiBridge(bridgeProcess);
+    appendDailyDebugLog(
+      'electron:bridge',
+      `FastAPI bridge restart failed health check at ${getBridgeHealthUrl()}`
+    );
+    emitBridgeStatusEvent({
+      status: 'offline',
+      bridgeUrl: activeBridgeBaseUrl,
+      port: activeBridgePort,
+      ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+      ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+      reason: 'startup_timeout',
+      timestamp: new Date().toISOString()
+    });
+    return {
+      ok: false,
+      status: 'offline',
+      bridgeUrl: activeBridgeBaseUrl,
+      port: activeBridgePort,
+      ...(options.attempt !== undefined ? { attempt: options.attempt } : {}),
+      ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+      reason: 'startup_timeout'
+    };
+  })().finally(() => {
+    bridgeRestartPromise = null;
+  });
+
+  return await bridgeRestartPromise;
 }
 
 function getWindowFromIpcEvent(event: IpcMainInvokeEvent): BrowserWindowType | null {
@@ -1412,10 +2196,12 @@ export function buildFileDialogFilters(
 
 function registerWindowControlHandlers(): void {
   ipcMain.handle('rjam-window:minimize', (event) => {
+    assertTrustedIpcSender(event, 'rjam-window:minimize');
     getWindowFromIpcEvent(event)?.minimize();
   });
 
   ipcMain.handle('rjam-window:maximize-or-restore', (event) => {
+    assertTrustedIpcSender(event, 'rjam-window:maximize-or-restore');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return false;
@@ -1429,17 +2215,35 @@ function registerWindowControlHandlers(): void {
   });
 
   ipcMain.handle('rjam-window:close', (event) => {
+    assertTrustedIpcSender(event, 'rjam-window:close');
     getWindowFromIpcEvent(event)?.close();
   });
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('get-bridge-token', () => bridgeToken);
-  ipcMain.handle('app:getVersion', () => getAppVersion());
-  ipcMain.handle('app:getPlatform', () => process.platform);
-  ipcMain.handle('app:getSafeStorageStatus', () => getSafeStorageStatus());
+  ipcMain.handle('get-bridge-token', (event) => {
+    assertTrustedIpcSender(event, 'get-bridge-token');
+    return bridgeToken;
+  });
+  ipcMain.handle('app:getVersion', (event) => {
+    assertTrustedIpcSender(event, 'app:getVersion');
+    return getAppVersion();
+  });
+  ipcMain.handle('app:getPlatform', (event) => {
+    assertTrustedIpcSender(event, 'app:getPlatform');
+    return process.platform;
+  });
+  ipcMain.handle('app:getSafeStorageStatus', (event) => {
+    assertTrustedIpcSender(event, 'app:getSafeStorageStatus');
+    return getSafeStorageStatus();
+  });
+  ipcMain.handle('bridge:restart', async (event) => {
+    assertTrustedIpcSender(event, 'bridge:restart');
+    return await restartManagedBridge({ reason: 'manual_restart', resetBudget: true });
+  });
 
   ipcMain.handle('select-folder', async (event) => {
+    assertTrustedIpcSender(event, 'select-folder');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return null;
@@ -1451,11 +2255,14 @@ function registerIpcHandlers(): void {
       return null;
     }
     const chosen = result.filePaths[0];
-    dynamicAllowedRoots.add(chosen);
+    if (isSafeAllowedRootPath(chosen)) {
+      dynamicAllowedRoots.add(chosen);
+    }
     return chosen;
   });
 
   ipcMain.handle('select-folders', async (event) => {
+    assertTrustedIpcSender(event, 'select-folders');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return [];
@@ -1467,12 +2274,15 @@ function registerIpcHandlers(): void {
       return [];
     }
     for (const chosen of result.filePaths) {
-      dynamicAllowedRoots.add(chosen);
+      if (isSafeAllowedRootPath(chosen)) {
+        dynamicAllowedRoots.add(chosen);
+      }
     }
     return result.filePaths;
   });
 
   ipcMain.handle('select-file', async (event, allowedExtensions?: string[]) => {
+    assertTrustedIpcSender(event, 'select-file');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return null;
@@ -1486,11 +2296,12 @@ function registerIpcHandlers(): void {
       return null;
     }
     const chosen = result.filePaths[0];
-    dynamicAllowedRoots.add(path.dirname(chosen));
+    dynamicAllowedFiles.add(chosen);
     return chosen;
   });
 
   ipcMain.handle('select-files', async (event, allowedExtensions?: string[]) => {
+    assertTrustedIpcSender(event, 'select-files');
     const win = getWindowFromIpcEvent(event);
     if (!win) {
       return [];
@@ -1504,42 +2315,61 @@ function registerIpcHandlers(): void {
       return [];
     }
     for (const chosen of result.filePaths) {
-      dynamicAllowedRoots.add(path.dirname(chosen));
+      dynamicAllowedOpenFiles.add(chosen);
     }
     return result.filePaths;
   });
 
-  ipcMain.handle('read-text-file', async (_event, targetPath: string) => {
-    const allowedRoots = Array.from(dynamicAllowedRoots);
-    const text = readAllowedTextFileSync(targetPath, allowedRoots);
+  ipcMain.handle('read-text-file', async (event, targetPath: string) => {
+    assertTrustedIpcSender(event, 'read-text-file');
+    const allowedFiles = Array.from(dynamicAllowedFiles);
+    const text = readAllowedTextFileSync(targetPath, allowedFiles);
     if (text === null) {
-      console.warn(`[RJ Auto Metadata security] Blocked read-text-file outside allowed selections: ${String(targetPath)}`);
+      console.warn(
+        `[RJ Auto Metadata security] Blocked read-text-file outside allowed selections: ${String(targetPath)}`
+      );
     }
     return text;
   });
 
-  ipcMain.handle('open-path', async (_event, targetPath: string) => {
+  ipcMain.handle('open-path', async (event, targetPath: string) => {
+    assertTrustedIpcSender(event, 'open-path');
     if (!targetPath || typeof targetPath !== 'string') {
       return false;
     }
-    const resolved = path.resolve(targetPath);
+    const cleaned = targetPath.trim();
+    if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
+      return false;
+    }
+    const resolved = path.resolve(cleaned);
     if (!fs.existsSync(resolved)) {
       return false;
     }
-    if (!(await isAllowedMediaPathWithRefresh(resolved))) {
-      console.warn(`[RJ Auto Metadata security] Blocked open-path outside allowed directories: ${resolved}`);
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(resolved);
+    } catch {
+      return false;
+    }
+    if (isUncOrDevicePath(canonicalPath)) {
+      return false;
+    }
+    if (!(await isAllowedMediaPathWithRefresh(canonicalPath))) {
+      console.warn(
+        `[RJ Auto Metadata security] Blocked open-path outside allowed directories: ${canonicalPath}`
+      );
       return false;
     }
 
     let stats: fs.Stats;
     try {
-      stats = fs.statSync(resolved);
+      stats = fs.statSync(canonicalPath);
     } catch {
       return false;
     }
 
     if (stats.isFile()) {
-      const ext = path.extname(resolved).toLowerCase();
+      const ext = path.extname(canonicalPath).toLowerCase();
       if (!ALLOWED_OPEN_FILE_EXTENSIONS.has(ext)) {
         return false;
       }
@@ -1547,33 +2377,68 @@ function registerIpcHandlers(): void {
       return false;
     }
 
-    const openErr = await shell.openPath(resolved);
-    return !openErr;
+    try {
+      const openErr = await shell.openPath(canonicalPath);
+      return !openErr;
+    } catch (error) {
+      appendDailyDebugLog('electron:security', `shell.openPath failed: ${formatError(error)}`);
+      return false;
+    }
   });
 
-  ipcMain.handle('show-item-in-folder', async (_event, targetPath: string) => {
+  ipcMain.handle('show-item-in-folder', async (event, targetPath: string) => {
+    assertTrustedIpcSender(event, 'show-item-in-folder');
     if (!targetPath || typeof targetPath !== 'string') {
       return false;
     }
-    const resolved = path.resolve(targetPath);
+    const cleaned = targetPath.trim();
+    if (!cleaned || cleaned.includes('\0') || isUncOrDevicePath(cleaned)) {
+      return false;
+    }
+    const resolved = path.resolve(cleaned);
     if (!fs.existsSync(resolved)) {
       return false;
     }
-    if (!(await isAllowedMediaPathWithRefresh(resolved))) {
-      console.warn(`[RJ Auto Metadata security] Blocked show-item-in-folder outside allowed directories: ${resolved}`);
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(resolved);
+    } catch {
       return false;
     }
-    shell.showItemInFolder(resolved);
-    return true;
+    if (isUncOrDevicePath(canonicalPath)) {
+      return false;
+    }
+    if (!(await isAllowedMediaPathWithRefresh(canonicalPath))) {
+      console.warn(
+        `[RJ Auto Metadata security] Blocked show-item-in-folder outside allowed directories: ${canonicalPath}`
+      );
+      return false;
+    }
+    try {
+      shell.showItemInFolder(canonicalPath);
+      return true;
+    } catch (error) {
+      appendDailyDebugLog(
+        'electron:security',
+        `shell.showItemInFolder failed: ${formatError(error)}`
+      );
+      return false;
+    }
   });
 
-  ipcMain.handle('shell:openExternal', async (_event, url: string) => {
+  ipcMain.handle('shell:openExternal', async (event, url: string) => {
+    assertTrustedIpcSender(event, 'shell:openExternal');
     if (!isAllowedExternalUrl(url)) {
       console.warn(`[RJ Auto Metadata security] Blocked external URL outside http/https: ${String(url)}`);
       return false;
     }
-    await shell.openExternal(url.trim());
-    return true;
+    try {
+      await shell.openExternal(url.trim());
+      return true;
+    } catch (error) {
+      appendDailyDebugLog('electron:security', `shell.openExternal failed: ${formatError(error)}`);
+      return false;
+    }
   });
 }
 
@@ -1582,7 +2447,14 @@ function registerAppProtocolAndCsp(): void {
   if (protocol && typeof protocol.handle === 'function') {
     protocol.handle(APP_PROTOCOL_SCHEME, async (request) => {
       const safePath = resolveAppProtocolPath(request.url, frontendRoot);
-      if (!safePath || !fs.existsSync(safePath)) {
+      if (!safePath) {
+        return new Response('Not Found', { status: 404 });
+      }
+      try {
+        if (!fs.statSync(safePath).isFile()) {
+          return new Response('Not Found', { status: 404 });
+        }
+      } catch {
         return new Response('Not Found', { status: 404 });
       }
       return net.fetch(pathToFileURL(safePath).toString());
@@ -1590,26 +2462,29 @@ function registerAppProtocolAndCsp(): void {
   }
 
   if (session?.defaultSession?.webRequest) {
-    const cspHeader = buildContentSecurityPolicy();
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       const isAppOrigin =
-        details.url.startsWith(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/`) ||
-        details.url.startsWith('file://');
+        isAllowedAppNavigationUrl(details.url) || details.url.startsWith('file://');
       if (!isAppOrigin) {
         callback({ responseHeaders: details.responseHeaders });
         return;
       }
-      callback({
-        responseHeaders: {
-          ...details.responseHeaders,
-          'Content-Security-Policy': [cspHeader]
+      const nextHeaders: Record<string, string[]> = { ...(details.responseHeaders || {}) };
+      for (const key of Object.keys(nextHeaders)) {
+        if (key.toLowerCase() === 'content-security-policy') {
+          delete nextHeaders[key];
         }
-      });
+      }
+      nextHeaders['Content-Security-Policy'] = [buildContentSecurityPolicy(activeBridgePort)];
+      callback({ responseHeaders: nextHeaders });
     });
   }
 }
 
 function showAndFocusMainWindow(): void {
+  if (!shouldHandleWindowActivation({ startupComplete, isQuitting })) {
+    return;
+  }
   if (!mainWindow || mainWindow.isDestroyed()) {
     createMainWindow();
   }
@@ -1653,14 +2528,22 @@ function createMainWindow(): void {
   mainWindow.setMenuBarVisibility(false);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!targetUrl.startsWith(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/`)) {
+    if (!isAllowedAppNavigationUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+  mainWindow.webContents.on('will-redirect', (event, targetUrl) => {
+    if (!isAllowedAppNavigationUrl(targetUrl)) {
       event.preventDefault();
     }
   });
 
   const explicitRendererUrl = (process.env.RJ_META_RENDERER_URL || '').trim();
-  if (explicitRendererUrl && explicitRendererUrl.startsWith(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/`)) {
+  if (explicitRendererUrl && isAllowedAppNavigationUrl(explicitRendererUrl)) {
     mainWindow.loadURL(explicitRendererUrl);
   } else {
     mainWindow.loadURL(`${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}/index.html`);
@@ -1672,88 +2555,152 @@ function createMainWindow(): void {
 }
 
 if (isElectronRuntime && app && typeof app.whenReady === 'function') {
-  const sessionDataDir = getElectronSessionDataDir();
+  const { userDataDir, migratedLocalStateFrom } = prepareUnifiedElectronUserDataDir();
+  if (migratedLocalStateFrom) {
+    appendDailyDebugLog(
+      'electron:security',
+      `Migrated Chromium Local State to unified userData directory (${path.basename(path.dirname(migratedLocalStateFrom))}).`
+    );
+  }
   try {
-    fs.mkdirSync(sessionDataDir, { recursive: true });
     if (typeof app.setPath === 'function') {
-      app.setPath('sessionData', sessionDataDir);
+      app.setPath('userData', userDataDir);
+      app.setPath('sessionData', userDataDir);
     }
   } catch {
-    // Fallback cleanly to default sessionData path if creation fails
+    // Fallback cleanly to default userData/sessionData paths if setPath fails
   }
   if (app.commandLine && typeof app.commandLine.appendSwitch === 'function') {
     app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
-    app.commandLine.appendSwitch('disk-cache-dir', path.join(sessionDataDir, 'Cache'));
+    app.commandLine.appendSwitch('disk-cache-dir', path.join(userDataDir, 'Cache'));
   }
+
+  process.on('uncaughtException', (error) => {
+    const safeMsg = redactBridgeLogText(error?.stack || formatError(error));
+    appendDailyDebugLog('electron:fatal', `Uncaught main exception: ${safeMsg}`);
+    console.error(`[RJ Auto Metadata fatal] Uncaught main exception: ${safeMsg}`);
+    isQuitting = true;
+    cancelScheduledBridgeRestart();
+    stopManagedFastApiBridge();
+    process.exitCode = 1;
+    try {
+      app?.exit?.(1);
+    } catch {
+      process.exit(1);
+    }
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    const safeMsg = redactBridgeLogText(
+      reason instanceof Error ? reason.stack || reason.message : String(reason)
+    );
+    appendDailyDebugLog('electron:error', `Unhandled main promise rejection: ${safeMsg}`);
+    console.error(`[RJ Auto Metadata error] Unhandled main promise rejection: ${safeMsg}`);
+  });
 
   const hasSingleInstanceLock =
     typeof app.requestSingleInstanceLock === 'function' ? app.requestSingleInstanceLock() : true;
   if (!hasSingleInstanceLock) {
+    isQuitting = true;
     app.quit();
   } else {
     app.on('second-instance', () => {
+      if (isQuitting) {
+        return;
+      }
+      if (!startupComplete) {
+        pendingSecondInstanceFocus = true;
+        return;
+      }
       showAndFocusMainWindow();
     });
 
     app.whenReady().then(async () => {
+      if (isQuitting) {
+        return;
+      }
       if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
         app.setAppUserModelId(APP_USER_MODEL_ID);
       }
-      registerAppProtocolAndCsp();
-      registerWindowControlHandlers();
-      registerIpcHandlers();
 
       try {
-        if (app.isPackaged) {
-          await startFastApiBridgeForProduction();
-        } else {
-          await startFastApiBridgeForDevelopment();
-        }
+        await startFastApiBridge();
       } catch (error) {
         console.error(`[RJ Auto Metadata bridge] Unexpected startup error: ${formatError(error)}`);
       }
 
+      if (isQuitting) {
+        cancelScheduledBridgeRestart();
+        stopManagedFastApiBridge();
+        return;
+      }
+
+      registerAppProtocolAndCsp();
+      registerWindowControlHandlers();
+      registerIpcHandlers();
       createMainWindow();
+      startupComplete = true;
+
+      if (pendingSecondInstanceFocus && !isQuitting) {
+        pendingSecondInstanceFocus = false;
+        showAndFocusMainWindow();
+      }
 
       app.on('activate', () => {
+        if (!shouldHandleWindowActivation({ startupComplete, isQuitting })) {
+          return;
+        }
         showAndFocusMainWindow();
       });
     });
   }
 
   app.on('before-quit', (event) => {
+    isQuitting = true;
+    cancelScheduledBridgeRestart();
     if (quitCleanupDone) {
       return;
     }
     if (managedBridgeProcess && !managedBridgeProcess.killed) {
       event.preventDefault();
-      if (isQuitting) {
+      if (quitShutdownInProgress) {
         return;
       }
-      isQuitting = true;
+      quitShutdownInProgress = true;
+      intentionalBridgeExits.add(managedBridgeProcess);
       void shutdownAndStopManagedBridge().finally(() => {
         quitCleanupDone = true;
         app.quit();
       });
+      return;
     }
+    quitCleanupDone = true;
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
+      isQuitting = true;
+      cancelScheduledBridgeRestart();
       app.quit();
     }
   });
 
   process.on('exit', () => {
+    isQuitting = true;
+    cancelScheduledBridgeRestart();
     stopManagedFastApiBridge();
   });
 
   process.on('SIGINT', () => {
+    isQuitting = true;
+    cancelScheduledBridgeRestart();
     stopManagedFastApiBridge();
     process.exit(0);
   });
 
   process.on('SIGTERM', () => {
+    isQuitting = true;
+    cancelScheduledBridgeRestart();
     stopManagedFastApiBridge();
     process.exit(0);
   });
