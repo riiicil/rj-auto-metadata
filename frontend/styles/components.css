@@ -429,6 +429,10 @@
     line-height: 1.45;
   }
 
+  .textarea-control.is-keys-masked {
+    -webkit-text-security: disc;
+  }
+
   .input-control:focus,
   .textarea-control:focus {
     border-color: var(--accent-primary);
@@ -2010,6 +2014,53 @@
     display: flex;
     flex-direction: column;
     padding: 0;
+  }
+
+  .modal-inline-confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--status-amber-soft);
+    border-top: 1px solid var(--status-amber-border);
+    color: var(--text-ink);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .modal-inline-confirm[hidden] {
+    display: none;
+  }
+
+  .modal-inline-confirm--danger {
+    background: var(--status-red-soft);
+    border-top-color: var(--status-red-border);
+  }
+
+  .modal-inline-confirm-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .modal-inline-confirm-text > svg {
+    flex-shrink: 0;
+    width: 15px;
+    height: 15px;
+    color: var(--status-amber);
+  }
+
+  .modal-inline-confirm--danger .modal-inline-confirm-text > svg {
+    color: var(--status-red);
+  }
+
+  .modal-inline-confirm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
   }
 
   .modal-footer {

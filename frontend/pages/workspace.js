@@ -56,13 +56,12 @@ function cloneSettings(raw = {}) {
 }
 
 const BULLET_MASK_CHAR = '\u2022';
-const BULLET_MASK_LINE_RE = /^\u2022+$/;
-const DEFAULT_MASKED_KEY_LEN = 36;
-const MIN_MASKED_KEY_LEN = 4;
-const MAX_MASKED_KEY_LEN = 72;
+const DEFAULT_API_KEYS_PLACEHOLDER = 'Paste API key(s) one per line or comma-separated...';
+const LOCKED_API_KEYS_PLACEHOLDER =
+  'Stored key(s) locked (safeStorage unavailable). Paste new key(s) to replace...';
 
-function isBulletMaskLine(line) {
-  return BULLET_MASK_LINE_RE.test(String(line || '').trim());
+function containsBulletMaskChar(value) {
+  return String(value || '').includes(BULLET_MASK_CHAR);
 }
 
 function splitKeyLinesPreserveOrder(rawText) {
@@ -72,12 +71,19 @@ function splitKeyLinesPreserveOrder(rawText) {
     .filter(Boolean);
 }
 
-function clampMaskedDisplayLength(rawLen) {
-  const num = Number(rawLen);
-  if (!Number.isFinite(num) || num <= 0) {
-    return DEFAULT_MASKED_KEY_LEN;
+function isPlaintextKeyList(keys) {
+  if (!Array.isArray(keys) || keys.length === 0) {
+    return false;
   }
-  return Math.min(MAX_MASKED_KEY_LEN, Math.max(MIN_MASKED_KEY_LEN, Math.round(num)));
+  return keys.every((key) => {
+    const trimmed = String(key || '').trim();
+    return (
+      Boolean(trimmed) &&
+      !isMaskedKeyPlaceholder(trimmed) &&
+      !containsBulletMaskChar(trimmed) &&
+      !trimmed.startsWith('enc:v1:')
+    );
+  });
 }
 
 function getMediaFallbackIcon(mediaType) {
@@ -132,14 +138,16 @@ export function mountWorkspacePage(container, ctx) {
   let draft = cloneSettings(initialState.settings);
   let activeProvider = draft.provider || 'Gemini';
   let keysMasked = true;
-  let revealedProvider = '';
-  let revealedDirty = false;
   let disposed = false;
   let revealSeq = 0;
+  let hydrateKeysSeq = 0;
   let providerSeq = 0;
   let verifySeq = 0;
   let fetchModelsSeq = 0;
-  const maskedKeySlotsByProvider = {};
+  const realKeysByProvider = Object.create(null);
+  const keysDirtyByProvider = Object.create(null);
+  const keysLockedByProvider = Object.create(null);
+  const keysEditedDuringHydration = Object.create(null);
   const keyLengthsByProvider = {};
   let showAllModels = false;
   const modelCatalogByProvider = {};
@@ -557,99 +565,73 @@ export function mountWorkspacePage(container, ctx) {
     return Array.isArray(fromStore) ? fromStore : [];
   }
 
-  function buildHiddenKeyDisplayLines(providerName, rawKeys, explicitLengths = null) {
-    const keyList = Array.isArray(rawKeys)
-      ? rawKeys.map((k) => String(k || '').trim()).filter(Boolean)
-      : parseApiKeysInput(rawKeys || '');
-    const lengthHints = Array.isArray(explicitLengths)
-      ? explicitLengths
-      : getKnownKeyLengths(providerName);
-    const slots = [];
-    const lines = keyList.map((key, idx) => {
-      const canonicalMask = isBulletMaskLine(key)
-        ? (maskedKeySlotsByProvider[providerName]?.[idx]?.canonicalMask || key)
-        : key;
-      const hintLen = Number(lengthHints?.[idx] || 0);
-      const inferredLen =
-        hintLen > 0
-          ? hintLen
-          : !isMaskedKeyPlaceholder(key) && !isBulletMaskLine(key) && !key.startsWith('enc:v1:')
-            ? key.length
-            : DEFAULT_MASKED_KEY_LEN;
-      const displayLen = clampMaskedDisplayLength(inferredLen);
-      const displayLine = BULLET_MASK_CHAR.repeat(displayLen);
-      slots.push({ displayLine, canonicalMask, length: inferredLen });
-      return displayLine;
-    });
-    maskedKeySlotsByProvider[providerName] = slots;
-    return lines;
+  function syncRealKeysCacheWithIncomingSettings(nextSettings) {
+    const incomingMap = nextSettings?.api_keys_by_provider;
+    for (const prov of Object.keys(realKeysByProvider)) {
+      const cached = realKeysByProvider[prov];
+      const incoming = Array.isArray(incomingMap?.[prov]) ? incomingMap[prov] : [];
+      if (incoming.length === 0) {
+        if (!keysDirtyByProvider[prov]) {
+          delete realKeysByProvider[prov];
+          delete keysLockedByProvider[prov];
+        }
+        continue;
+      }
+      const matchesCached =
+        Array.isArray(cached) &&
+        incoming.length === cached.length &&
+        incoming.every((entry, idx) => {
+          const maskedEntry = String(entry || '').trim();
+          const realEntry = String(cached[idx] || '').trim();
+          return (
+            maskedEntry === realEntry ||
+            maskedEntry === maskKeyForDisplay(realEntry) ||
+            maskedEntry === '****'
+          );
+        });
+      if (matchesCached) {
+        draft.api_keys_by_provider = {
+          ...(draft.api_keys_by_provider || {}),
+          [prov]: [...cached]
+        };
+      } else if (!keysDirtyByProvider[prov]) {
+        delete realKeysByProvider[prov];
+        delete keysLockedByProvider[prov];
+      }
+    }
   }
 
   function resolveApiKeysFromInput(providerName, rawText) {
-    if (!keysMasked) {
-      const dedupedPlain = parseApiKeysInput(rawText || '');
-      keyLengthsByProvider[providerName] = dedupedPlain.map((k) => k.length);
-      return dedupedPlain;
-    }
     const rawLines = splitKeyLinesPreserveOrder(rawText || '');
-    const slots = maskedKeySlotsByProvider[providerName] || [];
-    const fallbackSaved = Array.isArray(draft.api_keys_by_provider?.[providerName])
-      ? draft.api_keys_by_provider[providerName]
-      : [];
-    const usedSlots = new Set();
-    const seenResolved = new Set();
-    const resolved = [];
-    const nextLengths = [];
-    for (let idx = 0; idx < rawLines.length; idx += 1) {
-      const line = rawLines[idx];
-      let mappedKey = line;
-      let mappedLen = line.length;
-      if (isBulletMaskLine(line)) {
-        if (idx < slots.length && !usedSlots.has(idx) && slots[idx].displayLine === line) {
-          usedSlots.add(idx);
-          mappedKey = slots[idx].canonicalMask;
-          mappedLen = slots[idx].length;
-        } else {
-          const matchIdx = slots.findIndex(
-            (slot, slotIdx) => !usedSlots.has(slotIdx) && slot.displayLine === line
-          );
-          if (matchIdx >= 0) {
-            usedSlots.add(matchIdx);
-            mappedKey = slots[matchIdx].canonicalMask;
-            mappedLen = slots[matchIdx].length;
-          } else if (idx < slots.length && !usedSlots.has(idx)) {
-            usedSlots.add(idx);
-            mappedKey = slots[idx].canonicalMask;
-            mappedLen = slots[idx].length;
-          } else if (idx < fallbackSaved.length && !isBulletMaskLine(fallbackSaved[idx])) {
-            mappedKey = fallbackSaved[idx];
-            mappedLen = getKnownKeyLengths(providerName)[idx] || DEFAULT_MASKED_KEY_LEN;
-          }
-        }
-        // Never allow raw Unicode bullet placeholders to leak into saved settings or HTTP headers
-        if (isBulletMaskLine(mappedKey)) {
-          continue;
-        }
-      } else if (isMaskedKeyPlaceholder(line)) {
-        mappedLen = getKnownKeyLengths(providerName)[idx] || DEFAULT_MASKED_KEY_LEN;
+    const seen = new Set();
+    const cleanKeys = [];
+    let hadBulletChars = false;
+    for (const line of rawLines) {
+      if (containsBulletMaskChar(line)) {
+        hadBulletChars = true;
+        continue;
       }
-      // Preserve distinct masked placeholders (including multiple '****' short keys), dedupe duplicate plaintext pastes
-      if (mappedKey === '****' || !seenResolved.has(mappedKey)) {
-        if (mappedKey !== '****') {
-          seenResolved.add(mappedKey);
+      if (line === '****' || !seen.has(line)) {
+        if (line !== '****') {
+          seen.add(line);
         }
-        resolved.push(mappedKey);
-        nextLengths.push(mappedLen);
+        cleanKeys.push(line);
       }
     }
-    keyLengthsByProvider[providerName] = nextLengths;
-    return resolved;
+    if (cleanKeys.length > 0 && isPlaintextKeyList(cleanKeys)) {
+      keyLengthsByProvider[providerName] = cleanKeys.map((k) => k.length);
+    } else if (cleanKeys.length === 0 && !hadBulletChars) {
+      keyLengthsByProvider[providerName] = [];
+    }
+    return { keys: cleanKeys, hadBulletChars };
   }
 
   function applyKeyMaskStyle() {
     if (!apiKeysInput) {
       return;
     }
+    apiKeysInput.readOnly = false;
+    apiKeysInput.classList.toggle('is-keys-masked', keysMasked);
     apiKeysInput.style.webkitTextSecurity = keysMasked ? 'disc' : 'none';
     if (toggleKeysMaskBtn) {
       const maskLabel = keysMasked ? 'Show API keys' : 'Hide API keys';
@@ -660,89 +642,113 @@ export function mountWorkspacePage(container, ctx) {
   }
   applyKeyMaskStyle();
 
+  const handleMaskedClipboard = (event) => {
+    if (keysMasked) {
+      event.preventDefault();
+    }
+  };
+  apiKeysInput?.addEventListener('copy', handleMaskedClipboard);
+  apiKeysInput?.addEventListener('cut', handleMaskedClipboard);
+  cleanupFns.push(() => {
+    apiKeysInput?.removeEventListener('copy', handleMaskedClipboard);
+    apiKeysInput?.removeEventListener('cut', handleMaskedClipboard);
+  });
+
+  async function hydrateRealKeysForProvider(providerName, { showErrorToast = false } = {}) {
+    if (typeof api?.revealProviderKeys !== 'function') {
+      return null;
+    }
+    const seq = ++hydrateKeysSeq;
+    const reqProviderSeq = providerSeq;
+    keysEditedDuringHydration[providerName] = false;
+    try {
+      if (autosave?.hasPending?.()) {
+        await autosave.flush();
+      }
+      const res = await api.revealProviderKeys(providerName);
+      if (
+        disposed ||
+        seq !== hydrateKeysSeq ||
+        reqProviderSeq !== providerSeq ||
+        activeProvider !== providerName
+      ) {
+        return null;
+      }
+      const revealedKeys = Array.isArray(res?.api_keys)
+        ? res.api_keys
+            .map((k) => String(k || '').trim())
+            .filter((k) => Boolean(k) && !containsBulletMaskChar(k))
+        : [];
+      const storedKeys = Array.isArray(draft.api_keys_by_provider?.[providerName])
+        ? draft.api_keys_by_provider[providerName]
+        : [];
+      if (revealedKeys.length === 0 && storedKeys.length > 0) {
+        keysLockedByProvider[providerName] = true;
+        if (apiKeysInput && !keysEditedDuringHydration[providerName]) {
+          apiKeysInput.value = '';
+          apiKeysInput.placeholder = LOCKED_API_KEYS_PLACEHOLDER;
+        }
+        updateApiKeysLabel(storedKeys);
+        return null;
+      }
+      delete keysLockedByProvider[providerName];
+      realKeysByProvider[providerName] = [...revealedKeys];
+      keyLengthsByProvider[providerName] = revealedKeys.map((k) => k.length);
+      if (!keysEditedDuringHydration[providerName]) {
+        draft.api_keys_by_provider = {
+          ...(draft.api_keys_by_provider || {}),
+          [providerName]: [...revealedKeys]
+        };
+        if (apiKeysInput) {
+          apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.value = revealedKeys.join('\n');
+        }
+        updateApiKeysLabel(revealedKeys);
+      }
+      return revealedKeys;
+    } catch (err) {
+      if (showErrorToast && !disposed && activeProvider === providerName) {
+        showToast(err?.detail || err?.message || 'Failed to reveal API keys', 'error');
+      }
+      return null;
+    }
+  }
+
   toggleKeysMaskBtn?.addEventListener('click', async () => {
     const targetProvider = activeProvider;
     const seq = ++revealSeq;
 
     if (keysMasked) {
-      if (typeof api?.revealProviderKeys === 'function') {
+      const needsHydrate =
+        !Array.isArray(realKeysByProvider[targetProvider]) &&
+        typeof api?.revealProviderKeys === 'function';
+      if (needsHydrate) {
         toggleKeysMaskBtn.disabled = true;
         try {
-          if (autosave?.hasPending?.()) {
-            await autosave.flush();
-          }
-          const res = await api.revealProviderKeys(targetProvider);
+          const revealed = await hydrateRealKeysForProvider(targetProvider, {
+            showErrorToast: true
+          });
           if (disposed || seq !== revealSeq || activeProvider !== targetProvider) {
             return;
           }
-          const revealedKeys = Array.isArray(res?.api_keys)
-            ? res.api_keys.map((k) => String(k || '').trim()).filter(Boolean)
-            : [];
-          keysMasked = false;
-          revealedProvider = targetProvider;
-          revealedDirty = false;
-          keyLengthsByProvider[targetProvider] = revealedKeys.map((k) => k.length);
-          draft.api_keys_by_provider = {
-            ...(draft.api_keys_by_provider || {}),
-            [targetProvider]: [...revealedKeys]
-          };
-          if (apiKeysInput) {
-            apiKeysInput.value = revealedKeys.join('\n');
-          }
-          updateApiKeysLabel(revealedKeys);
-          applyKeyMaskStyle();
-        } catch (err) {
-          if (!disposed && seq === revealSeq && activeProvider === targetProvider) {
+          if (revealed === null && (draft.api_keys_by_provider?.[targetProvider]?.length || 0) > 0) {
             keysMasked = true;
             applyKeyMaskStyle();
-            showToast(err?.detail || err?.message || 'Failed to reveal API keys', 'error');
+            return;
           }
         } finally {
           if (toggleKeysMaskBtn && !disposed && seq === revealSeq) {
             toggleKeysMaskBtn.disabled = false;
           }
         }
-        return;
       }
-
       keysMasked = false;
-      revealedProvider = targetProvider;
-      revealedDirty = false;
       applyKeyMaskStyle();
       return;
     }
 
     keysMasked = true;
     applyKeyMaskStyle();
-    if (revealedProvider === targetProvider) {
-      if (revealedDirty && autosave?.hasPending?.()) {
-        await autosave.flush();
-        if (disposed || seq !== revealSeq || activeProvider !== targetProvider) {
-          return;
-        }
-      }
-      const currentKeys = parseApiKeysInput(apiKeysInput?.value || '');
-      const exactLengths = currentKeys.map((k) => k.length);
-      keyLengthsByProvider[targetProvider] = exactLengths;
-      const storedKeys = store.getState().settings?.api_keys_by_provider?.[targetProvider];
-      const nextMasked =
-        !revealedDirty &&
-        Array.isArray(storedKeys) &&
-        storedKeys.length === currentKeys.length
-          ? [...storedKeys]
-          : currentKeys.map(maskKeyForDisplay);
-      draft.api_keys_by_provider = {
-        ...(draft.api_keys_by_provider || {}),
-        [targetProvider]: nextMasked
-      };
-      const hiddenLines = buildHiddenKeyDisplayLines(targetProvider, nextMasked, exactLengths);
-      if (apiKeysInput) {
-        apiKeysInput.value = hiddenLines.join('\n');
-      }
-      updateApiKeysLabel(nextMasked);
-      revealedProvider = '';
-      revealedDirty = false;
-    }
   });
 
   container.querySelectorAll('[data-toggle-section]').forEach((btn) => {
@@ -781,11 +787,29 @@ export function mountWorkspacePage(container, ctx) {
     if (!activeProvider) {
       return;
     }
-    const parsedKeys = resolveApiKeysFromInput(activeProvider, apiKeysInput?.value || '');
-    draft.api_keys_by_provider = {
-      ...(draft.api_keys_by_provider || {}),
-      [activeProvider]: parsedKeys
-    };
+    const rawVal = apiKeysInput?.value || '';
+    const existingKeys = Array.isArray(draft.api_keys_by_provider?.[activeProvider])
+      ? draft.api_keys_by_provider[activeProvider]
+      : [];
+    const awaitingHydration =
+      !rawVal.trim() &&
+      existingKeys.length > 0 &&
+      (Boolean(keysLockedByProvider[activeProvider]) ||
+        (!Array.isArray(realKeysByProvider[activeProvider]) &&
+          typeof api?.revealProviderKeys === 'function'));
+
+    if (!awaitingHydration) {
+      const { keys: parsedKeys, hadBulletChars } = resolveApiKeysFromInput(activeProvider, rawVal);
+      if (!(hadBulletChars && parsedKeys.length === 0 && existingKeys.length > 0)) {
+        draft.api_keys_by_provider = {
+          ...(draft.api_keys_by_provider || {}),
+          [activeProvider]: parsedKeys
+        };
+        if (parsedKeys.length === 0 || isPlaintextKeyList(parsedKeys)) {
+          realKeysByProvider[activeProvider] = [...parsedKeys];
+        }
+      }
+    }
     const meta = findProviderMeta(activeProvider);
     if (meta?.is_custom || activeProvider.toLowerCase() === 'custom') {
       draft.custom_base_url = customUrlInput?.value?.trim() || '';
@@ -805,34 +829,19 @@ export function mountWorkspacePage(container, ctx) {
     value: activeProvider,
     onChange: (nextProvider) => {
       const prevProvider = activeProvider;
-      const wasRevealed = !keysMasked && revealedProvider === prevProvider;
-      const wasDirty = revealedDirty;
-
       flushActiveProviderIntoDraft();
-      const flushedKeys = [...(draft.api_keys_by_provider?.[prevProvider] || [])];
-      if (wasRevealed) {
-        keyLengthsByProvider[prevProvider] = flushedKeys.map((k) => k.length);
-        const storedKeys = store.getState().settings?.api_keys_by_provider?.[prevProvider];
-        const maskedPrev =
-          !wasDirty && Array.isArray(storedKeys) && storedKeys.length === flushedKeys.length
-            ? [...storedKeys]
-            : flushedKeys.map(maskKeyForDisplay);
-        draft.api_keys_by_provider = {
-          ...(draft.api_keys_by_provider || {}),
-          [prevProvider]: maskedPrev
-        };
-      }
 
       const prevPatch = {
-        api_keys_by_provider: {
-          ...(draft.api_keys_by_provider || {}),
-          ...(wasRevealed && wasDirty ? { [prevProvider]: flushedKeys } : {})
-        },
+        ...(keysDirtyByProvider[prevProvider]
+          ? { api_keys_by_provider: draft.api_keys_by_provider }
+          : {}),
         custom_base_url: draft.custom_base_url,
         selected_model_by_provider: draft.selected_model_by_provider
       };
+      delete keysDirtyByProvider[prevProvider];
 
       revealSeq += 1;
+      hydrateKeysSeq += 1;
       providerSeq += 1;
       verifySeq += 1;
       fetchModelsSeq += 1;
@@ -844,8 +853,6 @@ export function mountWorkspacePage(container, ctx) {
         fetchModelsBtn.disabled = false;
       }
       keysMasked = true;
-      revealedProvider = '';
-      revealedDirty = false;
       applyKeyMaskStyle();
 
       activeProvider = nextProvider;
@@ -1233,29 +1240,57 @@ export function mountWorkspacePage(container, ctx) {
       customUrlInput.title = isCustom ? 'Editable custom endpoint URL' : 'Preset endpoint URL';
     }
 
-    const keys = draft.api_keys_by_provider?.[providerName] || [];
+    const keys = Array.isArray(draft.api_keys_by_provider?.[providerName])
+      ? draft.api_keys_by_provider[providerName]
+      : [];
     if (apiKeysInput) {
-      const keepRevealed = !keysMasked && revealedProvider === providerName;
-      if (document.activeElement !== apiKeysInput && !keepRevealed) {
-        if (keysMasked) {
-          const hiddenLines = buildHiddenKeyDisplayLines(providerName, keys);
-          apiKeysInput.value = hiddenLines.join('\n');
-        } else {
-          apiKeysInput.value = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
+      applyKeyMaskStyle();
+      if (Array.isArray(realKeysByProvider[providerName])) {
+        const cached = realKeysByProvider[providerName];
+        if (document.activeElement !== apiKeysInput) {
+          apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.value = cached.join('\n');
         }
-      } else if (keysMasked && keys.length > 0 && !(maskedKeySlotsByProvider[providerName]?.length > 0)) {
-        buildHiddenKeyDisplayLines(providerName, keys);
-      }
-      const activeKeysList = keepRevealed
-        ? parseApiKeysInput(apiKeysInput.value)
-        : resolveApiKeysFromInput(providerName, apiKeysInput.value);
-      if (keepRevealed) {
         draft.api_keys_by_provider = {
           ...(draft.api_keys_by_provider || {}),
-          [providerName]: activeKeysList
+          [providerName]: [...cached]
         };
+        updateApiKeysLabel(cached);
+      } else if (keys.length === 0) {
+        realKeysByProvider[providerName] = [];
+        delete keysLockedByProvider[providerName];
+        if (document.activeElement !== apiKeysInput) {
+          apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.value = '';
+        }
+        updateApiKeysLabel([]);
+      } else if (isPlaintextKeyList(keys)) {
+        realKeysByProvider[providerName] = [...keys];
+        delete keysLockedByProvider[providerName];
+        if (document.activeElement !== apiKeysInput) {
+          apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.value = keys.join('\n');
+        }
+        updateApiKeysLabel(keys);
+      } else if (typeof api?.revealProviderKeys === 'function') {
+        if (document.activeElement !== apiKeysInput) {
+          apiKeysInput.placeholder = keysLockedByProvider[providerName]
+            ? LOCKED_API_KEYS_PLACEHOLDER
+            : DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.value = '';
+        }
+        updateApiKeysLabel(keys);
+        void hydrateRealKeysForProvider(providerName);
+      } else {
+        const cleanFallback = keys
+          .map((k) => String(k || '').trim())
+          .filter((k) => Boolean(k) && !containsBulletMaskChar(k));
+        if (document.activeElement !== apiKeysInput) {
+          apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.value = cleanFallback.join('\n');
+        }
+        updateApiKeysLabel(cleanFallback);
       }
-      updateApiKeysLabel(activeKeysList);
     }
 
     const cat = modelCatalogByProvider[providerName];
@@ -1400,12 +1435,14 @@ export function mountWorkspacePage(container, ctx) {
   function hydrateInspectorFromSettings(nextSettings) {
     draft = cloneSettings(nextSettings);
     syncKnownKeyLengthsFromSettings(draft);
+    syncRealKeysCacheWithIncomingSettings(nextSettings);
     const nextProvider = draft.provider || 'Gemini';
     if (nextProvider !== activeProvider) {
       providerSeq += 1;
       verifySeq += 1;
       fetchModelsSeq += 1;
       revealSeq += 1;
+      hydrateKeysSeq += 1;
       if (verifyKeysBtn) {
         verifyKeysBtn.disabled = false;
       }
@@ -3035,7 +3072,7 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     const targetProvider = activeProvider;
-    const parsedCurrent = resolveApiKeysFromInput(targetProvider, apiKeysInput?.value || '');
+    const { keys: parsedCurrent } = resolveApiKeysFromInput(targetProvider, apiKeysInput?.value || '');
     let baseKeys =
       parsedCurrent.length > 0
         ? parsedCurrent
@@ -3066,32 +3103,27 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     const survivingLengths = survivingKeys.map((k, idx) =>
-      !isMaskedKeyPlaceholder(k) && !isBulletMaskLine(k)
+      !isMaskedKeyPlaceholder(k) && !containsBulletMaskChar(k)
         ? k.length
-        : (getKnownKeyLengths(targetProvider)[idx] || DEFAULT_MASKED_KEY_LEN)
+        : (getKnownKeyLengths(targetProvider)[idx] || 36)
     );
     keyLengthsByProvider[targetProvider] = survivingLengths;
+    if (survivingKeys.length === 0 || isPlaintextKeyList(survivingKeys)) {
+      realKeysByProvider[targetProvider] = [...survivingKeys];
+    }
+    delete keysLockedByProvider[targetProvider];
+    keysDirtyByProvider[targetProvider] = false;
 
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [targetProvider]: [...survivingKeys]
     };
     if (apiKeysInput) {
-      if (keysMasked) {
-        const hiddenLines = buildHiddenKeyDisplayLines(
-          targetProvider,
-          survivingKeys.map(maskKeyForDisplay),
-          survivingLengths
-        );
-        apiKeysInput.value = hiddenLines.join('\n');
-      } else {
-        apiKeysInput.value = survivingKeys.join('\n');
-      }
+      apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+      apiKeysInput.value = survivingKeys.join('\n');
+      applyKeyMaskStyle();
     }
     updateApiKeysLabel(survivingKeys);
-    if (!keysMasked && revealedProvider === targetProvider) {
-      revealedDirty = false;
-    }
 
     let nextIdx = 0;
     verifyResults = verifyResults
@@ -3124,11 +3156,29 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   apiKeysInput?.addEventListener('input', () => {
-    const parsed = resolveApiKeysFromInput(activeProvider, apiKeysInput.value);
-    if (!keysMasked) {
-      revealedProvider = activeProvider;
-      revealedDirty = true;
+    keysEditedDuringHydration[activeProvider] = true;
+    const existingKeys = Array.isArray(draft.api_keys_by_provider?.[activeProvider])
+      ? draft.api_keys_by_provider[activeProvider]
+      : [];
+    const { keys: parsed, hadBulletChars } = resolveApiKeysFromInput(
+      activeProvider,
+      apiKeysInput.value
+    );
+    if (hadBulletChars) {
+      setAiBanner({
+        tone: 'warning',
+        message: 'API keys cannot contain bullet mask characters. Enter or paste valid API keys.'
+      });
+      if (parsed.length === 0 && existingKeys.length > 0) {
+        return;
+      }
     }
+    if (parsed.length === 0 || isPlaintextKeyList(parsed)) {
+      realKeysByProvider[activeProvider] = [...parsed];
+    }
+    delete keysLockedByProvider[activeProvider];
+    keysDirtyByProvider[activeProvider] = true;
+    apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: parsed
@@ -3146,16 +3196,19 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   container.querySelector('#wsClearKeysBtn')?.addEventListener('click', () => {
+    keysEditedDuringHydration[activeProvider] = true;
     if (apiKeysInput) {
       apiKeysInput.value = '';
+      apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
     }
-    maskedKeySlotsByProvider[activeProvider] = [];
+    realKeysByProvider[activeProvider] = [];
+    delete keysLockedByProvider[activeProvider];
+    keysDirtyByProvider[activeProvider] = true;
     keyLengthsByProvider[activeProvider] = [];
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: []
     };
-    revealedDirty = false;
     updateApiKeysLabel([]);
     verifyResults = [];
     verifyDetailsOpen = false;
@@ -3176,21 +3229,21 @@ export function mountWorkspacePage(container, ctx) {
       showToast('Unable to read selected key file', 'error');
       return;
     }
-    const parsed = parseApiKeysInput(content);
+    const parsed = parseApiKeysInput(content).filter((k) => !containsBulletMaskChar(k));
     const importedLengths = parsed.map((k) => k.length);
+    keysEditedDuringHydration[activeProvider] = true;
     keyLengthsByProvider[activeProvider] = importedLengths;
+    realKeysByProvider[activeProvider] = [...parsed];
+    delete keysLockedByProvider[activeProvider];
+    keysDirtyByProvider[activeProvider] = true;
     draft.api_keys_by_provider = {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: parsed
     };
     if (apiKeysInput) {
-      apiKeysInput.value = keysMasked
-        ? buildHiddenKeyDisplayLines(activeProvider, parsed, importedLengths).join('\n')
-        : parsed.join('\n');
-    }
-    if (!keysMasked) {
-      revealedProvider = activeProvider;
-      revealedDirty = true;
+      apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
+      apiKeysInput.value = parsed.join('\n');
+      applyKeyMaskStyle();
     }
     updateApiKeysLabel(parsed);
     showToast(`Imported ${parsed.length} key(s)`, 'success');
@@ -3556,6 +3609,13 @@ export function mountWorkspacePage(container, ctx) {
     verifySeq += 1;
     fetchModelsSeq += 1;
     revealSeq += 1;
+    hydrateKeysSeq += 1;
+    for (const key of Object.keys(realKeysByProvider)) {
+      delete realKeysByProvider[key];
+    }
+    if (apiKeysInput) {
+      apiKeysInput.value = '';
+    }
     cleanupFns.forEach((fn) => fn());
   };
 }

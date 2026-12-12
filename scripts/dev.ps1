@@ -2,16 +2,19 @@
 .SYNOPSIS
     Development startup script for RJ Auto Metadata.
 .DESCRIPTION
-    Starts the FastAPI backend via backend/run.py with a shared RJ_BRIDGE_TOKEN,
-    verifies /health and authenticated /api/settings, and launches the Electron
-    desktop shell against the Zero-Build Vanilla ESM UI.
-    Guarantees graceful shutdown + taskkill /T /F teardown in its finally block.
+    Launches the Electron desktop shell in development mode so Electron owns
+    FastAPI backend spawning, OS safeStorage (RJ_SAFE_STORAGE_KEY) injection,
+    and clean process-tree teardown on the configured loopback port.
+    With -SmokeTest, starts backend/run.py directly to verify /health and
+    authenticated /api/settings, then tears down the backend process tree.
 .EXAMPLE
     .\scripts\dev.ps1
+    .\scripts\dev.ps1 -Port 8770
     .\scripts\dev.ps1 -SmokeTest
 #>
 [CmdletBinding()]
 param(
+    [ValidateRange(1, 65535)]
     [int]$Port = 8765,
     [switch]$SmokeTest
 )
@@ -54,9 +57,7 @@ if (-not $env:RJ_BRIDGE_TOKEN) {
 
 $env:RJ_BRIDGE_HOST = '127.0.0.1'
 $env:RJ_BRIDGE_PORT = "$Port"
-if (-not $env:RJ_META_BRIDGE_URL) {
-    $env:RJ_META_BRIDGE_URL = "http://127.0.0.1:$Port"
-}
+$env:RJ_META_BRIDGE_URL = "http://127.0.0.1:$Port"
 $env:PYTHONUTF8 = '1'
 $env:PYTHONUNBUFFERED = '1'
 
@@ -95,55 +96,55 @@ if ($clearedStale) {
     Start-Sleep -Milliseconds 250
 }
 
-Write-Host "[1/2] Starting FastAPI Backend (backend/run.py on 127.0.0.1:$Port)..." -ForegroundColor Cyan
-$backendProc = Start-Process -FilePath $pythonExe `
-    -ArgumentList $backendEntry `
-    -WorkingDirectory $RepoRoot `
-    -PassThru `
-    -NoNewWindow
-
+$backendProc = $null
 $exitCode = 0
 
 try {
-    $healthUrl = "http://127.0.0.1:$Port/health"
-    $settingsUrl = "http://127.0.0.1:$Port/api/settings"
-    $backendReady = $false
-
-    for ($i = 0; $i -lt 40; $i++) {
-        if ($backendProc.HasExited) {
-            throw "Backend process exited prematurely with code $($backendProc.ExitCode)."
-        }
-        try {
-            $res = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
-            if ($res.StatusCode -eq 200) {
-                $backendReady = $true
-                break
-            }
-        } catch {
-            Start-Sleep -Milliseconds 300
-        }
-    }
-
-    if (-not $backendReady) {
-        throw "Backend health check timed out at $healthUrl."
-    }
-
-    $authRes = Invoke-WebRequest -Uri $settingsUrl `
-        -Headers @{ 'X-Bridge-Token' = $env:RJ_BRIDGE_TOKEN } `
-        -UseBasicParsing `
-        -TimeoutSec 3 `
-        -ErrorAction Stop
-
-    if ($authRes.StatusCode -ne 200) {
-        throw "Authenticated /api/settings probe returned HTTP $($authRes.StatusCode)."
-    }
-
-    Write-Host "      Backend online at http://127.0.0.1:$Port (/health 200, /api/settings 200)." -ForegroundColor Gray
-
     if ($SmokeTest) {
+        Write-Host "[1/1] Starting FastAPI Backend Smoke Probe (backend/run.py on 127.0.0.1:$Port)..." -ForegroundColor Cyan
+        $backendProc = Start-Process -FilePath $pythonExe `
+            -ArgumentList @("`"$backendEntry`"") `
+            -WorkingDirectory $RepoRoot `
+            -PassThru `
+            -NoNewWindow
+
+        $healthUrl = "http://127.0.0.1:$Port/health"
+        $settingsUrl = "http://127.0.0.1:$Port/api/settings"
+        $backendReady = $false
+
+        for ($i = 0; $i -lt 40; $i++) {
+            if ($backendProc.HasExited) {
+                throw "Backend process exited prematurely with code $($backendProc.ExitCode)."
+            }
+            try {
+                $res = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+                if ($res.StatusCode -eq 200) {
+                    $backendReady = $true
+                    break
+                }
+            } catch {
+                Start-Sleep -Milliseconds 300
+            }
+        }
+
+        if (-not $backendReady) {
+            throw "Backend health check timed out at $healthUrl."
+        }
+
+        $authRes = Invoke-WebRequest -Uri $settingsUrl `
+            -Headers @{ 'X-Bridge-Token' = $env:RJ_BRIDGE_TOKEN } `
+            -UseBasicParsing `
+            -TimeoutSec 3 `
+            -ErrorAction Stop
+
+        if ($authRes.StatusCode -ne 200) {
+            throw "Authenticated /api/settings probe returned HTTP $($authRes.StatusCode)."
+        }
+
+        Write-Host "      Backend online at http://127.0.0.1:$Port (/health 200, /api/settings 200)." -ForegroundColor Gray
         Write-Host "[SMOKE_OK] Shared RJ_BRIDGE_TOKEN verified; skipping Electron GUI launch." -ForegroundColor Green
     } else {
-        Write-Host "[2/2] Launching Electron Shell (Zero-Build Vanilla ESM)..." -ForegroundColor Cyan
+        Write-Host "[1/1] Launching Electron Shell on 127.0.0.1:$Port (Electron owns FastAPI + OS safeStorage)..." -ForegroundColor Cyan
         & pnpm --filter @rj-auto-metadata/electron dev
         if ($LASTEXITCODE -ne 0) {
             $exitCode = $LASTEXITCODE
@@ -153,21 +154,23 @@ try {
     Write-Error $_
     $exitCode = 1
 } finally {
-    Write-Host "`nStopping RJ Auto Metadata FastAPI process tree..." -ForegroundColor Cyan
-    $shutdownUrl = "http://127.0.0.1:$Port/api/system/shutdown"
-    try {
-        Invoke-WebRequest -Uri $shutdownUrl `
-            -Method Post `
-            -Headers @{ 'X-Bridge-Token' = $env:RJ_BRIDGE_TOKEN } `
-            -UseBasicParsing `
-            -TimeoutSec 3 `
-            -ErrorAction SilentlyContinue | Out-Null
-    } catch {}
+    if ($backendProc) {
+        Write-Host "`nStopping RJ Auto Metadata FastAPI process tree..." -ForegroundColor Cyan
+        $shutdownUrl = "http://127.0.0.1:$Port/api/system/shutdown"
+        try {
+            Invoke-WebRequest -Uri $shutdownUrl `
+                -Method Post `
+                -Headers @{ 'X-Bridge-Token' = $env:RJ_BRIDGE_TOKEN } `
+                -UseBasicParsing `
+                -TimeoutSec 3 `
+                -ErrorAction SilentlyContinue | Out-Null
+        } catch {}
 
-    Start-Sleep -Milliseconds 400
+        Start-Sleep -Milliseconds 400
 
-    if ($backendProc -and -not $backendProc.HasExited) {
-        & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
+        if (-not $backendProc.HasExited) {
+            & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
+        }
     }
 }
 

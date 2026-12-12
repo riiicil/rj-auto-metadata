@@ -611,7 +611,7 @@ def sanitize_keywords(
     platform: str = "default",
     max_words: int = 2,
 ) -> list[str]:
-    """Clean, filter, inject, deduplicate (case-insensitive preserving first case), and clamp tags."""
+    """Prepend lightly normalized ``inject_keywords``, filter AI tags, dedup case-insensitively, and clamp."""
     norm_platform = str(platform or "default").strip().lower()
     is_vecteezy = norm_platform == "vecteezy"
     platform_cap = PLATFORM_KEYWORD_LIMITS.get(norm_platform, PLATFORM_KEYWORD_LIMITS["default"])
@@ -623,7 +623,24 @@ def sanitize_keywords(
     seen_lower: set[str] = set()
     final_tags: list[str] = []
 
-    for raw_item in (*injected_candidates, *raw_candidates):
+    for raw_item in injected_candidates:
+        if len(final_tags) >= effective_limit:
+            break
+        cleaned = _normalize_single_manual_keyword(
+            raw_item,
+            strip_filetype_keywords=is_vecteezy,
+        )
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        final_tags.append(cleaned)
+
+    for raw_item in raw_candidates:
+        if len(final_tags) >= effective_limit:
+            break
         cleaned = _clean_single_keyword(
             raw_item,
             is_vecteezy=is_vecteezy,
@@ -636,8 +653,6 @@ def sanitize_keywords(
             continue
         seen_lower.add(key)
         final_tags.append(cleaned)
-        if len(final_tags) >= effective_limit:
-            break
 
     return final_tags
 

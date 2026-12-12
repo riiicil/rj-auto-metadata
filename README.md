@@ -2,7 +2,7 @@
 
 **RJ Auto Metadata** is a local-first AI-powered microstock metadata generator, ExifTool embedder, and 6-platform CSV exporter for photographers, illustrators, and videographers. Built on a hardened **Electron (`sandbox: true`) + Zero-Build Vanilla HTML/CSS/ESM + FastAPI (Python 3.11+) + SQLModel/SQLite WAL** architecture with **Raycast Dark Precision** aesthetics.
 
-![Version](https://img.shields.io/badge/Version-4.0.0-079183)
+![Version](https://img.shields.io/badge/Version-4.0.1-079183)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-blue)
 ![Node](https://img.shields.io/badge/Node-22%2B-brightgreen)
@@ -55,8 +55,8 @@ Copyright (c) 2026 Riiicil
 
 ## Installation (Windows)
 
-1. Download `v4.0.0.zip` from the [Releases page](https://github.com/riiicil/rj-auto-metadata/releases).
-2. Extract the archive and run `setup.exe` (or run `RJ Auto Metadata-Portable-4.0.0-x64.exe` directly when using the standalone portable build).
+1. Download `v4.0.1.zip` from the [Releases page](https://github.com/riiicil/rj-auto-metadata/releases).
+2. Extract the archive and run `setup.exe` (or run `RJ Auto Metadata-Portable-4.0.1-x64.exe` directly when using the standalone portable build).
 3. Launch **RJ Auto Metadata**, enter your AI provider API key(s) in **Workspace -> AI Engine**, fetch and select a vision model, and optionally install external CLI tools (`ExifTool`, `Ghostscript`, `FFmpeg`) in **Settings -> External CLI Dependencies**.
 
 > [!NOTE]
@@ -136,7 +136,7 @@ node scripts/cdp_smoke.mjs --mode dev
    ```
    Optional flags: `-SkipTests`, `-SkipBackendBundle`, `-SkipElectronPackage`.
 
-3. Built outputs are written to `dist/` (`setup.exe`, `RJ Auto Metadata-Portable-4.0.0-x64.exe`, `win-unpacked/`) and the release archive to `releases/v4.0.0.zip`.
+3. Built outputs are written to `dist/` (`setup.exe`, `RJ Auto Metadata-Portable-4.0.1-x64.exe`, `win-unpacked/`) and the release archive to `releases/v4.0.1.zip`.
 
 ---
 
@@ -151,7 +151,7 @@ RJ_Auto_Metadata/
 ├── CONTRIBUTING.md            # Bug report & contribution guidelines
 ├── LICENSE                    # MIT License
 ├── THIRD_PARTY_LICENSES.md    # Auto-generated dependency & asset notices
-├── package.json               # Root workspace manifest (v4.0.0) & scripts
+├── package.json               # Root workspace manifest (v4.0.1) & scripts
 ├── .github/workflows/ci.yml   # Windows CI verification workflow
 ├── electron/                  # Hardened Electron shell (src/main.ts, src/preload.ts)
 ├── frontend/                  # Zero-Build Vanilla HTML + @layer CSS + ES Modules UI

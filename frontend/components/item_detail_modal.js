@@ -445,6 +445,8 @@ export function openItemDetailModal({
         </div>
       </div>
 
+      <div id="modalUnsavedGuardHost" class="modal-inline-confirm modal-inline-confirm--danger" hidden></div>
+
       <div class="modal-footer" style="justify-content:space-between;">
         <span class="autosave-pill" id="modalAutosavePill" data-state="idle" ${jobLocked ? '' : 'hidden'}>${jobLocked ? 'Read-only' : ''}</span>
         <button
@@ -488,7 +490,39 @@ export function openItemDetailModal({
   const autosavePill = modalRoot.querySelector('#modalAutosavePill');
   const exifStatusBadgeEl = modalRoot.querySelector('#modalExifStatusBadge');
   const errorBannerHost = modalRoot.querySelector('#modalErrorBannerHost');
+  const unsavedGuardHost = modalRoot.querySelector('#modalUnsavedGuardHost');
   const reEmbedBtn = modalRoot.querySelector('#modalReEmbedBtn');
+
+  function hideUnsavedCloseGuard() {
+    if (!unsavedGuardHost) {
+      return;
+    }
+    unsavedGuardHost.hidden = true;
+    unsavedGuardHost.innerHTML = '';
+  }
+
+  function showUnsavedCloseGuard() {
+    if (!unsavedGuardHost || closed) {
+      return;
+    }
+    unsavedGuardHost.hidden = false;
+    unsavedGuardHost.innerHTML = `
+      <div class="modal-inline-confirm-text">
+        ${renderIcon('alertTriangle')}
+        <span>Could not save your changes. Retry saving or discard edits to close.</span>
+      </div>
+      <div class="modal-inline-confirm-actions">
+        <button type="button" class="btn btn--sm btn--teal" id="modalRetrySaveCloseBtn">Retry &amp; Close</button>
+        <button type="button" class="btn btn--sm btn--danger" id="modalDiscardCloseBtn">Discard &amp; Close</button>
+      </div>
+    `;
+    unsavedGuardHost.querySelector('#modalRetrySaveCloseBtn')?.addEventListener('click', () => {
+      void requestClose();
+    });
+    unsavedGuardHost.querySelector('#modalDiscardCloseBtn')?.addEventListener('click', () => {
+      finalizeClose();
+    });
+  }
 
   function clearSavedHideTimer() {
     if (savedHideTimer !== null) {
@@ -706,6 +740,7 @@ export function openItemDetailModal({
       try {
         result = await runPromise;
         if (!dirty) {
+          hideUnsavedCloseGuard();
           setAutosavePillState('saved', 'Saved');
         }
       } catch (err) {
@@ -1105,6 +1140,7 @@ export function openItemDetailModal({
       return;
     }
     closed = true;
+    closing = false;
     clearSaveTimer();
     clearSavedHideTimer();
     document.removeEventListener('keydown', onKeyDown);
@@ -1115,8 +1151,12 @@ export function openItemDetailModal({
     releaseFocusTrap();
   }
 
-  async function requestClose() {
+  async function requestClose(options = {}) {
     if (closed || closing || reEmbedding) {
+      return;
+    }
+    if (options?.force) {
+      finalizeClose();
       return;
     }
     closing = true;
@@ -1129,10 +1169,10 @@ export function openItemDetailModal({
     }
     try {
       await flushAutosave({ reEmbedExif: false });
-    } catch {
-      // Error surfaced via toast & pill; still release modal cleanly
-    } finally {
       finalizeClose();
+    } catch {
+      closing = false;
+      showUnsavedCloseGuard();
     }
   }
 
@@ -1197,7 +1237,7 @@ export function openItemDetailModal({
   });
 
   return {
-    close: () => requestClose(),
+    close: (opts) => requestClose(opts),
     flush: () => flushAutosave({ reEmbedExif: false })
   };
 }
@@ -1425,6 +1465,8 @@ export function openBulkItemDetailModal({
         </div>
       </div>
 
+      <div id="bulkModalConfirmHost" class="modal-inline-confirm" hidden></div>
+
       <div class="modal-footer" style="justify-content:flex-end;">
         <button
           type="button"
@@ -1463,6 +1505,57 @@ export function openBulkItemDetailModal({
   const cancelBtn = modalRoot.querySelector('#bulkModalCancelBtn');
   const reEmbedBtn = modalRoot.querySelector('#bulkModalReEmbedBtn');
   const exifBannerHost = modalRoot.querySelector('#bulkModalExifBannerHost');
+  const confirmHost = modalRoot.querySelector('#bulkModalConfirmHost');
+  let activeConfirmKind = '';
+
+  function hideInlineConfirm() {
+    activeConfirmKind = '';
+    if (!confirmHost) {
+      return;
+    }
+    confirmHost.hidden = true;
+    confirmHost.classList.remove('modal-inline-confirm--danger');
+    confirmHost.removeAttribute('data-confirm-kind');
+    confirmHost.innerHTML = '';
+  }
+
+  function showInlineConfirm({
+    kind = 'close',
+    tone = 'warning',
+    message = '',
+    cancelLabel = 'Cancel',
+    confirmLabel = 'Confirm',
+    confirmVariant = 'warning',
+    onCancel,
+    onConfirm
+  }) {
+    if (!confirmHost || closed) {
+      return;
+    }
+    activeConfirmKind = kind;
+    confirmHost.hidden = false;
+    confirmHost.classList.toggle('modal-inline-confirm--danger', tone === 'danger');
+    confirmHost.setAttribute('data-confirm-kind', kind);
+    const confirmCls = confirmVariant === 'danger' ? 'btn btn--sm btn--danger' : 'btn btn--sm btn--warning';
+    confirmHost.innerHTML = `
+      <div class="modal-inline-confirm-text">
+        ${renderIcon('alertTriangle')}
+        <span id="bulkModalConfirmMessage">${escapeHtml(message)}</span>
+      </div>
+      <div class="modal-inline-confirm-actions">
+        <button type="button" class="btn btn--sm" id="bulkModalConfirmCancelBtn">${escapeHtml(cancelLabel)}</button>
+        <button type="button" class="${confirmCls}" id="bulkModalConfirmProceedBtn">${escapeHtml(confirmLabel)}</button>
+      </div>
+    `;
+    confirmHost.querySelector('#bulkModalConfirmCancelBtn')?.addEventListener('click', () => {
+      hideInlineConfirm();
+      onCancel?.();
+    });
+    confirmHost.querySelector('#bulkModalConfirmProceedBtn')?.addEventListener('click', () => {
+      hideInlineConfirm();
+      onConfirm?.();
+    });
+  }
 
   function buildDirtyBulkPatch() {
     const patch = {};
@@ -1523,10 +1616,17 @@ export function openBulkItemDetailModal({
     return patch;
   }
 
+  function hasDirtyChipsEdits() {
+    return addedMap.size > 0 || removedMap.size > 0 || Boolean(chipInput?.value?.trim());
+  }
+
+  function hasDirtyRawEdits() {
+    return Boolean(rawKeywordsDirty);
+  }
+
   function hasPendingBulkEdits() {
     const patch = buildDirtyBulkPatch();
-    const hasPendingChipText = kwMode === 'chips' && Boolean(chipInput?.value?.trim());
-    return Object.keys(patch).length > 0 || hasPendingChipText;
+    return Object.keys(patch).length > 0 || hasDirtyChipsEdits() || hasDirtyRawEdits();
   }
 
   function syncFooterButtons() {
@@ -1684,6 +1784,37 @@ export function openBulkItemDetailModal({
     return added;
   }
 
+  function applyKeywordMode(nextMode) {
+    kwMode = nextMode === 'raw' ? 'raw' : 'chips';
+    kwModeSeg.setValue(kwMode, true);
+    if (chipsModeEl) {
+      chipsModeEl.hidden = kwMode !== 'chips';
+    }
+    if (rawModeEl) {
+      rawModeEl.hidden = kwMode !== 'raw';
+    }
+    syncFooterButtons();
+  }
+
+  function resetChipsEdits() {
+    addedMap.clear();
+    removedMap.clear();
+    allList = [...allKeywords];
+    someList = someKeywords.map((entry) => ({ ...entry }));
+    if (chipInput) {
+      chipInput.value = '';
+    }
+    renderBulkKeywordGroups();
+  }
+
+  function resetRawEdits() {
+    rawKeywordsDirty = false;
+    if (rawInput) {
+      rawInput.value = initialUniformRawKeywords;
+      rawInput.classList.toggle('is-mixed', someKeywords.length > 0);
+    }
+  }
+
   const kwModeSeg = mountSegmentedControl(modalRoot.querySelector('#bulkModalKwModeHost'), {
     items: [
       { value: 'chips', label: 'Chips' },
@@ -1692,14 +1823,51 @@ export function openBulkItemDetailModal({
     value: 'chips',
     ariaLabel: 'Bulk keyword editor mode',
     onChange: (nextMode) => {
-      kwMode = nextMode === 'raw' ? 'raw' : 'chips';
-      if (chipsModeEl) {
-        chipsModeEl.hidden = kwMode !== 'chips';
+      const targetMode = nextMode === 'raw' ? 'raw' : 'chips';
+      if (targetMode === kwMode) {
+        return;
       }
-      if (rawModeEl) {
-        rawModeEl.hidden = kwMode !== 'raw';
+      if (kwMode === 'chips' && targetMode === 'raw') {
+        if (!hasDirtyChipsEdits()) {
+          hideInlineConfirm();
+          applyKeywordMode('raw');
+          return;
+        }
+        kwModeSeg.setValue('chips', true);
+        showInlineConfirm({
+          kind: 'kw-switch',
+          tone: 'warning',
+          message: 'Switching to Raw CSV mode will discard your unsaved Chips keyword edits. Continue?',
+          cancelLabel: 'Keep Chips Edits',
+          confirmLabel: 'Discard & Switch',
+          confirmVariant: 'warning',
+          onConfirm: () => {
+            resetChipsEdits();
+            applyKeywordMode('raw');
+          }
+        });
+        return;
       }
-      syncFooterButtons();
+      if (kwMode === 'raw' && targetMode === 'chips') {
+        if (!hasDirtyRawEdits()) {
+          hideInlineConfirm();
+          applyKeywordMode('chips');
+          return;
+        }
+        kwModeSeg.setValue('raw', true);
+        showInlineConfirm({
+          kind: 'kw-switch',
+          tone: 'warning',
+          message: 'Switching to Chips mode will discard your unsaved Raw CSV keyword edits. Continue?',
+          cancelLabel: 'Keep Raw CSV Edits',
+          confirmLabel: 'Discard & Switch',
+          confirmVariant: 'warning',
+          onConfirm: () => {
+            resetRawEdits();
+            applyKeywordMode('chips');
+          }
+        });
+      }
     }
   });
   cleanupFns.push(() => kwModeSeg.destroy());
@@ -1865,6 +2033,7 @@ export function openBulkItemDetailModal({
       return;
     }
     closed = true;
+    activeConfirmKind = '';
     CustomSelect.closeAll();
     cleanupFns.forEach((fn) => fn());
     document.removeEventListener('keydown', onKeyDown);
@@ -1872,6 +2041,27 @@ export function openBulkItemDetailModal({
     modalRoot.innerHTML = '';
     modalRoot.hidden = true;
     releaseFocusTrap();
+  }
+
+  function requestClose(options = {}) {
+    if (closed || applying || reEmbedding) {
+      return;
+    }
+    if (options?.force || !hasPendingBulkEdits()) {
+      finalizeClose();
+      return;
+    }
+    showInlineConfirm({
+      kind: 'close',
+      tone: 'danger',
+      message: `You have unsaved bulk changes for ${itemCount} selected items. Discard changes and close?`,
+      cancelLabel: 'Keep Editing',
+      confirmLabel: 'Discard Changes',
+      confirmVariant: 'danger',
+      onConfirm: () => {
+        finalizeClose();
+      }
+    });
   }
 
   const onKeyDown = (evt) => {
@@ -1882,12 +2072,16 @@ export function openBulkItemDetailModal({
       CustomSelect.closeAll();
       return;
     }
-    finalizeClose();
+    if (activeConfirmKind) {
+      hideInlineConfirm();
+      return;
+    }
+    requestClose();
   };
 
   const onBackdropClick = (evt) => {
     if (evt.target === modalRoot && !applying && !reEmbedding) {
-      finalizeClose();
+      requestClose();
     }
   };
 
@@ -1895,12 +2089,12 @@ export function openBulkItemDetailModal({
   modalRoot.addEventListener('click', onBackdropClick);
   modalRoot.querySelector('#bulkModalCloseBtn')?.addEventListener('click', () => {
     if (!applying && !reEmbedding) {
-      finalizeClose();
+      requestClose();
     }
   });
   cancelBtn?.addEventListener('click', () => {
     if (!applying && !reEmbedding) {
-      finalizeClose();
+      requestClose();
     }
   });
 
@@ -1908,6 +2102,7 @@ export function openBulkItemDetailModal({
     if (closed || applying || reEmbedding || jobLocked) {
       return;
     }
+    hideInlineConfirm();
     flushPendingChipInput();
     const patch = buildDirtyBulkPatch();
     if (Object.keys(patch).length === 0) {
@@ -1967,7 +2162,7 @@ export function openBulkItemDetailModal({
   });
 
   return {
-    close: () => finalizeClose(),
+    close: (opts) => requestClose(opts),
     getDirtyPatch: () => buildDirtyBulkPatch()
   };
 }

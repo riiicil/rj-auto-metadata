@@ -25,12 +25,15 @@ from app.core.provider_presets import (
 )
 from app.core.security import (
     SECRET_FIELD_KEYS,
+    MaskedSecretInputError,
     SafeStorageUnavailableError,
+    assert_no_bullet_mask_secrets,
     compute_api_key_lengths_by_provider,
     decrypt_settings_secrets_with_status,
     encrypt_settings_secrets,
     get_safe_storage_status,
     mask_settings_secrets,
+    normalize_provider_key_map,
     reset_safe_storage_runtime_state,
     unmask_preserved_secrets,
     validate_ai_base_url,
@@ -136,8 +139,27 @@ def _persist_validated_settings(
 
     prepared: dict[str, Any] = {}
     for key, value in updates.items():
-        if key in SECRET_FIELD_KEYS and key in current_decrypted:
-            prepared[key] = unmask_preserved_secrets(value, current_decrypted[key])
+        if key in SECRET_FIELD_KEYS:
+            try:
+                assert_no_bullet_mask_secrets(value)
+                normalized_value = (
+                    normalize_provider_key_map(value)
+                    if key == "api_keys_by_provider"
+                    else value
+                )
+                if key in current_decrypted:
+                    prepared[key] = unmask_preserved_secrets(
+                        normalized_value,
+                        current_decrypted[key],
+                    )
+                else:
+                    prepared[key] = normalized_value
+            except MaskedSecretInputError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=str(exc),
+                    headers={"X-Error-Code": "API_KEY_INVALID"},
+                ) from exc
         else:
             prepared[key] = value
 

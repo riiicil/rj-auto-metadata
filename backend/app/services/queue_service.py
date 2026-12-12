@@ -25,7 +25,12 @@ from app.core.ai_prompt import sync_custom_bounds_override
 from app.core.errors import AiClientError
 from app.core.logger import emit_job_event, emit_log, emit_raw_debug_log, emit_system_log
 from app.core.provider_presets import resolve_provider_base_url
-from app.core.security import mask_settings_secrets, validate_ai_base_url
+from app.core.security import (
+    is_encrypted_secret_token,
+    mask_settings_secrets,
+    redact_secrets,
+    validate_ai_base_url,
+)
 from app.db.database import get_engine
 from app.db.models import (
     ItemStatus,
@@ -608,7 +613,191 @@ class QueueService:
             self._active_runtime = runtime
             task = asyncio.create_task(self.run_job(job_id, _runtime=runtime))
             runtime.runner_task = task
+            task.add_done_callback(
+                lambda finished_task, rt=runtime: self._on_runner_task_done(finished_task, rt)
+            )
             return task
+
+    @staticmethod
+    async def _cancel_and_drain_workers(worker_tasks: list[asyncio.Task[Any]]) -> None:
+        pending = [task for task in worker_tasks if not task.done()]
+        if not pending:
+            return
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    def _persist_abnormal_job_termination(
+        self,
+        job_id: int,
+        job_uid: str,
+        job_label: str,
+        *,
+        interrupted: bool,
+        error_code: str,
+        error_message: str,
+        cancel_pending_items: bool = True,
+        only_if_active_in_db: bool = False,
+    ) -> Job | None:
+        safe_error = (
+            redact_secrets(error_message).strip()[:500]
+            or ("Job execution was interrupted." if interrupted else "Unexpected batch error.")
+        )
+        try:
+            with Session(get_engine()) as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    return None
+                if only_if_active_in_db and job.status not in (
+                    JobStatus.RUNNING,
+                    JobStatus.STOPPING,
+                ):
+                    return job
+
+                now = utc_now()
+                updated_items: list[JobItem] = []
+
+                running_items = session.exec(
+                    select(JobItem).where(
+                        JobItem.job_id == job_id,
+                        JobItem.status == ItemStatus.RUNNING,
+                    )
+                ).all()
+                for item in running_items:
+                    item.status = ItemStatus.FAILED
+                    item.error_code = error_code
+                    item.error_message = safe_error
+                    item.finished_at = item.finished_at or now
+                    item.updated_at = now
+                    session.add(item)
+                    updated_items.append(item)
+
+                if cancel_pending_items and not interrupted:
+                    pending_items = session.exec(
+                        select(JobItem).where(
+                            JobItem.job_id == job_id,
+                            JobItem.status == ItemStatus.PENDING,
+                        )
+                    ).all()
+                    for item in pending_items:
+                        item.status = ItemStatus.CANCELLED
+                        item.error_code = "JOB_CRASHED"
+                        item.error_message = safe_error
+                        item.finished_at = item.finished_at or now
+                        item.updated_at = now
+                        session.add(item)
+                        updated_items.append(item)
+
+                session.flush()
+                job_final = recompute_job_rollup(
+                    session,
+                    job_id,
+                    active=False,
+                    stopping=False,
+                    stopped=False,
+                    interrupted=interrupted,
+                    breaker_tripped=(not interrupted),
+                )
+                if job_final is None:
+                    return None
+                job_final.status = JobStatus.INTERRUPTED if interrupted else JobStatus.FAILED
+                job_final.error_message = job_final.error_message or safe_error
+                job_final.finished_at = job_final.finished_at or now
+                job_final.updated_at = now
+                session.add(job_final)
+                session.commit()
+                session.refresh(job_final)
+
+                for item in updated_items:
+                    session.refresh(item)
+                    self._emit_item_update(job_uid, item)
+
+                self._emit_job_progress(job_final)
+                emit_job_event(
+                    "jobs",
+                    {
+                        "type": "job_finished",
+                        "job_id": job_id,
+                        "job_uid": job_uid,
+                        "status": job_final.status.value,
+                        "completed_items": job_final.completed_items,
+                        "failed_items": job_final.failed_items,
+                        "skipped_items": job_final.skipped_items,
+                        "cancelled_items": job_final.cancelled_items,
+                        "error_message": job_final.error_message,
+                        "timestamp": format_utc_iso(now),
+                    },
+                )
+                emit_log(
+                    job_uid,
+                    (
+                        f"Job #{job_id} interrupted: {safe_error}"
+                        if interrupted
+                        else f"Job #{job_id} aborted unexpectedly: {safe_error}"
+                    ),
+                    level="WARNING" if interrupted else "ERROR",
+                    label=job_label,
+                    db_job_id=job_id,
+                )
+                return job_final
+        except Exception as db_exc:
+            emit_raw_debug_log(
+                f"job:{job_id}",
+                f"Failed to persist abnormal termination for job #{job_id}: {db_exc}",
+                level="ERROR",
+            )
+            return None
+
+    def _on_runner_task_done(
+        self,
+        task: asyncio.Task[Job],
+        runtime: _ActiveJobRuntime,
+    ) -> None:
+        with self._state_lock:
+            if self._active_runtime is runtime:
+                self._active_runtime = None
+
+        if task.cancelled():
+            emit_raw_debug_log(
+                f"job:{runtime.job_id}",
+                f"Background runner task cancelled for job #{runtime.job_id}.",
+                level="WARNING",
+            )
+            self._persist_abnormal_job_termination(
+                runtime.job_id,
+                runtime.job_uid,
+                runtime.label,
+                interrupted=True,
+                error_code="INTERRUPTED",
+                error_message="Job runner task was cancelled.",
+                cancel_pending_items=False,
+                only_if_active_in_db=True,
+            )
+            return
+
+        exc = task.exception()
+        if exc is not None:
+            safe_exc = redact_secrets(f"{type(exc).__name__}: {exc}")
+            emit_raw_debug_log(
+                f"job:{runtime.job_id}",
+                f"Background runner task failed for job #{runtime.job_id}: {safe_exc}",
+                level="ERROR",
+            )
+            is_interrupted = not isinstance(exc, Exception)
+            self._persist_abnormal_job_termination(
+                runtime.job_id,
+                runtime.job_uid,
+                runtime.label,
+                interrupted=is_interrupted,
+                error_code="INTERRUPTED" if is_interrupted else "UNEXPECTED_JOB_ERROR",
+                error_message=(
+                    "Job execution was interrupted."
+                    if is_interrupted
+                    else f"Unexpected batch error ({safe_exc})"
+                ),
+                cancel_pending_items=not is_interrupted,
+                only_if_active_in_db=True,
+            )
 
     def _load_effective_config(
         self,
@@ -726,6 +915,13 @@ class QueueService:
                 "Model selection is required. Fetch and select a model in Workspace -> AI Engine.",
             )
 
+        if any(is_encrypted_secret_token(k) for k in config.api_keys):
+            return (
+                False,
+                "SAFE_STORAGE_UNAVAILABLE",
+                "OS safeStorage encryption is unavailable; stored API keys could not be decrypted. Restart the app or re-enter your API keys in Workspace -> AI Engine.",
+            )
+
         if not config.api_keys and not is_allowed_local_llm_url(resolved_base):
             return (
                 False,
@@ -783,12 +979,11 @@ class QueueService:
                             code="JOB_ALREADY_RUNNING",
                         )
 
-        with Session(get_engine()) as session:
-            job = session.get(Job, job_id)
-            if job is None:
-                raise JobNotFoundError(job_id)
-
-            if runtime is None:
+        if runtime is None:
+            with Session(get_engine()) as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    raise JobNotFoundError(job_id)
                 runtime = _ActiveJobRuntime(
                     job_id=job_id,
                     job_uid=job.job_uid,
@@ -798,58 +993,67 @@ class QueueService:
                 )
                 with self._state_lock:
                     self._active_runtime = runtime
-            elif settings_override:
-                runtime.settings_override = dict(settings_override)
-
-            effective_override = runtime.settings_override
-            config = self._load_effective_config(job, settings_override=effective_override)
-
-            job.status = JobStatus.RUNNING
-            if config.provider and job.provider != config.provider:
-                job.provider = config.provider
-            if job.model != config.model:
-                job.model = config.model
-            job.started_at = job.started_at or utc_now()
-            job.finished_at = None
-            job.error_message = None
-            job.updated_at = utc_now()
-            session.add(job)
-            session.commit()
-            session.refresh(job)
-
-            pending_rows = session.exec(
-                select(JobItem)
-                .where(JobItem.job_id == job_id, JobItem.status == ItemStatus.PENDING)
-                .order_by(JobItem.id)
-            ).all()
-            target_item_ids = [row.id for row in pending_rows if row.id is not None]
-            job_uid = job.job_uid
-            job_label = job.label
-
-        emit_job_event(
-            "jobs",
-            {
-                "type": "job_started",
-                "job_id": job_id,
-                "job_uid": job_uid,
-                "label": job_label,
-                "total_items": len(target_item_ids),
-                "provider": config.provider,
-                "model": config.model,
-                "timestamp": format_utc_iso(utc_now()),
-            },
-        )
-        emit_log(
-            job_uid,
-            f"Started job #{job_id} ({job_label}) with {len(target_item_ids)} pending item(s) using {config.provider} / {config.model or '(none)'}",
-            level="INFO",
-            label=job_label,
-            db_job_id=job_id,
-        )
+        elif settings_override:
+            runtime.settings_override = dict(settings_override)
 
         ai_client: Any = None
         exif_worker: ExifToolWorker | None = None
+        workers: list[asyncio.Task[None]] = []
+        job_uid = runtime.job_uid
+        job_label = runtime.label
+        finished_emitted = False
         try:
+            with Session(get_engine()) as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    raise JobNotFoundError(job_id)
+
+                effective_override = runtime.settings_override
+                config = self._load_effective_config(job, settings_override=effective_override)
+
+                job.status = JobStatus.RUNNING
+                if config.provider and job.provider != config.provider:
+                    job.provider = config.provider
+                if job.model != config.model:
+                    job.model = config.model
+                job.started_at = job.started_at or utc_now()
+                job.finished_at = None
+                job.error_message = None
+                job.updated_at = utc_now()
+                session.add(job)
+                session.commit()
+                session.refresh(job)
+
+                pending_rows = session.exec(
+                    select(JobItem)
+                    .where(JobItem.job_id == job_id, JobItem.status == ItemStatus.PENDING)
+                    .order_by(JobItem.id)
+                ).all()
+                target_item_ids = [row.id for row in pending_rows if row.id is not None]
+                job_uid = job.job_uid
+                job_label = job.label
+
+            emit_job_event(
+                "jobs",
+                {
+                    "type": "job_started",
+                    "job_id": job_id,
+                    "job_uid": job_uid,
+                    "label": job_label,
+                    "total_items": len(target_item_ids),
+                    "provider": config.provider,
+                    "model": config.model,
+                    "timestamp": format_utc_iso(utc_now()),
+                },
+            )
+            emit_log(
+                job_uid,
+                f"Started job #{job_id} ({job_label}) with {len(target_item_ids)} pending item(s) using {config.provider} / {config.model or '(none)'}",
+                level="INFO",
+                label=job_label,
+                db_job_id=job_id,
+            )
+
             preflight_ok, pre_code, pre_msg = self._preflight_runtime_config(config)
             if not preflight_ok:
                 runtime.breaker_tripped = True
@@ -908,6 +1112,7 @@ class QueueService:
                                 "timestamp": format_utc_iso(now),
                             },
                         )
+                        finished_emitted = True
                         return job_obj
                 raise JobNotFoundError(job_id)
 
@@ -1040,6 +1245,10 @@ class QueueService:
                                     error_message=cancel_msg,
                                 )
                     finally:
+                        if not asset_task.done():
+                            asset_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await asset_task
                         if not force_wait_task.done():
                             force_wait_task.cancel()
                             with contextlib.suppress(asyncio.CancelledError):
@@ -1253,7 +1462,13 @@ class QueueService:
 
                 worker_count = max(1, min(config.workers, len(target_item_ids) or 1))
                 workers = [asyncio.create_task(_worker_loop(slot)) for slot in range(worker_count)]
-                await asyncio.gather(*workers)
+                try:
+                    await asyncio.gather(*workers)
+                except BaseException:
+                    runtime.graceful_stop_event.set()
+                    runtime.force_cancel_event.set()
+                    await self._cancel_and_drain_workers(workers)
+                    raise
 
             # Mark any untouched PENDING items from this run as CANCELLED when stopped or breaker-tripped.
             cancelled_reason_code = (
@@ -1508,6 +1723,7 @@ class QueueService:
                         "timestamp": format_utc_iso(now),
                     },
                 )
+                finished_emitted = True
                 if job_final.status == JobStatus.COMPLETED:
                     summary_msg = (
                         f"Job #{job_id} completed successfully "
@@ -1545,6 +1761,31 @@ class QueueService:
                 )
                 return job_final
 
+        except BaseException as exc:
+            runtime.graceful_stop_event.set()
+            runtime.force_cancel_event.set()
+            with contextlib.suppress(BaseException):
+                await self._cancel_and_drain_workers(workers)
+            if not finished_emitted and not isinstance(exc, JobNotFoundError):
+                is_interrupted = not isinstance(exc, Exception)
+                err_code = "INTERRUPTED" if is_interrupted else "UNEXPECTED_JOB_ERROR"
+                err_msg = (
+                    "Job execution was interrupted."
+                    if is_interrupted
+                    else f"Unexpected batch error ({type(exc).__name__}): {exc}"
+                )
+                self._persist_abnormal_job_termination(
+                    job_id,
+                    job_uid,
+                    job_label,
+                    interrupted=is_interrupted,
+                    error_code=err_code,
+                    error_message=err_msg,
+                    cancel_pending_items=not is_interrupted,
+                    only_if_active_in_db=False,
+                )
+                finished_emitted = True
+            raise
         finally:
             if ai_client is not None:
                 if hasattr(ai_client, "aclose"):
@@ -1596,9 +1837,9 @@ class QueueService:
                     continue
                 src_path = Path(item.source_path)
                 out_path = Path(item.output_path)
-                if not src_path.is_file() or not out_path.is_file() or out_path.stat().st_size <= 0:
-                    continue
                 try:
+                    if not src_path.is_file() or not out_path.is_file() or out_path.stat().st_size <= 0:
+                        continue
                     if src_path.resolve() == out_path.resolve():
                         continue
                 except OSError:
@@ -1650,13 +1891,47 @@ class QueueService:
         with self._state_lock:
             runtime = self._active_runtime
 
+        has_live_runtime = (
+            runtime is not None
+            and runtime.job_id == job_id
+            and (runtime.runner_task is None or not runtime.runner_task.done())
+        )
+        if not has_live_runtime:
+            if runtime is not None and runtime.job_id == job_id:
+                with self._state_lock:
+                    if self._active_runtime is runtime:
+                        self._active_runtime = None
+            with Session(get_engine()) as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    raise JobNotFoundError(job_id)
+                if job.status not in (JobStatus.RUNNING, JobStatus.STOPPING):
+                    return job
+                stale_uid = job.job_uid
+                stale_label = job.label
+            reconciled = self._persist_abnormal_job_termination(
+                job_id,
+                stale_uid,
+                stale_label,
+                interrupted=True,
+                error_code="INTERRUPTED",
+                error_message="Reconciled stale running job with no active worker.",
+                cancel_pending_items=False,
+                only_if_active_in_db=True,
+            )
+            if reconciled is not None:
+                return reconciled
+            with Session(get_engine()) as session:
+                refreshed = session.get(Job, job_id)
+                if refreshed is None:
+                    raise JobNotFoundError(job_id)
+                return refreshed
+
+        assert runtime is not None
         with Session(get_engine()) as session:
             job = session.get(Job, job_id)
             if job is None:
                 raise JobNotFoundError(job_id)
-
-            if runtime is None or runtime.job_id != job_id:
-                return job
 
             runtime.stop_mode = (
                 "force"
