@@ -57,8 +57,33 @@ function cloneSettings(raw = {}) {
 
 const BULLET_MASK_CHAR = '\u2022';
 const DEFAULT_API_KEYS_PLACEHOLDER = 'Paste API key(s) one per line or comma-separated...';
-const LOCKED_API_KEYS_PLACEHOLDER =
+const LOCKED_API_KEYS_UNAVAILABLE_PLACEHOLDER =
   'Stored key(s) locked (safeStorage unavailable). Paste new key(s) to replace...';
+const LOCKED_API_KEYS_RESET_PLACEHOLDER =
+  'Stored key(s) unreadable (encryption key rotated). Paste new key(s) to replace...';
+const LOCKED_API_KEYS_DECRYPT_FAILED_PLACEHOLDER =
+  'Stored key(s) could not be decrypted. Paste new key(s) to replace...';
+
+function resolveLockedApiKeysDisplay(state, lockedCount) {
+  const count = Math.max(1, Number(lockedCount) || 1);
+  const safeStatus = state?.safeStorageStatus;
+  if (safeStatus?.available === false) {
+    return {
+      placeholder: LOCKED_API_KEYS_UNAVAILABLE_PLACEHOLDER,
+      labelText: `API Keys (0 \u00b7 ${count} locked)`
+    };
+  }
+  if (safeStatus?.key_reset || safeStatus?.keyReset) {
+    return {
+      placeholder: LOCKED_API_KEYS_RESET_PLACEHOLDER,
+      labelText: `API Keys (0 \u00b7 ${count} unreadable)`
+    };
+  }
+  return {
+    placeholder: LOCKED_API_KEYS_DECRYPT_FAILED_PLACEHOLDER,
+    labelText: `API Keys (0 \u00b7 ${count} unreadable)`
+  };
+}
 
 function containsBulletMaskChar(value) {
   return String(value || '').includes(BULLET_MASK_CHAR);
@@ -162,6 +187,9 @@ export function mountWorkspacePage(container, ctx) {
   let lastFooterRenderKey = '';
   let startingBatch = false;
   let retryingFailed = false;
+  let verifyingKeys = false;
+  let fetchingModels = false;
+  let removingInvalidKeys = false;
   let stopDonationTicker = null;
   let thumbObserver = null;
   cleanupFns.push(() => {
@@ -476,11 +504,14 @@ export function mountWorkspacePage(container, ctx) {
   const customUrlInput = container.querySelector('#wsCustomUrlInput');
   const apiKeysInput = container.querySelector('#wsApiKeysInput');
   const toggleKeysMaskBtn = container.querySelector('#wsToggleKeysMaskBtn');
+  const importKeysBtn = container.querySelector('#wsImportKeysBtn');
+  const clearKeysBtn = container.querySelector('#wsClearKeysBtn');
   const verifyKeysBtn = container.querySelector('#wsVerifyKeysBtn');
   const modelFilterToggleBtn = container.querySelector('#wsModelFilterToggleBtn');
   const fetchModelsBtn = container.querySelector('#wsFetchModelsBtn');
   const modelStatsHint = container.querySelector('#wsModelStatsHint');
   const outputDirEl = container.querySelector('#wsOutputDirInput');
+  const browseOutputBtn = container.querySelector('#wsBrowseOutputBtn');
   const quickPlatformsWrap = container.querySelector('#wsQuickPlatformsWrap');
   const injectKwInputEl = container.querySelector('#wsInjectKwInput');
   const customInstrEl = container.querySelector('#wsCustomInstrInput');
@@ -498,9 +529,33 @@ export function mountWorkspacePage(container, ctx) {
     return Promise.resolve(null);
   }
 
-  function updateApiKeysLabel(keysSource) {
+  function isBatchActiveForInspector(state = store.getState()) {
+    if (startingBatch || retryingFailed) {
+      return true;
+    }
+    if (isActiveJobStatus(state?.activeJob?.status)) {
+      return true;
+    }
+    const activeId = state?.activeJob?.id != null ? Number(state.activeJob.id) : null;
+    return (
+      Array.isArray(state?.jobs) &&
+      state.jobs.some((j) => {
+        if (activeId !== null && Number(j?.id) === activeId) {
+          return false;
+        }
+        return isActiveJobStatus(j?.status);
+      })
+    );
+  }
+
+  function updateApiKeysLabel(keysSource, providerName = activeProvider) {
     const labelEl = container.querySelector('#wsApiKeysLabel');
     if (!labelEl) {
+      return;
+    }
+    const lockedCount = Number(keysLockedByProvider[providerName] || 0);
+    if (lockedCount > 0) {
+      labelEl.textContent = resolveLockedApiKeysDisplay(store.getState(), lockedCount).labelText;
       return;
     }
     const list = Array.isArray(keysSource)
@@ -662,7 +717,7 @@ export function mountWorkspacePage(container, ctx) {
     const reqProviderSeq = providerSeq;
     keysEditedDuringHydration[providerName] = false;
     try {
-      if (autosave?.hasPending?.()) {
+      if (autosave?.hasPending?.() && !isBatchActiveForInspector(store.getState())) {
         await autosave.flush();
       }
       const res = await api.revealProviderKeys(providerName);
@@ -683,12 +738,13 @@ export function mountWorkspacePage(container, ctx) {
         ? draft.api_keys_by_provider[providerName]
         : [];
       if (revealedKeys.length === 0 && storedKeys.length > 0) {
-        keysLockedByProvider[providerName] = true;
+        keysLockedByProvider[providerName] = storedKeys.length;
+        const lockedDisplay = resolveLockedApiKeysDisplay(store.getState(), storedKeys.length);
         if (apiKeysInput && !keysEditedDuringHydration[providerName]) {
           apiKeysInput.value = '';
-          apiKeysInput.placeholder = LOCKED_API_KEYS_PLACEHOLDER;
+          apiKeysInput.placeholder = lockedDisplay.placeholder;
         }
-        updateApiKeysLabel(storedKeys);
+        updateApiKeysLabel(storedKeys, providerName);
         return null;
       }
       delete keysLockedByProvider[providerName];
@@ -703,7 +759,7 @@ export function mountWorkspacePage(container, ctx) {
           apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
           apiKeysInput.value = revealedKeys.join('\n');
         }
-        updateApiKeysLabel(revealedKeys);
+        updateApiKeysLabel(revealedKeys, providerName);
       }
       return revealedKeys;
     } catch (err) {
@@ -845,12 +901,10 @@ export function mountWorkspacePage(container, ctx) {
       providerSeq += 1;
       verifySeq += 1;
       fetchModelsSeq += 1;
-      if (verifyKeysBtn) {
-        verifyKeysBtn.disabled = false;
-      }
+      verifyingKeys = false;
+      fetchingModels = false;
       if (fetchModelsBtn) {
         fetchModelsBtn.classList.remove('is-spinning');
-        fetchModelsBtn.disabled = false;
       }
       keysMasked = true;
       applyKeyMaskStyle();
@@ -862,6 +916,7 @@ export function mountWorkspacePage(container, ctx) {
       verifyDetailsOpen = false;
       setAiBanner(null);
       hydrateProviderUi(nextProvider);
+      syncInspectorLockState(store.getState());
       void persistSettingPatch(
         {
           ...prevPatch,
@@ -1177,10 +1232,11 @@ export function mountWorkspacePage(container, ctx) {
     steppers.desc_min_words.setValue(draft.desc_min_words, true);
     steppers.desc_max_chars.setValue(draft.desc_max_chars, true);
 
-    steppers.title_min_words.setDisabled(!isCustom);
-    steppers.title_max_chars.setDisabled(!isCustom);
-    steppers.desc_min_words.setDisabled(!isCustom);
-    steppers.desc_max_chars.setDisabled(!isCustom);
+    const locked = isBatchActiveForInspector(store.getState());
+    steppers.title_min_words.setDisabled(locked || !isCustom);
+    steppers.title_max_chars.setDisabled(locked || !isCustom);
+    steppers.desc_min_words.setDisabled(locked || !isCustom);
+    steppers.desc_max_chars.setDisabled(locked || !isCustom);
 
     if (persist) {
       const patch = {
@@ -1215,6 +1271,76 @@ export function mountWorkspacePage(container, ctx) {
   });
   cleanupFns.push(() => priorityControl.destroy());
 
+  function syncInspectorLockState(state = store.getState()) {
+    const locked = isBatchActiveForInspector(state);
+    const meta = findProviderMeta(activeProvider);
+    const isCustomProvider = Boolean(meta?.is_custom || String(activeProvider).toLowerCase() === 'custom');
+    const isCustomPriority = draft.priority === 'Custom';
+
+    if (outputDirEl) {
+      outputDirEl.disabled = locked;
+    }
+    if (browseOutputBtn) {
+      browseOutputBtn.disabled = locked;
+    }
+
+    providerSelect.setDisabled(locked);
+    if (customUrlInput) {
+      customUrlInput.disabled = locked || !isCustomProvider;
+    }
+    if (apiKeysInput) {
+      apiKeysInput.disabled = locked;
+    }
+    if (importKeysBtn) {
+      importKeysBtn.disabled = locked;
+    }
+    if (clearKeysBtn) {
+      clearKeysBtn.disabled = locked;
+    }
+    if (verifyKeysBtn) {
+      verifyKeysBtn.disabled = locked || verifyingKeys;
+    }
+    const removeInvalidBtn = container.querySelector('#wsRemoveInvalidKeysBtn');
+    if (removeInvalidBtn) {
+      removeInvalidBtn.disabled = locked || removingInvalidKeys;
+    }
+    modelSelect.setDisabled(locked);
+    if (modelFilterToggleBtn) {
+      modelFilterToggleBtn.disabled = locked;
+    }
+    if (fetchModelsBtn) {
+      fetchModelsBtn.disabled = locked || fetchingModels;
+    }
+
+    priorityControl.setDisabled(locked);
+    steppers.title_min_words.setDisabled(locked || !isCustomPriority);
+    steppers.title_max_chars.setDisabled(locked || !isCustomPriority);
+    steppers.desc_min_words.setDisabled(locked || !isCustomPriority);
+    steppers.desc_max_chars.setDisabled(locked || !isCustomPriority);
+    steppers.keyword_count.setDisabled(locked);
+    if (injectKwInputEl) {
+      injectKwInputEl.disabled = locked;
+    }
+    if (customInstrEl) {
+      customInstrEl.disabled = locked;
+    }
+
+    steppers.workers.setDisabled(locked);
+    steppers.delay.setDisabled(locked);
+    Object.values(switches).forEach((sw) => sw.setDisabled(locked));
+    if (editorialLocationEl) {
+      editorialLocationEl.disabled = locked;
+    }
+    if (editorialDateEl) {
+      editorialDateEl.disabled = locked;
+    }
+
+    autoExportSwitch.setDisabled(locked);
+    container.querySelectorAll('#wsQuickPlatformsHost [data-ws-platform]').forEach((btn) => {
+      btn.disabled = locked;
+    });
+  }
+
   function updateModelFilterToggleUi() {
     if (!modelFilterToggleBtn) {
       return;
@@ -1232,8 +1358,9 @@ export function mountWorkspacePage(container, ctx) {
   function hydrateProviderUi(providerName) {
     const meta = findProviderMeta(providerName);
     const isCustom = Boolean(meta?.is_custom || String(providerName).toLowerCase() === 'custom');
+    const locked = isBatchActiveForInspector(store.getState());
     if (customUrlInput) {
-      customUrlInput.disabled = !isCustom;
+      customUrlInput.disabled = locked || !isCustom;
       customUrlInput.value = isCustom
         ? draft.custom_base_url || meta?.base_url || ''
         : meta?.base_url || '';
@@ -1255,7 +1382,7 @@ export function mountWorkspacePage(container, ctx) {
           ...(draft.api_keys_by_provider || {}),
           [providerName]: [...cached]
         };
-        updateApiKeysLabel(cached);
+        updateApiKeysLabel(cached, providerName);
       } else if (keys.length === 0) {
         realKeysByProvider[providerName] = [];
         delete keysLockedByProvider[providerName];
@@ -1263,7 +1390,7 @@ export function mountWorkspacePage(container, ctx) {
           apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
           apiKeysInput.value = '';
         }
-        updateApiKeysLabel([]);
+        updateApiKeysLabel([], providerName);
       } else if (isPlaintextKeyList(keys)) {
         realKeysByProvider[providerName] = [...keys];
         delete keysLockedByProvider[providerName];
@@ -1271,15 +1398,17 @@ export function mountWorkspacePage(container, ctx) {
           apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
           apiKeysInput.value = keys.join('\n');
         }
-        updateApiKeysLabel(keys);
+        updateApiKeysLabel(keys, providerName);
       } else if (typeof api?.revealProviderKeys === 'function') {
+        const lockedCount = Number(keysLockedByProvider[providerName] || 0);
         if (document.activeElement !== apiKeysInput) {
-          apiKeysInput.placeholder = keysLockedByProvider[providerName]
-            ? LOCKED_API_KEYS_PLACEHOLDER
-            : DEFAULT_API_KEYS_PLACEHOLDER;
+          apiKeysInput.placeholder =
+            lockedCount > 0
+              ? resolveLockedApiKeysDisplay(store.getState(), lockedCount).placeholder
+              : DEFAULT_API_KEYS_PLACEHOLDER;
           apiKeysInput.value = '';
         }
-        updateApiKeysLabel(keys);
+        updateApiKeysLabel(keys, providerName);
         void hydrateRealKeysForProvider(providerName);
       } else {
         const cleanFallback = keys
@@ -1289,7 +1418,7 @@ export function mountWorkspacePage(container, ctx) {
           apiKeysInput.placeholder = DEFAULT_API_KEYS_PLACEHOLDER;
           apiKeysInput.value = cleanFallback.join('\n');
         }
-        updateApiKeysLabel(cleanFallback);
+        updateApiKeysLabel(cleanFallback, providerName);
       }
     }
 
@@ -1389,6 +1518,7 @@ export function mountWorkspacePage(container, ctx) {
   function renderQuickPlatforms() {
     const host = container.querySelector('#wsQuickPlatformsHost');
     const activeSet = new Set(draft.csv_export_platforms || EXPORT_PLATFORMS.map((p) => p.id));
+    const locked = isBatchActiveForInspector(store.getState());
 
     if (!host) {
       return;
@@ -1403,6 +1533,7 @@ export function mountWorkspacePage(container, ctx) {
           data-ws-platform="${plat.id}"
           aria-pressed="${active ? 'true' : 'false'}"
           style="padding:0 9px;height:31px;justify-content:flex-start;gap:7px;"
+          ${locked ? 'disabled' : ''}
         >
           <span style="width:6px;height:6px;border-radius:50%;flex-shrink:0;background:${active ? 'var(--accent-emerald)' : 'var(--text-disabled)'};"></span>
           <span style="font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plat.label)}</span>
@@ -1412,6 +1543,9 @@ export function mountWorkspacePage(container, ctx) {
 
     host.querySelectorAll('[data-ws-platform]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (isBatchActiveForInspector(store.getState())) {
+          return;
+        }
         const plat = btn.dataset.wsPlatform;
         if (!plat) {
           return;
@@ -1443,12 +1577,10 @@ export function mountWorkspacePage(container, ctx) {
       fetchModelsSeq += 1;
       revealSeq += 1;
       hydrateKeysSeq += 1;
-      if (verifyKeysBtn) {
-        verifyKeysBtn.disabled = false;
-      }
+      verifyingKeys = false;
+      fetchingModels = false;
       if (fetchModelsBtn) {
         fetchModelsBtn.classList.remove('is-spinning');
-        fetchModelsBtn.disabled = false;
       }
     }
     activeProvider = nextProvider;
@@ -1502,6 +1634,7 @@ export function mountWorkspacePage(container, ctx) {
     if (customInstrEl && document.activeElement !== customInstrEl) {
       customInstrEl.value = draft.custom_instruction || draft.hint || '';
     }
+    syncInspectorLockState(store.getState());
   }
 
   let lastAiBannerHtml = null;
@@ -1557,7 +1690,7 @@ export function mountWorkspacePage(container, ctx) {
         <div class="key-verify-actions">
           ${
             invalidCount > 0
-              ? '<button type="button" class="rj-btn-link key-verify-remove-invalid" id="wsRemoveInvalidKeysBtn">Remove Invalid</button>'
+              ? `<button type="button" class="rj-btn-link key-verify-remove-invalid" id="wsRemoveInvalidKeysBtn" ${isBatchActiveForInspector(store.getState()) || removingInvalidKeys ? 'disabled' : ''}>Remove Invalid</button>`
               : ''
           }
           <button
@@ -1609,13 +1742,18 @@ export function mountWorkspacePage(container, ctx) {
       renderAiBannerAndVerify();
     });
     verifyHost.querySelector('#wsRemoveInvalidKeysBtn')?.addEventListener('click', (evt) => {
+      if (isBatchActiveForInspector(store.getState()) || removingInvalidKeys) {
+        return;
+      }
       const btn = evt.currentTarget;
+      removingInvalidKeys = true;
       if (btn) {
         btn.disabled = true;
       }
       void handleRemoveInvalidKeys().finally(() => {
+        removingInvalidKeys = false;
         if (btn && btn.isConnected) {
-          btn.disabled = false;
+          btn.disabled = isBatchActiveForInspector(store.getState());
         }
       });
     });
@@ -2752,6 +2890,7 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     startingBatch = true;
+    syncInspectorLockState(store.getState());
     try {
       if (switches.move_processed_originals.getChecked()) {
         const confirmed = await confirmDestructiveRun({
@@ -2802,6 +2941,9 @@ export function mountWorkspacePage(container, ctx) {
       showToast(stageErrorMsg, 'error');
     } finally {
       startingBatch = false;
+      if (!disposed) {
+        syncInspectorLockState(store.getState());
+      }
     }
   }
 
@@ -2832,6 +2974,7 @@ export function mountWorkspacePage(container, ctx) {
     }
 
     retryingFailed = true;
+    syncInspectorLockState(store.getState());
     renderFooter(store.getState());
     try {
       if (switches.move_processed_originals.getChecked()) {
@@ -2905,6 +3048,7 @@ export function mountWorkspacePage(container, ctx) {
     } finally {
       retryingFailed = false;
       if (!disposed) {
+        syncInspectorLockState(store.getState());
         renderFooter(store.getState());
       }
     }
@@ -3195,7 +3339,10 @@ export function mountWorkspacePage(container, ctx) {
     );
   });
 
-  container.querySelector('#wsClearKeysBtn')?.addEventListener('click', () => {
+  clearKeysBtn?.addEventListener('click', () => {
+    if (disposed || isBatchActiveForInspector(store.getState())) {
+      return;
+    }
     keysEditedDuringHydration[activeProvider] = true;
     if (apiKeysInput) {
       apiKeysInput.value = '';
@@ -3209,7 +3356,7 @@ export function mountWorkspacePage(container, ctx) {
       ...(draft.api_keys_by_provider || {}),
       [activeProvider]: []
     };
-    updateApiKeysLabel([]);
+    updateApiKeysLabel([], activeProvider);
     verifyResults = [];
     verifyDetailsOpen = false;
     setAiBanner(null);
@@ -3219,12 +3366,18 @@ export function mountWorkspacePage(container, ctx) {
     );
   });
 
-  container.querySelector('#wsImportKeysBtn')?.addEventListener('click', async () => {
+  importKeysBtn?.addEventListener('click', async () => {
+    if (disposed || isBatchActiveForInspector(store.getState())) {
+      return;
+    }
     const filePath = await globalThis.window?.rjMeta?.selectFile?.(['txt']);
-    if (!filePath) {
+    if (!filePath || disposed || isBatchActiveForInspector(store.getState())) {
       return;
     }
     const content = await globalThis.window?.rjMeta?.readTextFile?.(filePath);
+    if (disposed || isBatchActiveForInspector(store.getState())) {
+      return;
+    }
     if (content === null || content === undefined) {
       showToast('Unable to read selected key file', 'error');
       return;
@@ -3245,7 +3398,7 @@ export function mountWorkspacePage(container, ctx) {
       apiKeysInput.value = parsed.join('\n');
       applyKeyMaskStyle();
     }
-    updateApiKeysLabel(parsed);
+    updateApiKeysLabel(parsed, activeProvider);
     showToast(`Imported ${parsed.length} key(s)`, 'success');
     void persistSettingPatch(
       { api_keys_by_provider: draft.api_keys_by_provider },
@@ -3254,7 +3407,7 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   verifyKeysBtn?.addEventListener('click', async () => {
-    if (disposed || verifyKeysBtn.disabled) {
+    if (disposed || verifyKeysBtn.disabled || isBatchActiveForInspector(store.getState())) {
       return;
     }
     flushActiveProviderIntoDraft();
@@ -3273,7 +3426,8 @@ export function mountWorkspacePage(container, ctx) {
       }
     }
     const enteredKeys = draft.api_keys_by_provider?.[targetProvider] || [];
-    verifyKeysBtn.disabled = true;
+    verifyingKeys = true;
+    syncInspectorLockState(store.getState());
     try {
       const res = await api.verifyProviderKeys({
         provider: targetProvider,
@@ -3309,13 +3463,19 @@ export function mountWorkspacePage(container, ctx) {
       setAiBanner({ tone: 'danger', message: msg });
       showToast(msg, 'error');
     } finally {
-      if (!disposed && reqVerifySeq === verifySeq) {
-        verifyKeysBtn.disabled = false;
+      if (reqVerifySeq === verifySeq) {
+        verifyingKeys = false;
+      }
+      if (!disposed) {
+        syncInspectorLockState(store.getState());
       }
     }
   });
 
   modelFilterToggleBtn?.addEventListener('click', () => {
+    if (disposed || isBatchActiveForInspector(store.getState())) {
+      return;
+    }
     showAllModels = !showAllModels;
     const cat = modelCatalogByProvider[activeProvider];
     if (cat) {
@@ -3339,7 +3499,7 @@ export function mountWorkspacePage(container, ctx) {
   });
 
   fetchModelsBtn?.addEventListener('click', async () => {
-    if (disposed || fetchModelsBtn.disabled) {
+    if (disposed || fetchModelsBtn.disabled || isBatchActiveForInspector(store.getState())) {
       return;
     }
     flushActiveProviderIntoDraft();
@@ -3358,8 +3518,9 @@ export function mountWorkspacePage(container, ctx) {
       }
     }
     const enteredKeys = draft.api_keys_by_provider?.[targetProvider] || [];
-    fetchModelsBtn.disabled = true;
+    fetchingModels = true;
     fetchModelsBtn.classList.add('is-spinning');
+    syncInspectorLockState(store.getState());
     try {
       const res = await api.fetchProviderModels({
         provider: targetProvider,
@@ -3443,9 +3604,12 @@ export function mountWorkspacePage(container, ctx) {
       setAiBanner({ tone: 'danger', message: msg });
       showToast(msg, 'error');
     } finally {
-      if (!disposed && reqFetchSeq === fetchModelsSeq) {
+      if (reqFetchSeq === fetchModelsSeq) {
+        fetchingModels = false;
         fetchModelsBtn.classList.remove('is-spinning');
-        fetchModelsBtn.disabled = false;
+      }
+      if (!disposed) {
+        syncInspectorLockState(store.getState());
       }
     }
   });
@@ -3456,9 +3620,12 @@ export function mountWorkspacePage(container, ctx) {
     renderFooter(store.getState());
   });
 
-  container.querySelector('#wsBrowseOutputBtn')?.addEventListener('click', async () => {
+  browseOutputBtn?.addEventListener('click', async () => {
+    if (disposed || isBatchActiveForInspector(store.getState())) {
+      return;
+    }
     const picked = await globalThis.window?.rjMeta?.selectFolder?.();
-    if (!picked) {
+    if (!picked || disposed || isBatchActiveForInspector(store.getState())) {
       return;
     }
     if (outputDirEl) {
@@ -3553,7 +3720,22 @@ export function mountWorkspacePage(container, ctx) {
       }
     }
 
+    const lockedCount = Number(keysLockedByProvider[activeProvider] || 0);
+    if (
+      lockedCount > 0 &&
+      apiKeysInput &&
+      !apiKeysInput.value.trim() &&
+      document.activeElement !== apiKeysInput
+    ) {
+      const lockedDisplay = resolveLockedApiKeysDisplay(state, lockedCount);
+      if (apiKeysInput.placeholder !== lockedDisplay.placeholder) {
+        apiKeysInput.placeholder = lockedDisplay.placeholder;
+      }
+      updateApiKeysLabel([], activeProvider);
+    }
+
     providerSelect.setItems(buildProviderOptions(), true);
+    syncInspectorLockState(state);
     renderPreflightBanners(state);
     renderCsvCompatNotice(state);
     renderQueueStage(state);

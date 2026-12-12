@@ -12,10 +12,32 @@ import {
   SHUTTERSTOCK_IMAGE_CATEGORIES,
   SHUTTERSTOCK_VIDEO_CATEGORIES,
   VECTEEZY_LICENSES,
+  isActiveJobStatus,
   normalizeStatusBadge,
   parseKeywordsText,
   resolveItemPlatformMeta
 } from '../services/validators.js';
+
+function resolveModalTargetJobLocked(state, targetJobId, fallbackLocked = false) {
+  if (!state || typeof state !== 'object') {
+    return Boolean(fallbackLocked);
+  }
+  const activeJob = state.activeJob;
+  if (targetJobId === null || targetJobId === undefined) {
+    return activeJob ? isActiveJobStatus(activeJob.status) : Boolean(fallbackLocked);
+  }
+  const numId = Number(targetJobId);
+  if (activeJob && Number(activeJob.id) === numId) {
+    return isActiveJobStatus(activeJob.status);
+  }
+  const matched = Array.isArray(state.jobs)
+    ? state.jobs.find((j) => Number(j?.id) === numId)
+    : null;
+  if (matched) {
+    return isActiveJobStatus(matched.status);
+  }
+  return Boolean(fallbackLocked);
+}
 
 const YES_NO_OPTIONS = [
   { value: 'no', label: 'no' },
@@ -262,6 +284,8 @@ export function openItemDetailModal({
   api,
   thumbnailLoader,
   jobLocked = false,
+  store = null,
+  jobId = null,
   onSaved,
   savedDisplayMs = 1800
 }) {
@@ -269,6 +293,11 @@ export function openItemDetailModal({
   if (!modalRoot || !item) {
     return null;
   }
+
+  const targetJobId = jobId ?? item?.job_id ?? null;
+  let isLocked = store?.getState
+    ? resolveModalTargetJobLocked(store.getState(), targetJobId, jobLocked)
+    : Boolean(jobLocked);
 
   const triggerEl = captureModalTrigger(modalRoot);
   const cleanupFns = [];
@@ -303,7 +332,6 @@ export function openItemDetailModal({
   const mediaTypeText = String(currentItem.media_type || '-').toLowerCase();
   const fileSizeText = Number(currentItem.size_bytes) > 0 ? formatByteSize(currentItem.size_bytes) : '-';
   const hasOutputFile = Boolean(currentItem.output_path);
-  const canEmbedExif = !jobLocked && hasOutputFile;
 
   const titleMaxChars = Number(settings.title_max_chars) || 180;
   const descMaxChars = Number(settings.desc_max_chars) || 180;
@@ -361,16 +389,10 @@ export function openItemDetailModal({
           </div>
 
           <div class="item-modal-editor-pane">
-            ${
-              jobLocked
-                ? `
-              <div class="banner banner--warning">
-                ${renderIcon('alertTriangle')}
-                <span>This job is currently running. Stop the job before editing metadata or re-embedding EXIF.</span>
-              </div>
-            `
-                : ''
-            }
+            <div class="banner banner--warning" id="modalJobLockedBanner" ${isLocked ? '' : 'hidden'}>
+              ${renderIcon('alertTriangle')}
+              <span>This job is currently running. Stop the job before editing metadata or re-embedding EXIF.</span>
+            </div>
             <div id="modalErrorBannerHost" ${currentItem.error_message ? '' : 'hidden'}></div>
 
             <div class="field-group">
@@ -383,7 +405,7 @@ export function openItemDetailModal({
                 class="input-control"
                 id="modalTitleInput"
                 value="${escapeHtml(currentItem.title || '')}"
-                ${jobLocked ? 'disabled' : ''}
+                ${isLocked ? 'disabled' : ''}
               />
             </div>
 
@@ -396,7 +418,7 @@ export function openItemDetailModal({
                 class="textarea-control"
                 id="modalDescInput"
                 rows="3"
-                ${jobLocked ? 'disabled' : ''}
+                ${isLocked ? 'disabled' : ''}
               >${escapeHtml(currentItem.description || '')}</textarea>
             </div>
 
@@ -412,7 +434,7 @@ export function openItemDetailModal({
                     class="kw-chip-input"
                     id="modalKwChipInput"
                     placeholder="Type keyword and press Enter or comma..."
-                    ${jobLocked ? 'disabled' : ''}
+                    ${isLocked ? 'disabled' : ''}
                   />
                 </div>
                 <div class="field-hint" style="margin-top:4px;">Press Enter or comma to add chips, Backspace on empty input to remove last.</div>
@@ -423,7 +445,7 @@ export function openItemDetailModal({
                   id="modalKwRawInput"
                   rows="4"
                   placeholder="keyword 1, keyword 2, ..."
-                  ${jobLocked ? 'disabled' : ''}
+                  ${isLocked ? 'disabled' : ''}
                 >${escapeHtml(keywordsList.join(', '))}</textarea>
                 <div class="field-hint" style="margin-top:4px;">Comma-separated list; multi-word phrases are preserved intact.</div>
               </div>
@@ -439,7 +461,7 @@ export function openItemDetailModal({
               ssEditorialLocationMixed: false,
               ssEditorialDate: platformMeta.shutterstock_editorial_date,
               ssEditorialDateMixed: false,
-              jobLocked
+              jobLocked: isLocked
             })}
           </div>
         </div>
@@ -448,7 +470,7 @@ export function openItemDetailModal({
       <div id="modalUnsavedGuardHost" class="modal-inline-confirm modal-inline-confirm--danger" hidden></div>
 
       <div class="modal-footer" style="justify-content:space-between;">
-        <span class="autosave-pill" id="modalAutosavePill" data-state="idle" ${jobLocked ? '' : 'hidden'}>${jobLocked ? 'Read-only' : ''}</span>
+        <span class="autosave-pill" id="modalAutosavePill" data-state="idle" ${isLocked ? '' : 'hidden'}>${isLocked ? 'Read-only' : ''}</span>
         <button
           type="button"
           class="btn btn--teal"
@@ -555,9 +577,9 @@ export function openItemDetailModal({
       return;
     }
     const retryable = isRetryableExifStatus(currentItem?.exif_status);
-    const enabled = canEmbedExif && !reEmbedding && (sessionModified || retryable);
+    const enabled = !isLocked && hasOutputFile && !reEmbedding && (sessionModified || retryable);
     reEmbedBtn.disabled = !enabled;
-    if (jobLocked) {
+    if (isLocked) {
       reEmbedBtn.title = 'Job must not be active';
     } else if (!hasOutputFile) {
       reEmbedBtn.title = 'Output file is not available for EXIF embedding';
@@ -579,7 +601,7 @@ export function openItemDetailModal({
     clearSavedHideTimer();
     autosavePill.dataset.state = stateName;
     autosavePill.textContent = label;
-    if (jobLocked) {
+    if (isLocked) {
       autosavePill.hidden = false;
       return;
     }
@@ -591,7 +613,7 @@ export function openItemDetailModal({
     if (stateName === 'saved' && savedDisplayMs > 0) {
       savedHideTimer = setTimeout(() => {
         savedHideTimer = null;
-        if (!closed && !dirty && !reEmbedding && !jobLocked) {
+        if (!closed && !dirty && !reEmbedding && !isLocked) {
           setAutosavePillState('idle', '');
         }
       }, savedDisplayMs);
@@ -626,7 +648,7 @@ export function openItemDetailModal({
   }
 
   async function runPatchRequest(reEmbedExif) {
-    if (jobLocked) {
+    if (isLocked) {
       return currentItem;
     }
     if (kwMode === 'chips') {
@@ -757,7 +779,7 @@ export function openItemDetailModal({
   }
 
   function markFieldDirty(fieldName, immediate = false) {
-    if (jobLocked || closed) {
+    if (isLocked || closed) {
       return;
     }
     if (fieldName) {
@@ -767,7 +789,7 @@ export function openItemDetailModal({
   }
 
   function markPlatformMetaDirty(metaKey, immediate = false) {
-    if (jobLocked || closed) {
+    if (isLocked || closed) {
       return;
     }
     if (metaKey) {
@@ -777,7 +799,7 @@ export function openItemDetailModal({
   }
 
   function scheduleAutosave(immediate = false) {
-    if (jobLocked || closed) {
+    if (isLocked || closed) {
       return;
     }
     dirty = true;
@@ -805,7 +827,7 @@ export function openItemDetailModal({
       const chip = document.createElement('span');
       chip.className = 'kw-chip';
       chip.innerHTML = `<span>${escapeHtml(kw)}</span>`;
-      if (!jobLocked) {
+      if (!isLocked) {
         const removeBtn = document.createElement('button');
         removeBtn.type = 'button';
         removeBtn.className = 'kw-chip-remove';
@@ -935,7 +957,7 @@ export function openItemDetailModal({
     value: String(currentItem.adobe_category_id || ''),
     placeholder: 'Select category',
     searchable: true,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: () => markFieldDirty('adobe_category_id', true)
   });
   cleanupFns.push(() => adobeSelect.destroy());
@@ -946,13 +968,13 @@ export function openItemDetailModal({
     value: String(currentItem.shutterstock_category || ''),
     placeholder: 'Select category',
     searchable: true,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: () => markFieldDirty('shutterstock_category', true)
   });
   cleanupFns.push(() => ssSelect.destroy());
 
   function syncSsEditorialInputs() {
-    const isDisabled = jobLocked || platformMeta.shutterstock_editorial !== 'yes';
+    const isDisabled = isLocked || platformMeta.shutterstock_editorial !== 'yes';
     if (ssEditorialLocationInput) {
       ssEditorialLocationInput.disabled = isDisabled;
     }
@@ -965,7 +987,7 @@ export function openItemDetailModal({
     id: 'modalSsEditorialSelect',
     items: YES_NO_OPTIONS,
     value: platformMeta.shutterstock_editorial,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.shutterstock_editorial = val || 'no';
       syncSsEditorialInputs();
@@ -978,7 +1000,7 @@ export function openItemDetailModal({
     id: 'modalSsMatureSelect',
     items: YES_NO_OPTIONS,
     value: platformMeta.shutterstock_mature,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.shutterstock_mature = val || 'no';
       markPlatformMetaDirty('shutterstock_mature', true);
@@ -990,7 +1012,7 @@ export function openItemDetailModal({
     id: 'modalSsIllustrationSelect',
     items: YES_NO_OPTIONS,
     value: platformMeta.shutterstock_illustration,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.shutterstock_illustration = val || 'no';
       markPlatformMetaDirty('shutterstock_illustration', true);
@@ -1005,7 +1027,7 @@ export function openItemDetailModal({
     placeholder: 'Select country',
     searchPlaceholder: 'Search country or code...',
     searchable: true,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.country_123rf = (val || 'ID').toUpperCase();
       markPlatformMetaDirty('country_123rf', true);
@@ -1017,7 +1039,7 @@ export function openItemDetailModal({
     id: 'modalVecteezyLicenseSelect',
     items: VECTEEZY_LICENSES.map((val) => ({ value: val, label: val })),
     value: platformMeta.vecteezy_license,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.vecteezy_license = val || 'pro';
       markPlatformMetaDirty('vecteezy_license', true);
@@ -1029,7 +1051,7 @@ export function openItemDetailModal({
     id: 'modalDpNuditySelect',
     items: YES_NO_OPTIONS,
     value: platformMeta.depositphotos_nudity,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.depositphotos_nudity = val || 'no';
       markPlatformMetaDirty('depositphotos_nudity', true);
@@ -1041,7 +1063,7 @@ export function openItemDetailModal({
     id: 'modalDpEditorialSelect',
     items: YES_NO_OPTIONS,
     value: platformMeta.depositphotos_editorial,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.depositphotos_editorial = val || 'no';
       markPlatformMetaDirty('depositphotos_editorial', true);
@@ -1053,7 +1075,7 @@ export function openItemDetailModal({
     id: 'modalMiriTierSelect',
     items: MIRICANVAS_TIERS.map((val) => ({ value: val, label: val })),
     value: platformMeta.miricanvas_tier,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.miricanvas_tier = val || 'Premium';
       markPlatformMetaDirty('miricanvas_tier', true);
@@ -1065,13 +1087,79 @@ export function openItemDetailModal({
     id: 'modalMiriContentTypeSelect',
     items: MIRICANVAS_CONTENT_TYPES.map((val) => ({ value: val, label: val })),
     value: platformMeta.miricanvas_content_type,
-    disabled: jobLocked,
+    disabled: isLocked,
     onChange: (val) => {
       platformMeta.miricanvas_content_type = val || 'None';
       markPlatformMetaDirty('miricanvas_content_type', true);
     }
   });
   cleanupFns.push(() => miriContentTypeSelect.destroy());
+
+  const modalSelects = [
+    adobeSelect,
+    ssSelect,
+    ssEditorialSelect,
+    ssMatureSelect,
+    ssIllustrationSelect,
+    country123rfSelect,
+    vecteezyLicenseSelect,
+    dpNuditySelect,
+    dpEditorialSelect,
+    miriTierSelect,
+    miriContentTypeSelect
+  ];
+
+  function applyLockState(nextLocked) {
+    const normalized = Boolean(nextLocked);
+    if (normalized === isLocked || closed) {
+      return;
+    }
+    isLocked = normalized;
+    if (isLocked) {
+      clearSaveTimer();
+      CustomSelect.closeAll();
+    }
+    const lockBanner = modalRoot.querySelector('#modalJobLockedBanner');
+    if (lockBanner) {
+      lockBanner.hidden = !isLocked;
+    }
+    if (titleInput) {
+      titleInput.disabled = isLocked;
+    }
+    if (descInput) {
+      descInput.disabled = isLocked;
+    }
+    if (kwChipInput) {
+      kwChipInput.disabled = isLocked;
+    }
+    if (kwRawInput) {
+      kwRawInput.disabled = isLocked;
+    }
+    if (adobeReleasesInput) {
+      adobeReleasesInput.disabled = isLocked;
+    }
+    for (const sel of modalSelects) {
+      sel?.setDisabled?.(isLocked);
+    }
+    syncSsEditorialInputs();
+    renderKeywordChips();
+    syncReEmbedButtonState();
+    if (isLocked) {
+      setAutosavePillState('idle', 'Read-only');
+    } else if (autosavePill?.textContent === 'Read-only') {
+      setAutosavePillState('idle', '');
+    }
+  }
+
+  if (typeof store?.subscribe === 'function') {
+    const unsubLock = store.subscribe((nextState) => {
+      if (closed) {
+        return;
+      }
+      applyLockState(resolveModalTargetJobLocked(nextState, targetJobId, isLocked));
+    });
+    cleanupFns.push(unsubLock);
+  }
 
   titleInput.addEventListener('input', () => {
     updateCounters();
@@ -1204,11 +1292,11 @@ export function openItemDetailModal({
   });
 
   reEmbedBtn?.addEventListener('click', async () => {
-    if (reEmbedding || jobLocked || closed) {
+    if (reEmbedding || isLocked || closed) {
       return;
     }
     const retryable = isRetryableExifStatus(currentItem?.exif_status);
-    if (!canEmbedExif || (!sessionModified && !retryable)) {
+    if (!hasOutputFile || (!sessionModified && !retryable)) {
       return;
     }
     const pendingAdded = syncKeywordsFromActiveMode();
@@ -1253,6 +1341,8 @@ export function openBulkItemDetailModal({
   api,
   thumbnailLoader,
   jobLocked = false,
+  store = null,
+  jobId = null,
   onSaved,
   onApplied,
   onReEmbedded
@@ -1268,6 +1358,8 @@ export function openBulkItemDetailModal({
       api,
       thumbnailLoader,
       jobLocked,
+      store,
+      jobId,
       onSaved
     });
   }
@@ -1276,6 +1368,11 @@ export function openBulkItemDetailModal({
   if (!modalRoot) {
     return null;
   }
+
+  const targetJobId = jobId ?? selectedItems[0]?.job_id ?? null;
+  let isLocked = store?.getState
+    ? resolveModalTargetJobLocked(store.getState(), targetJobId, jobLocked)
+    : Boolean(jobLocked);
 
   const triggerEl = captureModalTrigger(modalRoot);
   const cleanupFns = [];
@@ -1364,16 +1461,10 @@ export function openBulkItemDetailModal({
             ${renderIcon('info')}
             <span>Changes made below will affect <strong>${itemCount} selected assets</strong>. Untouched fields stay unchanged per asset.</span>
           </div>
-          ${
-            jobLocked
-              ? `
-            <div class="banner banner--warning">
-              ${renderIcon('alertTriangle')}
-              <span>This job is currently running. Stop the job before editing metadata or re-embedding EXIF.</span>
-            </div>
-          `
-              : ''
-          }
+          <div class="banner banner--warning" id="bulkModalJobLockedBanner" ${isLocked ? '' : 'hidden'}>
+            ${renderIcon('alertTriangle')}
+            <span>This job is currently running. Stop the job before editing metadata or re-embedding EXIF.</span>
+          </div>
           <div id="bulkModalExifBannerHost" hidden></div>
 
           <div class="field-group">
@@ -1387,7 +1478,7 @@ export function openBulkItemDetailModal({
               id="bulkModalTitleInput"
               placeholder="${titleSummary.mixed ? 'Multiple values' : 'Enter title...'}"
               value="${escapeHtml(titleSummary.value)}"
-              ${jobLocked ? 'disabled' : ''}
+              ${isLocked ? 'disabled' : ''}
             />
           </div>
 
@@ -1401,7 +1492,7 @@ export function openBulkItemDetailModal({
               id="bulkModalDescInput"
               rows="3"
               placeholder="${descSummary.mixed ? 'Multiple values' : 'Enter description...'}"
-              ${jobLocked ? 'disabled' : ''}
+              ${isLocked ? 'disabled' : ''}
             >${escapeHtml(descSummary.value)}</textarea>
           </div>
 
@@ -1416,7 +1507,7 @@ export function openBulkItemDetailModal({
                 class="input-control"
                 id="bulkModalKwChipInput"
                 placeholder="Add keyword to all ${itemCount} selected items..."
-                ${jobLocked ? 'disabled' : ''}
+                ${isLocked ? 'disabled' : ''}
               />
               <div class="bulk-kw-groups">
                 <div class="bulk-kw-group" id="bulkKwAllGroup">
@@ -1445,7 +1536,7 @@ export function openBulkItemDetailModal({
                 id="bulkModalKwRawInput"
                 rows="4"
                 placeholder="Enter comma-separated keywords to replace existing keywords across all ${itemCount} items..."
-                ${jobLocked ? 'disabled' : ''}
+                ${isLocked ? 'disabled' : ''}
               >${escapeHtml(initialUniformRawKeywords)}</textarea>
             </div>
           </div>
@@ -1460,7 +1551,7 @@ export function openBulkItemDetailModal({
             ssEditorialLocationMixed: metaSummaries.shutterstock_editorial_location.mixed,
             ssEditorialDate: metaSummaries.shutterstock_editorial_date.value,
             ssEditorialDateMixed: metaSummaries.shutterstock_editorial_date.mixed,
-            jobLocked
+            jobLocked: isLocked
           })}
         </div>
       </div>
@@ -1473,7 +1564,7 @@ export function openBulkItemDetailModal({
           class="btn"
           id="bulkModalReEmbedBtn"
           style="margin-right:auto;"
-          ${jobLocked || !hasAnyExifCandidate ? 'disabled' : ''}
+          ${isLocked || !hasAnyExifCandidate ? 'disabled' : ''}
         >
           ${renderIcon('sparkles')}<span>Re-embed EXIF (Optional)</span>
         </button>
@@ -1632,13 +1723,13 @@ export function openBulkItemDetailModal({
   function syncFooterButtons() {
     const hasDirty = hasPendingBulkEdits();
     if (applyBtn) {
-      applyBtn.disabled = jobLocked || applying || reEmbedding || !hasDirty;
+      applyBtn.disabled = isLocked || applying || reEmbedding || !hasDirty;
       applyBtn.textContent = applying ? 'Applying...' : `Apply to ${itemCount} Items`;
     }
     if (reEmbedBtn) {
-      const reEmbedDisabled = jobLocked || applying || reEmbedding || !hasAnyExifCandidate || hasDirty;
+      const reEmbedDisabled = isLocked || applying || reEmbedding || !hasAnyExifCandidate || hasDirty;
       reEmbedBtn.disabled = reEmbedDisabled;
-      if (jobLocked) {
+      if (isLocked) {
         reEmbedBtn.title = 'Stop the active job before re-embedding EXIF';
       } else if (!hasAnyExifCandidate) {
         reEmbedBtn.title = 'No selected items support EXIF embedding';
@@ -1713,7 +1804,7 @@ export function openBulkItemDetailModal({
           <span class="kw-chip" data-bulk-kw-all="${escapeHtml(kw)}">
             <span>${escapeHtml(kw)}</span>
             ${
-              jobLocked
+              isLocked
                 ? ''
                 : `<button type="button" class="kw-chip-remove" data-remove-all-kw="${escapeHtml(kw)}" aria-label="Remove ${escapeHtml(kw)} from all items">x</button>`
             }
@@ -1740,7 +1831,7 @@ export function openBulkItemDetailModal({
             <span>${escapeHtml(entry.label)}</span>
             <span class="kw-chip-count tabular-nums">${entry.count}/${itemCount}</span>
             ${
-              jobLocked
+              isLocked
                 ? ''
                 : `<button type="button" class="kw-chip-promote" data-promote-some-kw="${escapeHtml(entry.label)}" title="Apply to all ${itemCount} items" aria-label="Apply ${escapeHtml(entry.label)} to all items">+</button><button type="button" class="kw-chip-remove" data-remove-some-kw="${escapeHtml(entry.label)}" aria-label="Remove ${escapeHtml(entry.label)} from containing items">x</button>`
             }
@@ -1876,7 +1967,7 @@ export function openBulkItemDetailModal({
     const editorialExplicitNo =
       (!metaSummaries.shutterstock_editorial.mixed || dirtyFields.has('shutterstock_editorial')) &&
       selectValues.shutterstock_editorial === 'no';
-    const isDisabled = jobLocked || editorialExplicitNo;
+    const isDisabled = isLocked || editorialExplicitNo;
     if (ssEditorialLocationInput) {
       ssEditorialLocationInput.disabled = isDisabled;
     }
@@ -1885,6 +1976,7 @@ export function openBulkItemDetailModal({
     }
   }
 
+  const bulkSelects = [];
   function mountBulkPlatformSelect(hostSelector, fieldKey, baseOptions, summary, extra = {}) {
     const host = modalRoot.querySelector(hostSelector);
     if (!host) {
@@ -1899,7 +1991,7 @@ export function openBulkItemDetailModal({
       placeholder: extra.placeholder || 'Select...',
       searchPlaceholder: extra.searchPlaceholder || 'Filter...',
       searchable: Boolean(extra.searchable),
-      disabled: jobLocked,
+      disabled: isLocked,
       overlay: Boolean(extra.overlay),
       onChange: (nextVal) => {
         if (nextVal === MIXED_SENTINEL) {
@@ -1919,6 +2011,7 @@ export function openBulkItemDetailModal({
     if (summary.mixed) {
       sel.root?.classList.add('is-mixed');
     }
+    bulkSelects.push(sel);
     cleanupFns.push(() => sel.destroy());
     return sel;
   }
@@ -1976,6 +2069,52 @@ export function openBulkItemDetailModal({
 
   renderBulkKeywordGroups();
   syncFooterButtons();
+
+  function applyBulkLockState(nextLocked) {
+    const normalized = Boolean(nextLocked);
+    if (normalized === isLocked || closed) {
+      return;
+    }
+    isLocked = normalized;
+    if (isLocked) {
+      CustomSelect.closeAll();
+    }
+    const lockBanner = modalRoot.querySelector('#bulkModalJobLockedBanner');
+    if (lockBanner) {
+      lockBanner.hidden = !isLocked;
+    }
+    if (titleInput) {
+      titleInput.disabled = isLocked;
+    }
+    if (descInput) {
+      descInput.disabled = isLocked;
+    }
+    if (chipInput) {
+      chipInput.disabled = isLocked;
+    }
+    if (rawInput) {
+      rawInput.disabled = isLocked;
+    }
+    if (adobeReleasesInput) {
+      adobeReleasesInput.disabled = isLocked;
+    }
+    for (const sel of bulkSelects) {
+      sel?.setDisabled?.(isLocked);
+    }
+    syncBulkSsEditorialInputs();
+    renderBulkKeywordGroups();
+    syncFooterButtons();
+  }
+
+  if (typeof store?.subscribe === 'function') {
+    const unsubLock = store.subscribe((nextState) => {
+      if (closed) {
+        return;
+      }
+      applyBulkLockState(resolveModalTargetJobLocked(nextState, targetJobId, isLocked));
+    });
+    cleanupFns.push(unsubLock);
+  }
 
   titleInput?.addEventListener('input', () => {
     dirtyFields.add('title');
@@ -2099,7 +2238,7 @@ export function openBulkItemDetailModal({
   });
 
   applyBtn?.addEventListener('click', async () => {
-    if (closed || applying || reEmbedding || jobLocked) {
+    if (closed || applying || reEmbedding || isLocked) {
       return;
     }
     hideInlineConfirm();
@@ -2127,7 +2266,7 @@ export function openBulkItemDetailModal({
   });
 
   reEmbedBtn?.addEventListener('click', async () => {
-    if (closed || applying || reEmbedding || jobLocked || !hasAnyExifCandidate || hasPendingBulkEdits()) {
+    if (closed || applying || reEmbedding || isLocked || !hasAnyExifCandidate || hasPendingBulkEdits()) {
       return;
     }
     reEmbedding = true;

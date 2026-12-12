@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDomGlobals } from './_dom_shim.mjs';
-import { ApiBridge, BridgeApiError } from '../../frontend/services/api_bridge.js';
+import {
+  ApiBridge,
+  BridgeApiError,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  ROUTE_TIMEOUTS_MS,
+  resolveRouteTimeoutMs
+} from '../../frontend/services/api_bridge.js';
 import { BridgeWsClient } from '../../frontend/services/ws_client.js';
 import { SettingsAutosave } from '../../frontend/services/settings_autosave.js';
 import { CANONICAL_THUMB_SIZE, ThumbnailLoader } from '../../frontend/services/thumbnail_loader.js';
@@ -1346,4 +1352,408 @@ test('Sub-Phase 7.5: per-job hydrated logs survive 500+ newer live WS logs and i
   assert.equal(store.getState().activeItems[0].id, 1);
   assert.equal(store.getState().activeItems[0].status, 'running');
   assert.equal(store.getState().activeItems[0].pipeline_step, 'prepare_media');
+});
+
+test('Sub-Phase 8.4: ApiBridge enforces per-route AbortController timeouts, clears cached token on 401, and emits onUnreachable', async () => {
+  assert.equal(DEFAULT_REQUEST_TIMEOUT_MS, 15_000);
+  assert.equal(resolveRouteTimeoutMs('GET', '/health'), ROUTE_TIMEOUTS_MS.health);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/folders/inspect-sources'), 30_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/jobs'), 30_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/system/factory-reset'), 30_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/providers/models'), 45_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/providers/verify-keys'), 45_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/exports/12'), 60_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/assets/9/re-embed'), 60_000);
+  assert.equal(resolveRouteTimeoutMs('PATCH', '/api/assets/9', { re_embed_exif: true }), 60_000);
+  assert.equal(resolveRouteTimeoutMs('PATCH', '/api/assets/9', { title: 'Hi' }), 15_000);
+  assert.equal(resolveRouteTimeoutMs('POST', '/api/assets/bulk-reembed-exif'), 120_000);
+
+  let tokenSeq = 0;
+  let mode = 'normal';
+  const seenTokens = [];
+  const seenSignals = [];
+  const bridge = new ApiBridge({
+    defaultTimeoutMs: 60,
+    rjMetaProvider: () => ({
+      bridgeUrl: 'http://127.0.0.1:8784',
+      getBridgeToken: async () => `tok-${++tokenSeq}`
+    }),
+    fetchImpl: async (url, init) => {
+      seenSignals.push(Boolean(init?.signal));
+      if (!url.endsWith('/health')) {
+        seenTokens.push(init?.headers?.['X-Bridge-Token'] || '');
+      }
+      if (mode === 'hang') {
+        return await new Promise((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      if (mode === 'network_fail') {
+        throw new Error('ECONNREFUSED');
+      }
+      if (mode === '401_once') {
+        mode = 'normal';
+        return {
+          ok: false,
+          status: 401,
+          headers: new Map([['content-type', 'application/json']]),
+          json: async () => ({ detail: 'Invalid bridge token' })
+        };
+      }
+      if (url.includes('/thumbnail')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'image/jpeg']]),
+          blob: async () => ({ size: 64, type: 'image/jpeg' })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({ status: 'ok' })
+      };
+    }
+  });
+
+  const unreachableEvents = [];
+  const unsub = bridge.onUnreachable((evt) => unreachableEvents.push(evt));
+
+  // 1. 401 invalidates cached token so subsequent request re-fetches getBridgeToken()
+  mode = '401_once';
+  await assert.rejects(
+    () => bridge.getSettings(),
+    (err) => err instanceof BridgeApiError && err.status === 401
+  );
+  await bridge.getSettings();
+  assert.deepEqual(seenTokens, ['tok-1', 'tok-2']);
+
+  // 401 on fetchThumbnailBlob also clears cached token
+  mode = '401_once';
+  const nullBlob = await bridge.fetchThumbnailBlob('/api/assets/1/thumbnail', { size: 560 });
+  assert.equal(nullBlob, null);
+  const okBlob = await bridge.fetchThumbnailBlob('/api/assets/1/thumbnail', { size: 560 });
+  assert.equal(okBlob.size, 64);
+  assert.deepEqual(seenTokens, ['tok-1', 'tok-2', 'tok-2', 'tok-3']);
+
+  // 2. AbortController timeout rejects deterministically with BRIDGE_TIMEOUT without firing onUnreachable
+  mode = 'hang';
+  await assert.rejects(
+    () => bridge.request('GET', '/api/jobs', { timeoutMs: 25 }),
+    (err) => err instanceof BridgeApiError && err.status === 0 && err.code === 'BRIDGE_TIMEOUT'
+  );
+  assert.equal(unreachableEvents.length, 0);
+  assert.equal(seenSignals.every(Boolean), true);
+
+  // 3. Network failure suppresses onUnreachable for /health, but emits for API routes
+  mode = 'network_fail';
+  await assert.rejects(
+    () => bridge.health(),
+    (err) => err instanceof BridgeApiError && err.code === 'BRIDGE_UNREACHABLE'
+  );
+  assert.equal(unreachableEvents.length, 0);
+
+  await assert.rejects(
+    () => bridge.getDependencies(),
+    (err) => err instanceof BridgeApiError && err.code === 'BRIDGE_UNREACHABLE'
+  );
+  assert.equal(unreachableEvents.length, 1);
+  assert.equal(unreachableEvents[0].path, '/api/system/dependencies');
+
+  unsub();
+});
+
+test('Sub-Phase 8.4: BridgeWsClient pong watchdog closes wedged sockets and tracks consecutive reconnect failures', async () => {
+  const sockets = [];
+  let replyPong = false;
+
+  class FakeWs {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.sent = [];
+      this.closeCount = 0;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data) {
+      this.sent.push(data);
+      if (data === 'ping' && replyPong) {
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'pong' }) }));
+      }
+    }
+    close() {
+      this.closeCount += 1;
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  const statuses = [];
+  const errors = [];
+  const scheduled = [];
+  const ws = new BridgeWsClient({
+    urlBuilder: async () => 'ws://127.0.0.1:8784/ws/jobs?token=tok',
+    WebSocketImpl: (url) => new FakeWs(url),
+    pingIntervalMs: 25,
+    pongTimeoutMs: 30,
+    baseDelayMs: 40,
+    maxDelayMs: 80
+  });
+  ws.on('status', (s) => statuses.push(s));
+  ws.on('error', (e) => errors.push(e));
+  ws.on('reconnect_scheduled', (r) => scheduled.push(r));
+
+  try {
+    await ws.connect();
+    await new Promise((r) => setTimeout(r, 85));
+
+    // Missed pong triggers pong_timeout, closes wedged socket, and schedules reconnect
+    assert.ok(sockets.length >= 1);
+    assert.ok(sockets[0].sent.includes('ping'));
+    assert.equal(sockets[0].closeCount, 1);
+    assert.ok(errors.some((e) => e.reason === 'pong_timeout'));
+    assert.ok(scheduled.some((r) => r.consecutiveFailures >= 1));
+
+    // With pong replies enabled, socket stays connected cleanly across heartbeat cycles
+    replyPong = true;
+    await new Promise((r) => setTimeout(r, 95));
+    const latestSocket = sockets[sockets.length - 1];
+    assert.equal(ws.getStatus(), 'connected');
+    assert.equal(latestSocket.closeCount, 0);
+    assert.ok(statuses.includes('connected'));
+  } finally {
+    ws.disconnect();
+  }
+});
+
+test('Sub-Phase 8.4: bootstrapApp handles onBridgeStatus, restartBridge, offline failure detection, and full WS reconnect resync', async () => {
+  let bridgeStatusListener = null;
+  let restartBridgeCalls = 0;
+  let bridgeReachable = true;
+  let activeJobStatus = 'running';
+  let currentToken = 'tok-initial';
+  const wsHandlers = new Map();
+  const calls = [];
+
+  const dom = installDomGlobals({
+    rjMeta: {
+      bridgeUrl: 'http://127.0.0.1:8784',
+      getBridgeToken: async () => currentToken,
+      getVersion: async () => '4.0.1',
+      getPlatform: async () => 'win32',
+      getSafeStorageStatus: async () => ({ available: true, keyReset: false, reason: 'ok' }),
+      restartBridge: async () => {
+        restartBridgeCalls += 1;
+        bridgeReachable = true;
+        currentToken = 'tok-restarted';
+        return { ok: true, status: 'connected', bridgeUrl: 'http://127.0.0.1:8784', port: 8784 };
+      },
+      onBridgeStatus: (cb) => {
+        bridgeStatusListener = cb;
+        return () => {
+          bridgeStatusListener = null;
+        };
+      }
+    }
+  });
+  const doc = dom.document;
+  const store = new AppStore({ storage: null });
+  let boot = null;
+
+  try {
+    const fakeWs = {
+      status: 'disconnected',
+      on(evt, fn) {
+        if (!wsHandlers.has(evt)) {
+          wsHandlers.set(evt, new Set());
+        }
+        wsHandlers.get(evt).add(fn);
+      },
+      emit(evt, payload) {
+        if (evt === 'status') {
+          fakeWs.status = payload;
+        }
+        for (const fn of wsHandlers.get(evt) || []) {
+          fn(payload);
+        }
+      },
+      connect: async () => {
+        fakeWs.emit('status', 'connected');
+      },
+      disconnect() {
+        fakeWs.status = 'disconnected';
+      },
+      getStatus: () => fakeWs.status
+    };
+
+    const api = new ApiBridge({
+      rjMetaProvider: () => dom.window.rjMeta,
+      fetchImpl: async (url) => {
+        calls.push(url);
+        if (!bridgeReachable) {
+          throw new Error('ECONNREFUSED');
+        }
+        if (url.endsWith('/health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({ status: 'ok', version: '4.0.1', safe_storage_ok: true })
+          };
+        }
+        if (url.endsWith('/api/settings')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({ output_dir: 'C:\\Out', csv_export_platforms: ['adobe_stock'] })
+          };
+        }
+        if (url.endsWith('/api/providers')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({ providers: [{ id: 'gemini', name: 'Gemini', has_key: false }] })
+          };
+        }
+        if (url.endsWith('/api/system/dependencies')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({ exiftool: { installed: true, version: '13.64' } })
+          };
+        }
+        if (url.endsWith('/api/system/downloads/status')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({ exiftool: { status: 'installed', progress: '100%' } })
+          };
+        }
+        if (url.includes('/api/jobs?')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({
+              jobs: [{ id: 44, job_uid: 'uid-44', status: activeJobStatus, total_items: 1, completed_items: activeJobStatus === 'completed' ? 1 : 0 }]
+            })
+          };
+        }
+        if (url.endsWith('/api/jobs/44')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({
+              id: 44,
+              job_uid: 'uid-44',
+              status: activeJobStatus,
+              total_items: 1,
+              completed_items: activeJobStatus === 'completed' ? 1 : 0
+            })
+          };
+        }
+        if (url.includes('/api/jobs/44/items')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({
+              items: [{ id: 441, job_id: 44, filename: 'resynced.jpg', status: activeJobStatus === 'completed' ? 'completed' : 'running' }],
+              total: 1
+            })
+          };
+        }
+        if (url.includes('/api/exports/44')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({ files: [{ platform: 'adobe_stock', filename: 'adobe_stock_export.csv' }] })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'application/json']]),
+          json: async () => ({})
+        };
+      }
+    });
+
+    boot = await bootstrapApp({
+      api,
+      store,
+      wsClient: fakeWs,
+      healthCheckOptions: { maxAttempts: 1, intervalMs: 0 },
+      retryHealthOptions: { maxAttempts: 1, intervalMs: 0 },
+      wsOfflineFailureThreshold: 2
+    });
+
+    assert.equal(store.getState().bridgeStatus, 'connected');
+    assert.ok(typeof bridgeStatusListener === 'function');
+
+    // 1. Main process bridge:status restarting -> offline -> Retry Connection calls restartBridge()
+    bridgeStatusListener({ status: 'restarting', attempt: 1, maxAttempts: 3, bridgeUrl: 'http://127.0.0.1:8784', port: 8784 });
+    assert.equal(store.getState().bridgeStatus, 'restarting');
+    assert.ok(doc.getElementById('bridgeOfflineBanner'));
+    assert.equal(doc.getElementById('bridgeRetryConnectBtn').disabled, true);
+
+    bridgeStatusListener({ status: 'offline', reason: 'restart_budget_exhausted', bridgeUrl: 'http://127.0.0.1:8784', port: 8784 });
+    assert.equal(store.getState().bridgeStatus, 'offline');
+    assert.equal(doc.getElementById('bridgeRetryConnectBtn').disabled, false);
+
+    bridgeReachable = false;
+    doc.getElementById('bridgeRetryConnectBtn').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(restartBridgeCalls, 1);
+    assert.equal(store.getState().bridgeStatus, 'connected');
+    assert.equal(doc.getElementById('bridgeOfflineBanner'), null);
+
+    // 2. Post-boot API BRIDGE_UNREACHABLE surfaces #bridgeOfflineBanner
+    bridgeReachable = false;
+    await assert.rejects(() => api.getSettings(), (err) => err.code === 'BRIDGE_UNREACHABLE');
+    assert.equal(store.getState().bridgeStatus, 'offline');
+    assert.ok(doc.getElementById('bridgeOfflineBanner'));
+
+    // Auto-restored from main process recovers cleanly
+    bridgeReachable = true;
+    bridgeStatusListener({ status: 'connected', bridgeUrl: 'http://127.0.0.1:8784', port: 8784 });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(store.getState().bridgeStatus, 'connected');
+    assert.equal(doc.getElementById('bridgeOfflineBanner'), null);
+
+    // 3. Consecutive WS reconnect failures surface offline banner, and reconnect triggers full resync
+    fakeWs.emit('reconnect_scheduled', { attempt: 1, consecutiveFailures: 1, delayMs: 800 });
+    assert.equal(store.getState().bridgeStatus, 'connected');
+    fakeWs.emit('reconnect_scheduled', { attempt: 2, consecutiveFailures: 2, delayMs: 1600 });
+    assert.equal(store.getState().bridgeStatus, 'offline');
+    assert.ok(doc.getElementById('bridgeOfflineBanner'));
+
+    activeJobStatus = 'completed';
+    calls.length = 0;
+    fakeWs.emit('status', 'connected');
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(store.getState().bridgeStatus, 'connected');
+    assert.equal(store.getState().activeJob.status, 'completed');
+    assert.equal(store.getState().results.items[0].status, 'completed');
+    assert.equal(store.getState().results.exports[0].filename, 'adobe_stock_export.csv');
+    assert.ok(calls.some((u) => u.includes('/api/system/dependencies')));
+    assert.ok(calls.some((u) => u.includes('/api/system/downloads/status')));
+    assert.ok(calls.some((u) => u.includes('/api/exports/44')));
+  } finally {
+    boot?.destroy?.();
+    dom.cleanup();
+  }
 });

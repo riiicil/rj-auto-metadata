@@ -21,6 +21,7 @@ from app.core.logger import (
     emit_system_log,
     flush_db_log_queue,
 )
+from app.core.runtime_locks import LIFECYCLE_LOCK
 from app.core.security import get_safe_storage_status, reset_safe_storage_runtime_state
 from app.db.database import get_engine, get_session, init_db, reset_engine
 from app.db.models import Job, JobStatus
@@ -101,6 +102,26 @@ def get_system_download_status() -> dict[str, Any]:
     return get_downloads_status()
 
 
+def _assert_no_active_job_for_system(*, action: str) -> None:
+    queue = get_queue_service()
+    if queue.active_job_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot {action} while a batch job is active.",
+            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+        )
+    with Session(get_engine()) as session:
+        running_job = session.exec(
+            select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
+        ).first()
+        if running_job is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot {action} while a batch job is running or stopping.",
+                headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+            )
+
+
 @router.post("/tools/{tool}/download")
 def trigger_tool_download(
     tool: str,
@@ -108,12 +129,22 @@ def trigger_tool_download(
     force: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Download and verify ExifTool, Ghostscript, or FFmpeg into %LOCALAPPDATA% tools folder."""
-    try:
-        return start_background_download(tool, background_tasks, force=force)
-    except UnknownToolError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except DownloadConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    with LIFECYCLE_LOCK:
+        _assert_no_active_job_for_system(action="download external tools")
+        try:
+            return start_background_download(tool, background_tasks, force=force)
+        except UnknownToolError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=str(exc),
+                headers={"X-Error-Code": "UNKNOWN_TOOL"},
+            ) from exc
+        except DownloadConflictError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=str(exc),
+                headers={"X-Error-Code": "DOWNLOAD_IN_PROGRESS"},
+            ) from exc
 
 
 def _wipe_sqlite_database(db_path: Path) -> None:
@@ -185,79 +216,64 @@ def _wipe_sqlite_database(db_path: Path) -> None:
 @router.post("/factory-reset", response_model=FactoryResetResponse)
 def factory_reset_endpoint() -> FactoryResetResponse:
     """Wipe persisted SQLite job/settings rows and AppData caches/temp/logs/tools cleanly."""
-    queue = get_queue_service()
-    if queue.active_job_id is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot factory-reset app data while a batch job is active.",
-            headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
-        )
-    with Session(get_engine()) as session:
-        running_job = session.exec(
-            select(Job).where(Job.status.in_((JobStatus.RUNNING, JobStatus.STOPPING)))
-        ).first()
-        if running_job is not None:
+    with LIFECYCLE_LOCK:
+        _assert_no_active_job_for_system(action="factory-reset app data")
+        if is_download_active():
             raise HTTPException(
                 status_code=409,
-                detail="Cannot factory-reset app data while a batch job is running or stopping.",
-                headers={"X-Error-Code": "JOB_ALREADY_RUNNING"},
+                detail="Cannot factory-reset app data while a tool download is in progress.",
+                headers={"X-Error-Code": "DOWNLOAD_IN_PROGRESS"},
             )
-    if is_download_active():
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot factory-reset app data while a tool download is in progress.",
-            headers={"X-Error-Code": "DOWNLOAD_IN_PROGRESS"},
+
+        active = get_settings()
+        flush_db_log_queue(timeout=2.0)
+        clear_job_log_cache()
+        clear_event_history()
+        clear_version_cache()
+        reset_download_state()
+        reset_thumbnail_eviction_state()
+        reset_safe_storage_runtime_state()
+        _close_logging_file_handlers()
+
+        _wipe_sqlite_database(active.db_path)
+
+        wiped_dirs: list[str] = []
+        for target_dir in (active.cache_dir, active.temp_dir, active.logs_dir, active.tools_dir):
+            if _wipe_directory_contents(target_dir):
+                wiped_dirs.append(str(target_dir))
+
+        legacy_tools = get_legacy_windows_tools_dir()
+        if legacy_tools is not None and legacy_tools.is_dir():
+            try:
+                if legacy_tools.resolve() != active.tools_dir.resolve():
+                    shutil.rmtree(legacy_tools, ignore_errors=True)
+                    with contextlib.suppress(OSError):
+                        parent = legacy_tools.parent
+                        if (
+                            parent.name == "RJ Auto Metadata"
+                            and parent.is_dir()
+                            and not any(parent.iterdir())
+                        ):
+                            parent.rmdir()
+            except OSError:
+                pass
+
+        ensure_app_dirs()
+        init_db()
+
+        with Session(get_engine()) as session:
+            fresh_settings = _serialize_masked_settings(load_merged_settings(session, decrypt=True))
+
+        deps = get_dependencies_status()
+        downloads = get_downloads_status()
+        emit_system_log(
+            "Factory reset completed: cleared SQLite data and AppData caches/tools.",
+            level="INFO",
         )
-
-    active = get_settings()
-    flush_db_log_queue(timeout=2.0)
-    clear_job_log_cache()
-    clear_event_history()
-    clear_version_cache()
-    reset_download_state()
-    reset_thumbnail_eviction_state()
-    reset_safe_storage_runtime_state()
-    _close_logging_file_handlers()
-
-    _wipe_sqlite_database(active.db_path)
-
-    wiped_dirs: list[str] = []
-    for target_dir in (active.cache_dir, active.temp_dir, active.logs_dir, active.tools_dir):
-        if _wipe_directory_contents(target_dir):
-            wiped_dirs.append(str(target_dir))
-
-    legacy_tools = get_legacy_windows_tools_dir()
-    if legacy_tools is not None and legacy_tools.is_dir():
-        try:
-            if legacy_tools.resolve() != active.tools_dir.resolve():
-                shutil.rmtree(legacy_tools, ignore_errors=True)
-                with contextlib.suppress(OSError):
-                    parent = legacy_tools.parent
-                    if (
-                        parent.name == "RJ Auto Metadata"
-                        and parent.is_dir()
-                        and not any(parent.iterdir())
-                    ):
-                        parent.rmdir()
-        except OSError:
-            pass
-
-    ensure_app_dirs()
-    init_db()
-
-    with Session(get_engine()) as session:
-        fresh_settings = _serialize_masked_settings(load_merged_settings(session, decrypt=True))
-
-    deps = get_dependencies_status()
-    downloads = get_downloads_status()
-    emit_system_log(
-        "Factory reset completed: cleared SQLite data and AppData caches/tools.",
-        level="INFO",
-    )
-    return FactoryResetResponse(
-        status="ok",
-        settings=fresh_settings,
-        dependencies=deps,
-        downloads=downloads,
-        wiped_dirs=wiped_dirs,
-    )
+        return FactoryResetResponse(
+            status="ok",
+            settings=fresh_settings,
+            dependencies=deps,
+            downloads=downloads,
+            wiped_dirs=wiped_dirs,
+        )
