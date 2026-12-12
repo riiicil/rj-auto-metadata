@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import queue
@@ -11,7 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 from sqlmodel import Session
 
 from app.core.config import get_settings
@@ -32,12 +33,34 @@ router = APIRouter(tags=["system"])
 ws_router = APIRouter(tags=["websocket"])
 
 _shutdown_hooks: list[Callable[[], Any]] = []
+_server_exit_callback: Callable[[], None] | None = None
+_server_exit_delay_seconds: float = 0.01
+_active_websockets: set[WebSocket] = set()
 
 
 def register_shutdown_hook(fn: Callable[[], Any]) -> None:
     """Register an async or sync hook invoked on POST /api/system/shutdown."""
     if fn not in _shutdown_hooks:
         _shutdown_hooks.append(fn)
+
+
+def register_server_exit_callback(fn: Callable[[], None] | None) -> None:
+    """Register or clear the callback that signals Uvicorn server exit on shutdown."""
+    global _server_exit_callback
+    _server_exit_callback = fn
+
+
+def _should_trigger_server_exit() -> bool:
+    return not bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+def _invoke_server_exit() -> None:
+    if _server_exit_callback is None:
+        return
+    try:
+        _server_exit_callback()
+    except Exception as exc:
+        logger.warning("Server exit callback error: %s", exc)
 
 
 def _utc_z_now() -> str:
@@ -59,8 +82,8 @@ def health_check() -> dict:
 
 
 @router.post("/api/system/shutdown")
-async def trigger_system_shutdown() -> dict:
-    """Run registered shutdown hooks gracefully before Electron process-tree teardown."""
+async def trigger_system_shutdown(response: Response) -> dict:
+    """Run registered shutdown hooks gracefully and schedule clean server exit."""
     emit_system_log("Shutdown requested via /api/system/shutdown", level="INFO")
     for hook in tuple(_shutdown_hooks):
         try:
@@ -69,6 +92,13 @@ async def trigger_system_shutdown() -> dict:
                 await res
         except Exception as exc:
             logger.warning("Shutdown hook error: %s", exc)
+    for ws in tuple(_active_websockets):
+        with contextlib.suppress(Exception):
+            await ws.close(code=1001, reason="Server shutting down")
+    response.headers["Connection"] = "close"
+    if _server_exit_callback is not None and _should_trigger_server_exit():
+        loop = asyncio.get_running_loop()
+        loop.call_later(_server_exit_delay_seconds, _invoke_server_exit)
     return {"status": "shutting_down"}
 
 
@@ -124,6 +154,7 @@ async def _stream_jobs_websocket(
     job_id_filter: int | None = None,
 ) -> None:
     await websocket.accept()
+    _active_websockets.add(websocket)
     if job_id_filter is None:
         raw_qid = websocket.query_params.get("job_id")
         if raw_qid and raw_qid.isdigit():
@@ -197,6 +228,7 @@ async def _stream_jobs_websocket(
     except WebSocketDisconnect:
         pass
     finally:
+        _active_websockets.discard(websocket)
         unregister_listener("jobs", listener_q)
 
 

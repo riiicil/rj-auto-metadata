@@ -888,3 +888,51 @@ def test_subphase81_redaction_ephemeral_token_json_keys_and_mask_threshold(
     assert mask_secret_value("12345678901234") == "1234...1234"
     assert mask_secret_value("1234...1234") == "1234...1234"
     assert mask_secret_value("sk-a...6789") == "sk-a...6789"
+
+
+def test_subphase83_run_py_port_parser_and_shutdown_signals_uvicorn_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    import time
+
+    from app.api import health as health_api
+
+    run_py_path = Path(__file__).resolve().parents[3] / "backend" / "run.py"
+    spec = importlib.util.spec_from_file_location("rj_backend_run_test", run_py_path)
+    assert spec is not None and spec.loader is not None
+    run_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_mod)
+
+    assert run_mod.parse_bridge_port("8765", 9000) == 8765
+    assert run_mod.parse_bridge_port(" 8770 ", 9000) == 8770
+    for invalid_port in ("0", "65536", "70000", "abc", "\u00b2", ""):
+        assert run_mod.parse_bridge_port(invalid_port, 8765) == 8765, invalid_port
+
+    server = run_mod.create_uvicorn_server("127.0.0.1", 8799)
+    assert server.config.timeout_graceful_shutdown == 1
+    assert server.should_exit is False
+
+    token = get_bridge_token()
+    try:
+        with TestClient(app, headers={"X-Bridge-Token": token}) as tc:
+            # While PYTEST_CURRENT_TEST is present, shutdown endpoint must not trigger exit
+            resp_test = tc.post("/api/system/shutdown")
+            assert resp_test.status_code == 200
+            assert resp_test.json() == {"status": "shutting_down"}
+            time.sleep(0.05)
+            assert server.should_exit is False
+
+            # Outside pytest, POST /api/system/shutdown schedules server.should_exit = True
+            monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+            monkeypatch.setattr(health_api, "_server_exit_delay_seconds", 0.01)
+            resp_prod = tc.post("/api/system/shutdown")
+            assert resp_prod.status_code == 200
+            assert resp_prod.json() == {"status": "shutting_down"}
+
+            deadline = time.monotonic() + 0.5
+            while not server.should_exit and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert server.should_exit is True
+    finally:
+        health_api.register_server_exit_callback(None)

@@ -1,4 +1,28 @@
-import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
+
+export type BridgeLifecycleStatus = 'starting' | 'connected' | 'restarting' | 'offline';
+
+export interface BridgeLifecycleStatusEvent {
+  status: BridgeLifecycleStatus;
+  bridgeUrl: string;
+  port: number;
+  attempt?: number;
+  maxAttempts?: number;
+  reason?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  timestamp: string;
+}
+
+export interface BridgeRestartResponse {
+  ok: boolean;
+  status: BridgeLifecycleStatus;
+  bridgeUrl: string;
+  port: number;
+  attempt?: number;
+  maxAttempts?: number;
+  reason?: string;
+}
 
 const bridgeUrl = process.env.RJ_META_BRIDGE_URL || 'http://127.0.0.1:8765';
 
@@ -14,6 +38,19 @@ contextBridge.exposeInMainWorld('rjMeta', {
       migratedFromDevKey: boolean;
       reason: string;
     }>,
+  restartBridge: () => ipcRenderer.invoke('bridge:restart') as Promise<BridgeRestartResponse>,
+  onBridgeStatus: (listener: (payload: BridgeLifecycleStatusEvent) => void): (() => void) => {
+    if (typeof listener !== 'function') {
+      return () => {};
+    }
+    const wrapped = (_event: IpcRendererEvent, payload: BridgeLifecycleStatusEvent) => {
+      listener(payload);
+    };
+    ipcRenderer.on('bridge:status', wrapped);
+    return () => {
+      ipcRenderer.removeListener('bridge:status', wrapped);
+    };
+  },
   windowControls: {
     minimize: () => ipcRenderer.invoke('rjam-window:minimize') as Promise<void>,
     maximizeOrRestore: () => ipcRenderer.invoke('rjam-window:maximize-or-restore') as Promise<boolean>,

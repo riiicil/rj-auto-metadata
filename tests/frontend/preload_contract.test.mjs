@@ -27,6 +27,8 @@ test('electron preload contract exposes hardened bridge, multi-source pickers, a
     'getVersion',
     'getPlatform',
     'getSafeStorageStatus',
+    'restartBridge',
+    'onBridgeStatus',
     'selectFolder',
     'selectFolders',
     'selectFile',
@@ -447,7 +449,7 @@ test('Sub-Phase 8.2: Electron IPC sender validation, path/protocol guards, CSP, 
 
   // 1. Source-level contracts for all IPC handlers, navigation guards, and Fuses config
   const handleMatches = [...mainSrc.matchAll(/ipcMain\.handle\(\s*'([^']+)'\s*,\s*(?:async\s*)?\(([^)]*)\)\s*=>\s*\{/g)];
-  assert.equal(handleMatches.length, 15, `Expected 15 ipcMain.handle registrations, got ${handleMatches.length}`);
+  assert.equal(handleMatches.length, 16, `Expected 16 ipcMain.handle registrations, got ${handleMatches.length}`);
   for (const match of handleMatches) {
     const [, channel, params] = match;
     const bodyHead = mainSrc.slice(match.index, match.index + 240);
@@ -692,4 +694,157 @@ test('Sub-Phase 8.2: Electron IPC sender validation, path/protocol guards, CSP, 
     }
     fs.rmSync(tempBase, { recursive: true, force: true });
   }
+});
+
+test('Sub-Phase 8.3: unified userData DPAPI migration, taskkill fallback, lifecycle guards, and bridge restart budget', async () => {
+  const require = createRequire(import.meta.url);
+  const builtMainPath = path.join(repoRoot, 'electron', 'dist', 'main.js');
+  assert.ok(fs.existsSync(builtMainPath), 'Expected compiled electron/dist/main.js');
+  const mainMod = require(builtMainPath);
+
+  // 1. Source-level lifecycle, userData-before-lock, timeout cleanup, global errors, and push status guards
+  const setUserDataIdx = mainSrc.indexOf("app.setPath('userData'");
+  const lockIdx = mainSrc.indexOf('app.requestSingleInstanceLock()');
+  assert.ok(setUserDataIdx !== -1 && lockIdx !== -1 && setUserDataIdx < lockIdx, 'app.setPath(userData) must run before requestSingleInstanceLock()');
+  assert.match(mainSrc, /app\.on\('second-instance'[\s\S]*?!startupComplete/);
+  assert.match(mainSrc, /app\.on\('activate'[\s\S]*?shouldHandleWindowActivation/);
+  assert.match(mainSrc, /waitForBridgeHealth\(bridgeProcess\)[\s\S]*?stopManagedFastApiBridge\(bridgeProcess\)/);
+  assert.ok(mainSrc.includes("process.on('uncaughtException'"));
+  assert.ok(mainSrc.includes("process.on('unhandledRejection'"));
+  assert.ok(preloadSrc.includes("ipcRenderer.on('bridge:status'"));
+  assert.ok(preloadSrc.includes("ipcRenderer.invoke('bridge:restart')"));
+
+  // 2. Unified userData and sessionData directory across dev and packaged builds
+  assert.equal(mainMod.getElectronSessionDataDir(false), mainMod.getElectronUserDataDir());
+  assert.equal(mainMod.getElectronSessionDataDir(true), mainMod.getElectronUserDataDir());
+  assert.equal(
+    mainMod.getElectronUserDataDir(),
+    path.join(mainMod.getAppDataRoot(), 'electron-session')
+  );
+
+  const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'rjam_sec83_'));
+  try {
+    // 2a. Migrates electron-session-dev/Local State into unified electron-session when missing
+    const appDataDevFirst = path.join(tempBase, 'appdata-dev-first');
+    const devSessionDir = path.join(appDataDevFirst, 'electron-session-dev');
+    fs.mkdirSync(devSessionDir, { recursive: true });
+    const devLocalStatePath = path.join(devSessionDir, 'Local State');
+    const devLocalStateJson = JSON.stringify({ os_crypt: { encrypted_key: 'RFBBUEkxMjM=' } });
+    fs.writeFileSync(devLocalStatePath, devLocalStateJson, 'utf8');
+
+    const resDevMigrate = mainMod.prepareUnifiedElectronUserDataDir({
+      appDataRoot: appDataDevFirst,
+      roamingAppData: path.join(tempBase, 'roaming-empty'),
+      hasCustomAppDataDir: true
+    });
+    const unifiedTarget = path.join(appDataDevFirst, 'electron-session', 'Local State');
+    assert.equal(resDevMigrate.migratedLocalStateFrom, devLocalStatePath);
+    assert.equal(fs.readFileSync(unifiedTarget, 'utf8'), devLocalStateJson);
+
+    // 2b. Never overwrites existing electron-session/Local State
+    fs.writeFileSync(devLocalStatePath, JSON.stringify({ os_crypt: { encrypted_key: 'OTHER' } }), 'utf8');
+    const resNoOverwrite = mainMod.prepareUnifiedElectronUserDataDir({
+      appDataRoot: appDataDevFirst,
+      roamingAppData: path.join(tempBase, 'roaming-empty'),
+      hasCustomAppDataDir: false
+    });
+    assert.equal(resNoOverwrite.migratedLocalStateFrom, null);
+    assert.equal(fs.readFileSync(unifiedTarget, 'utf8'), devLocalStateJson);
+
+    // 2c. Migrates roaming Local State only when !hasCustomAppDataDir and safe_storage.bin exists
+    const appDataRoamingMigrate = path.join(tempBase, 'appdata-roaming');
+    fs.mkdirSync(appDataRoamingMigrate, { recursive: true });
+    fs.writeFileSync(path.join(appDataRoamingMigrate, 'safe_storage.bin'), 'sealed', 'utf8');
+    const roamingBase = path.join(tempBase, 'roaming');
+    const roamingPkgDir = path.join(roamingBase, '@rj-auto-metadata', 'electron');
+    fs.mkdirSync(roamingPkgDir, { recursive: true });
+    const roamingLocalStatePath = path.join(roamingPkgDir, 'Local State');
+    const roamingJson = JSON.stringify({ os_crypt: { encrypted_key: 'Uk9BTUlORzE=' } });
+    fs.writeFileSync(roamingLocalStatePath, roamingJson, 'utf8');
+
+    const resCustomSkip = mainMod.prepareUnifiedElectronUserDataDir({
+      appDataRoot: appDataRoamingMigrate,
+      roamingAppData: roamingBase,
+      hasCustomAppDataDir: true
+    });
+    assert.equal(resCustomSkip.migratedLocalStateFrom, null);
+    assert.equal(
+      fs.existsSync(path.join(appDataRoamingMigrate, 'electron-session', 'Local State')),
+      false
+    );
+
+    // Invalid JSON in dev Local State is ignored cleanly in favor of valid roaming Local State
+    const invalidDevDir = path.join(appDataRoamingMigrate, 'electron-session-dev');
+    fs.mkdirSync(invalidDevDir, { recursive: true });
+    fs.writeFileSync(path.join(invalidDevDir, 'Local State'), '{broken', 'utf8');
+
+    const resRoamingMigrate = mainMod.prepareUnifiedElectronUserDataDir({
+      appDataRoot: appDataRoamingMigrate,
+      roamingAppData: roamingBase,
+      hasCustomAppDataDir: false
+    });
+    assert.equal(resRoamingMigrate.migratedLocalStateFrom, roamingLocalStatePath);
+    assert.equal(
+      fs.readFileSync(path.join(appDataRoamingMigrate, 'electron-session', 'Local State'), 'utf8'),
+      roamingJson
+    );
+  } finally {
+    fs.rmSync(tempBase, { recursive: true, force: true });
+  }
+
+  // 3. stopManagedFastApiBridge falls back to proc.kill() on spawnSync error OR non-zero status
+  for (const outcome of [
+    { error: new Error('ENOENT'), status: null, expectKill: 1 },
+    { error: undefined, status: 128, expectKill: 1 },
+    { error: undefined, status: 0, expectKill: 0 }
+  ]) {
+    let killCount = 0;
+    const child = new EventEmitter();
+    child.pid = 55111;
+    child.killed = false;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = () => {
+      killCount += 1;
+      return true;
+    };
+    mainMod.stopManagedFastApiBridge(child, 'win32', () => outcome);
+    assert.equal(killCount, outcome.expectKill);
+  }
+
+  // 4. Lifecycle activation gate requires startupComplete && !isQuitting
+  assert.equal(mainMod.shouldHandleWindowActivation({ startupComplete: true, isQuitting: false }), true);
+  assert.equal(mainMod.shouldHandleWindowActivation({ startupComplete: false, isQuitting: false }), false);
+  assert.equal(mainMod.shouldHandleWindowActivation({ startupComplete: true, isQuitting: true }), false);
+  assert.equal(mainMod.shouldHandleWindowActivation({ startupComplete: false, isQuitting: true }), false);
+
+  // 5. Bounded bridge auto-restart budget (max 3 restarts in 60s with backoff, resets after window)
+  const t0 = 1_000_000;
+  const d1 = mainMod.evaluateBridgeAutoRestartBudget([], t0);
+  assert.equal(d1.allowed, true);
+  assert.equal(d1.attempt, 1);
+  assert.equal(d1.delayMs, 750);
+
+  const d2 = mainMod.evaluateBridgeAutoRestartBudget(d1.recentTimestamps, t0 + 5_000);
+  assert.equal(d2.allowed, true);
+  assert.equal(d2.attempt, 2);
+  assert.equal(d2.delayMs, 2_000);
+
+  const d3 = mainMod.evaluateBridgeAutoRestartBudget(d2.recentTimestamps, t0 + 10_000);
+  assert.equal(d3.allowed, true);
+  assert.equal(d3.attempt, 3);
+  assert.equal(d3.delayMs, 5_000);
+
+  const d4 = mainMod.evaluateBridgeAutoRestartBudget(d3.recentTimestamps, t0 + 20_000);
+  assert.equal(d4.allowed, false);
+  assert.equal(d4.recentTimestamps.length, 3);
+
+  const dAfterWindow = mainMod.evaluateBridgeAutoRestartBudget(d3.recentTimestamps, t0 + 60_001);
+  assert.equal(dAfterWindow.allowed, true);
+  assert.equal(dAfterWindow.attempt, 3);
+
+  const dAfterAllExpired = mainMod.evaluateBridgeAutoRestartBudget(d3.recentTimestamps, t0 + 70_001);
+  assert.equal(dAfterAllExpired.allowed, true);
+  assert.equal(dAfterAllExpired.attempt, 1);
+  assert.equal(dAfterAllExpired.delayMs, 750);
 });
